@@ -251,7 +251,7 @@ export function moveToVoice(s: Score, sel: Sel, v: VoiceId): { score: Score; sel
     const e = s.events.find((x) => x.id === k.slice(0, k.lastIndexOf(':')));
     return e && e.v !== v;
   })), () => null).score;
-  const next: Sel = new Set();
+  const next: Sel = new Set([...sel].filter((k) => s.events.some((e) => e.v === v && k.startsWith(e.id + ':'))));
   for (const e of lifted) {
     const clash = out.events.filter((x) => x.v === v && x.start < endOf(e) && endOf(x) > e.start);
     if (clash.length === 0) out = withEvents(out, [...out.events, e]);
@@ -260,6 +260,26 @@ export function moveToVoice(s: Score, sel: Sel, v: VoiceId): { score: Score; sel
       e.id = clash[0].id;
     } else return null;
     for (const n of e.notes) next.add(noteKey(e.id, n.p));
+  }
+  return { score: out, sel: next };
+}
+
+/** Move the selected notes to the other clef, using its free voice if one is taken. */
+export function moveToStaff(s: Score, sel: Sel, staff: 0 | 1): { score: Score; sel: Sel } | null {
+  let out = s;
+  const next: Sel = new Set();
+  const voiceOf = new Map(s.events.map((e) => [e.id, e.v]));
+  const from = (k: string) => voiceOf.get(k.slice(0, k.lastIndexOf(':')));
+  for (const k of sel) if (staffOf(from(k) ?? 0) === staff) next.add(k);
+  for (const v of VOICES) {
+    if (staffOf(v) === staff) continue;
+    const mine = new Set([...sel].filter((k) => from(k) === v));
+    if (!mine.size) continue;
+    const to = (v ^ 2) as VoiceId;
+    const r = moveToVoice(out, mine, to) ?? moveToVoice(out, mine, (to ^ 1) as VoiceId);
+    if (!r) return null;
+    out = r.score;
+    for (const k of r.sel) next.add(k);
   }
   return { score: out, sel: next };
 }

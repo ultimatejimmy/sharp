@@ -3,6 +3,7 @@ import * as M from './model';
 import type { Ev, Score, Sel, VoiceId } from './model';
 import { Piano } from './audio';
 import { connectMidi, midiAllowed, type MidiStatus } from './midi';
+import { leftHand, type Struck } from './hands';
 import { quantize, toEvents, type Guess, type Played } from './quantize';
 import { allScores, removeScore, saveScore } from './storage';
 
@@ -23,7 +24,7 @@ class Store {
   sel: Sel = new Set();
   cursor = 0;
   voice: VoiceId = 0;
-  hands = false; // split a take between the hands at middle C
+  hands = false; // sort what is played onto both clefs
   mode: Mode = 'play';
   len = 480; dot = false; trip = false;
   multi = false;
@@ -48,7 +49,7 @@ class Store {
   private pauseTimer = 0;
   private toastTimer = 0;
   private saveTimer = 0;
-  private stepChord: { id: string; start: number } | null = null;
+  private stepChord: { start: number; dur: number; ids: Map<VoiceId, string> } | null = null;
   // What we have learned about how fast this person plays into this score.
   private learned: { bpm: number; sure: number } | null = null;
 
@@ -248,6 +249,47 @@ class Store {
     this.commit(M.mapNotes(this.score, this.sel, () => null).score, new Set());
     this.cursor = at; this.emit();
   }
+  /** Like a text editor: delete the selection, or else whatever is just before the marker. */
+  backspace() {
+    if (!this.score) return;
+    if (this.playing) this.halt();
+    if (this.take) this.finishTake();
+    if (this.sel.size) return this.erase();
+    this.stepChord = null;
+    const both = this.hands;
+    const mine = this.score.events.filter((e) => (both || e.v === this.voice) && e.start < this.cursor);
+    if (!mine.length) return this.say('Nothing before the marker to delete.');
+    const end = Math.max(...mine.map(M.endOf)), start = Math.max(...mine.map((e) => e.start));
+    if (end < this.cursor) return this.moveCursor(end); // step back over a gap first
+    const gone = new Set(mine.filter((e) => e.start === start).map((e) => e.id));
+    this.commit({ ...this.score, events: this.score.events.filter((e) => !gone.has(e.id)) }, new Set());
+    this.cursor = start; this.emit();
+  }
+  toStaff(staff: 0 | 1) {
+    if (!this.score) return;
+    const r = M.moveToStaff(this.score, this.sel, staff);
+    if (!r) return this.say('Both voices there already have notes in the way.');
+    this.commit(r.score, r.sel);
+  }
+  /** Sort the selected notes onto the two clefs by which hand would play them. */
+  splitHands() {
+    if (!this.score) return;
+    const at = new Map<number, { notes: (Struck & { key: string })[] }>();
+    for (const e of this.score.events) for (const n of e.notes) {
+      const key = M.noteKey(e.id, n.p);
+      if (!this.sel.has(key)) continue;
+      if (!at.has(e.start)) at.set(e.start, { notes: [] });
+      at.get(e.start)!.notes.push({ key, p: n.p, on: e.start / 960, off: M.endOf(e) / 960 });
+    }
+    const moments = [...at.entries()].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+    const left = leftHand(moments);
+    const keys = (l: boolean) => new Set(moments.flatMap((m) => m.notes).filter((n) => left.has(n) === l).map((n) => n.key));
+    const down = M.moveToStaff(this.score, keys(true), 1);
+    const up = down && M.moveToStaff(down.score, keys(false), 0);
+    if (!down || !up) return this.say('Both voices there already have notes in the way.');
+    if (up.score === this.score) return this.say('Those notes are already sorted between the hands.');
+    this.commit(up.score, new Set([...down.sel, ...up.sel]));
+  }
   toVoice(v: VoiceId) {
     if (!this.score) return;
     const r = M.moveToVoice(this.score, this.sel, v);
@@ -328,22 +370,19 @@ class Store {
         this.pauseTimer = window.setTimeout(() => this.finishTake(), (this.recording ? 2 * this.barSeconds() : this.set.pause) * 1000);
       }
     }
-    if (!this.down.size && this.stepChord && this.score) {
-      const e = this.score.events.find((x) => x.id === this.stepChord!.id);
-      if (e) this.cursor = M.endOf(e);
-      this.stepChord = null;
-    }
+    if (!this.down.size && this.stepChord) { this.cursor = this.stepChord.start + this.stepChord.dur; this.stepChord = null; }
     this.emit();
   }
   private stepOn(p: number) {
     const s = this.score!;
-    if (this.stepChord) {
-      this.show(M.addToChord(s, this.stepChord.id, [{ p }])); // same chord, same undo step
-      return;
-    }
-    const e: Ev = { id: M.uid(), v: this.voice, start: this.cursor, dur: this.dur, notes: [{ p }] };
-    this.commit(M.placeEvents(s, [e]), new Set());
-    this.stepChord = { id: e.id, start: e.start };
+    const v: VoiceId = !this.hands ? this.voice : p >= 60 ? 0 : 2;
+    const c = this.stepChord, id = c?.ids.get(v);
+    if (id) return this.show(M.addToChord(s, id, [{ p }])); // same chord, same undo step
+    const e: Ev = { id: M.uid(), v, start: c?.start ?? this.cursor, dur: c?.dur ?? this.dur, notes: [{ p }] };
+    const next = M.placeEvents(s, [e]);
+    if (c) { c.ids.set(v, e.id); this.show(next); return; }
+    this.commit(next, new Set());
+    this.stepChord = { start: e.start, dur: e.dur, ids: new Map([[v, e.id]]) };
   }
   skip() { this.moveTo(this.cursor + this.dur); }
   private moveTo(t: number) {
@@ -399,9 +438,13 @@ class Store {
     return M.placeEvents(r.base, evs);
   }
   /** Think again about the last phrase with a hint from the player. */
-  again(hint: { factor?: number; bars?: number; set?: Partial<Settings> }) {
+  again(hint: { factor?: number; bars?: number; clef?: 'treble' | 'bass' | 'both'; set?: Partial<Settings> }) {
     const r = this.review; if (!r) return;
     if (hint.set) this.change(hint.set);
+    if (hint.clef) { // and send the next phrase to the same place
+      r.hands = this.hands = hint.clef === 'both';
+      if (!r.hands) r.voice = this.voice = ((r.voice & 1) | (hint.clef === 'bass' ? 2 : 0)) as VoiceId;
+    }
     if (hint.factor) { r.bpm = r.guess.bpm * hint.factor; r.sure = 0.1; r.length = undefined; r.click = false; }
     if (hint.bars) {
       const { time } = this.here(r.at);

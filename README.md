@@ -5,6 +5,7 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 
 - **Play it in:** play a phrase at any speed and pause. Sharp guesses the rhythm; one tap makes the whole phrase shorter, longer, or exactly 1, 2 or 4 measures. An optional click gives a count-in.
 - **Note by note:** pick a length, press keys.
+- **Both hands at once:** choose Both and Sharp sorts the notes onto the two clefs, or move any notes between clefs afterwards.
 - **Two voices per hand**, with no rests shown for a voice that isn't playing.
 - **Tempo, key and time signature** anywhere, note colors, copy and paste, undo.
 - **Export** to PDF (through Print), MusicXML and MIDI.

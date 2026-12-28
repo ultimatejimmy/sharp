@@ -3,6 +3,7 @@
 // There is no click to lean on in free playing, so the beat length and the
 // rhythm are found together: many beat lengths are tried, and for each a beam
 // search finds the rhythm that fits the timing while staying simple to read.
+import { leftHand } from './hands';
 import { PPQ, beatLen, isCompound, measureLen, mergeNotes, uid, type Ev, type VoiceId } from './model';
 
 export interface Played { p: number; on: number; off: number } // seconds
@@ -182,9 +183,10 @@ export interface TakeOptions { voice: VoiceId; splitHeld: boolean; splitHands: b
 export function toEvents(g: Guess, at: number, t: TakeOptions): Ev[] {
   const lanes = new Map<VoiceId, Slot[]>();
   const push = (v: VoiceId, s: Slot) => lanes.set(v, [...(lanes.get(v) ?? []), s]);
+  const left = t.splitHands ? leftHand(g.slots) : null;
   for (const s of g.slots) {
-    const hands: [VoiceId, Played[]][] = t.splitHands
-      ? [[0, s.notes.filter((n) => n.p >= 60)], [2, s.notes.filter((n) => n.p < 60)]]
+    const hands: [VoiceId, Played[]][] = left
+      ? [[0, s.notes.filter((n) => !left.has(n))], [2, s.notes.filter((n) => left.has(n))]]
       : [[t.voice, s.notes]];
     for (const [v, notes] of hands) if (notes.length) push(v, { ...s, notes });
   }

@@ -39,7 +39,8 @@ export function Editor() {
         return;
       }
       if (k === ' ') run(() => s.togglePlay());
-      else if (k === 'delete' || k === 'backspace') run(() => s.erase());
+      else if (k === 'backspace') run(() => s.backspace());
+      else if (k === 'delete') run(() => s.erase());
       else if (k === 'escape') { s.finishTake(); s.select(new Set()); }
       else if (k === 'arrowup') run(() => s.transpose(e.shiftKey ? 12 : 1));
       else if (k === 'arrowdown') run(() => s.transpose(e.shiftKey ? -12 : -1));
@@ -167,7 +168,7 @@ function Page({ printing }: { printing: boolean }) {
       if (s.multi || e.ctrlKey || e.metaKey) { const n = new Set(s.sel); if (!n.delete(k)) n.add(k); s.select(n); }
       else s.select(new Set([k]));
       if (!s.sel.size) return;
-      s.cursor = score.events.find((x) => x.id === h.head!.id)!.start; s.voice = h.head.v; s.hands = false; s.emit();
+      s.cursor = score.events.find((x) => x.id === h.head!.id)!.start; s.voice = h.head.v; s.emit(); // Both stays on
     } else {
       s.sel = new Set();
       if (!s.hands && staffOf(s.voice) !== h.staff) s.voice = (h.staff * 2) as VoiceId;

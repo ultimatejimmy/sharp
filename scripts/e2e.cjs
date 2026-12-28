@@ -88,9 +88,14 @@ function fakeMidi() {
       assert.deepEqual(lane(s, 0).slice(0, 5), [[0, 480], [480, 240], [720, 240], [960, 480], [1440, 480]]);
       await page.getByRole('button', { name: 'Undo' }).click();
       s = await saved(page); assert.equal(s.events.length, 5);
-      // Reload: everything is still there.
-      await page.reload(); await page.getByText('Far Horizons').click(); await page.locator('.system').first().waitFor();
-      s = await saved(page); assert.equal(s.events.length, 5);
+      return errors;
+    },
+    async saving() {
+      const { page, errors } = await start({}, 'Saved piece');
+      await page.evaluate(() => playPhrase([[72, 1], [74, .5], [76, .5], [79, 1], [76, 1]], 120)); await written(page);
+      const before = await saved(page); assert.equal(before.events.length, 5);
+      await page.reload(); await page.getByText('Saved piece').click(); await page.locator('.system').first().waitFor();
+      assert.deepEqual((await saved(page)).events, before.events);
       return errors;
     },
     async voices() {
@@ -116,12 +121,52 @@ function fakeMidi() {
     },
     async bothHands() {
       const { page, errors } = await start({ viewport: { width: 800, height: 1280 } }, 'Portrait');
-      await page.getByRole('radio', { name: 'Both hands, split at middle C' }).click();
+      await page.getByRole('radio', { name: 'Both hands, sorted onto both clefs' }).click();
       await page.evaluate(() => playPhrase([[[48, 72], 1], [[52, 76], 1], [[55, 79], 1], [[52, 76], 1]], 100, 10)); await written(page);
       const s = await saved(page);
       assert.equal(lane(s, 0).length, 4); assert.deepEqual(lane(s, 0), lane(s, 2));
       await page.getByRole('button', { name: 'On-screen piano' }).click();
       await shot(page, 'portrait');
+      return errors;
+    },
+    async clefs() {
+      const { page, errors } = await start({}, 'Two clefs');
+      const both = [[[55, 60, 76], 1], [[57, 74], 1], [[59, 79], 1], [[55, 76], 1]];
+      await page.evaluate((n) => playPhrase(n, 120), both); await written(page);
+      let s = await saved(page); assert.equal(lane(s, 2).length, 0, 'one clef unless asked');
+      // Change our mind about the phrase just played.
+      await page.getByRole('radio', { name: 'Both clefs', exact: true }).click();
+      s = await saved(page); assert.equal(lane(s, 0).length, 4); assert.deepEqual(lane(s, 2), lane(s, 0));
+      await shot(page, 'clefs');
+      // Tapping a note must not switch Both off for the next phrase.
+      const b = await page.locator('.halo.fresh').first().boundingBox();
+      await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+      await page.getByRole('button', { name: 'To bass clef' }).or(page.getByRole('button', { name: 'To treble clef' })).first().waitFor();
+      assert.equal(await page.getByRole('radio', { name: 'Both hands, sorted onto both clefs' }).getAttribute('aria-checked'), 'true');
+      // Everything to the bass, then sorted out again.
+      await page.keyboard.press('Control+a'); await page.getByRole('button', { name: 'To bass clef' }).click();
+      s = await saved(page); assert.equal(lane(s, 0).length + lane(s, 1).length, 0);
+      await page.getByRole('button', { name: 'Split hands' }).click();
+      s = await saved(page); assert.equal(lane(s, 0).length + lane(s, 1).length, 4); assert.equal(s.events.flatMap((e) => e.notes).length, 9);
+      await shot(page, 'clefs-selected');
+      return errors;
+    },
+    async backspace() {
+      const { page, errors } = await start({}, 'Backspace');
+      await page.evaluate(() => playPhrase([[72, 1], [74, 1], [76, 1], [77, 1]], 130)); await written(page);
+      const bs = page.getByRole('button', { name: 'Backspace' });
+      await bs.click(); await bs.click();
+      let s = await saved(page); assert.deepEqual(lane(s, 0), [[0, 480], [480, 480]]);
+      // The marker went back too, so the next note lands where the deleted one was.
+      await page.getByRole('radio', { name: 'Choose a length, then press a key' }).click();
+      await page.evaluate(() => playPhrase([[79, .3]], 120));
+      s = await saved(page); assert.deepEqual(lane(s, 0), [[0, 480], [480, 480], [960, 480]]);
+      await page.keyboard.press('Backspace');
+      await page.getByRole('radio', { name: 'Both hands, sorted onto both clefs' }).click();
+      await page.evaluate(() => playPhrase([[[48, 79], .3]], 120));
+      s = await saved(page); assert.deepEqual(lane(s, 2), [[960, 480]]); assert.equal(lane(s, 0).length, 3);
+      await bs.click(); s = await saved(page); assert.equal(s.events.length, 2, 'one press removes the whole moment');
+      await page.keyboard.press('Control+z'); s = await saved(page); assert.equal(s.events.length, 4);
       return errors;
     },
     async click() {
