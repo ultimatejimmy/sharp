@@ -3,12 +3,15 @@
 import { parseBackup } from '../storage';
 import type { Score } from '../model';
 import { fromMidi } from './midi';
-import { fromMusicXML, type Imported } from './musicxml';
+import type { Imported } from './assemble';
+import { fromMusicXML } from './musicxml';
+import { NotVector, fromPages } from './page';
+import { Locked, readPdf } from './pdf';
 import { one, parseXml } from './xml';
 import { unzip } from './zip';
 
 /** Something the person can act on. */
-export class Sorry extends Error {}
+export class Sorry extends Error { name = 'Sorry'; }
 export type Opened = { backup: Score[] } | Imported;
 
 function decode(b: Uint8Array): string {
@@ -16,12 +19,18 @@ function decode(b: Uint8Array): string {
   const latin = enc === 'utf-8' && /encoding=["'](iso-8859-1|windows-1252)/i.test(new TextDecoder('latin1').decode(b.subarray(0, 200)));
   return new TextDecoder(latin ? 'windows-1252' : enc).decode(b);
 }
-const HOW = 'In flat.io, open the score, choose Export and pick MusicXML.';
+const HOW = 'In flat.io, open the score, choose Export and pick PDF.';
 
 export async function openFile(b: Uint8Array, filename: string): Promise<Opened> {
   const name = filename.replace(/\.[^.]+$/, ''), sig = String.fromCharCode(...b.subarray(0, 12));
   if (!b.length) throw new Sorry('That file is empty.');
-  if (sig.startsWith('%PDF')) throw new Sorry(`A PDF is only a picture of the notes, so Sharp can't read it. ${HOW}`);
+  if (new TextDecoder('latin1').decode(b.subarray(0, 1024)).includes('%PDF-')) {
+    try { return fromPages(await readPdf(b), name); } catch (e) {
+      if (e instanceof NotVector) throw new Sorry("Sharp couldn't find any music in that PDF. It works with PDFs exported from flat.io, MuseScore and similar apps, but not with scans or photos.");
+      if (e instanceof Locked) throw new Sorry('That PDF is locked with a password. Export it again without one.');
+      console.warn(e); throw new Sorry(`Sharp couldn't read that PDF. ${HOW}`);
+    }
+  }
   if (sig.startsWith('ID3') || sig.startsWith('OggS') || sig.startsWith('fLaC') || sig.slice(4, 8) === 'ftyp' || (sig.startsWith('RIFF') && sig.endsWith('WAVE')) || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0 && b[1] !== 0xfe))
     throw new Sorry(`That's a sound recording, so Sharp can't read notes from it. ${HOW}`);
   if (sig.startsWith('MThd')) return attempt(() => fromMidi(b, name));
@@ -37,7 +46,7 @@ export async function openFile(b: Uint8Array, filename: string): Promise<Opened>
   const text = decode(b).replace(/^\uFEFF/, '').trimStart();
   if (text[0] === '<') return attempt(() => fromMusicXML(text, name));
   if (text[0] === '{' || text[0] === '[') { try { return { backup: parseBackup(text) }; } catch { throw new Sorry('That file is not a Sharp backup.'); } }
-  throw new Sorry(`Sharp can open MusicXML, MIDI and its own backups. ${HOW}`);
+  throw new Sorry(`Sharp can open PDF, MusicXML and MIDI files, and its own backups. ${HOW}`);
 }
 async function attempt(f: () => Imported | Promise<Imported>): Promise<Imported> {
   try { return await f(); } catch (e) { if (!(e instanceof Sorry)) console.warn(e); throw new Sorry(`Sharp couldn't read that file. Try exporting it again. ${HOW}`); }

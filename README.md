@@ -9,6 +9,7 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 - **Two voices per hand**, with no rests shown for a voice that isn't playing.
 - **Notation:** down to 64ths, ties, triplets, duplets, quintuplets, grace notes, articulations, ornaments, dynamics, slurs, hairpins, pedal, 8va and 15ma, rit. and accel., repeats, endings, D.C., D.S. and codas. All of it plays back and exports.
 - **Tempo, key and time signature** anywhere, note colors, copy and paste, undo.
+- **Import** PDFs exported from flat.io, MuseScore and similar apps (real notation, not scans), plus MusicXML and MIDI. It tells you which measures to double-check.
 - **Export** to PDF (through Print), MusicXML and MIDI.
 
 Scores are stored on the device. Use "Back up all" to move them.
@@ -16,6 +17,8 @@ Scores are stored on the device. Use "Back up all" to move them.
 ## How it works
 
 Notes live on a plain timeline (`src/model.ts`). Written notation is worked out from that timeline each time (`src/notate.ts`) and never stored, so editing one note cannot change the length of another. The rhythm guesser is `src/quantize.ts`. `src/perform.ts` turns the written score into what is heard, taking repeats and shaping dynamics, for both playback and MIDI export.
+
+Import is in `src/import`: `pdf.ts` pulls shapes and characters out of the file, `glyphs.ts` names the music symbols, `page.ts` works out staves, chords and symbols from their positions, `timing.ts` finds the rhythm that makes each measure add up, and `assemble.ts` builds the score.
 
 ## Development
 

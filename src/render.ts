@@ -3,7 +3,7 @@
 import { Accidental, Articulation, Barline, Beam, Dot, Formatter, GhostNote, GraceNote, GraceNoteGroup, Modifier, Ornament, Renderer, type RenderContext, Stave, StaveConnector, StaveNote, StaveTie, Tuplet, Voice, type StemmableNote } from 'vexflow';
 import { at, beatLen, endOf, layerOf, measureAt, measureStarts, noteKey, placedLines, staffOf, type Dyn, type Ev, type Mark, type Placed, type Score, type VoiceId } from './model';
 import { JUMPS } from './export/musicxml';
-import { OCTAVES, context, keyAlter, notateMeasure, spell, type Head, type Item, type MeasureView } from './notate';
+import { OCTAVES, context, notateMeasure, spell, type Head, type Item, type MeasureView } from './notate';
 
 const DUR: Record<number, string> = { 1920: 'w', 960: 'h', 480: 'q', 240: '8', 120: '16', 60: '32', 30: '64' };
 const ARTIC: Partial<Record<Mark, string[]>> = { staccato: ['a.'], staccatissimo: ['av'], tenuto: ['a-'], portato: ['a.', 'a-'], accent: ['a>'], marcato: ['a^'], fermata: ['a@a'] };
@@ -17,14 +17,22 @@ const diatonic = (h: Head) => h.octave * 7 + STEP[h.step];
 export interface HeadBox { key: string; id: string; p: number; v: VoiceId; m: number; tick: number; x: number; y: number }
 interface MeasureBox { m: number; x0: number; x1: number; points: { t: number; x: number }[] }
 interface System {
-  key: string; el: HTMLElement; overlay: HTMLElement; width: number; height: number;
+  /** scale: below 1 when one crowded measure is squeezed to fit. All positions here are before scaling. */
+  key: string; el: HTMLElement; overlay: HTMLElement; width: number; height: number; scale: number;
   heads: HeadBox[]; boxes: MeasureBox[]; trebleY: number; bassY: number;
   finish: (() => void) | null; // set while the line is still a blank placeholder
 }
 interface Prepared { view: MeasureView; key: string; min: number }
 interface Remembered { evs: Ev[]; start: number; num: number; den: number; fifths: number; rests: boolean; sig: string; out: Prepared }
 
-const itemKey = (i: Item) => `${i.kind[0]}${i.start},${i.type},${i.dots},${i.tuplet}${i.ratio?.[0] ?? ''}${i.first ? 'f' : ''}${i.first && (i.ev!.marks || i.ev!.dyn || i.ev!.grace || i.ev!.aTempo) ? JSON.stringify([i.ev!.marks, i.ev!.dyn, i.ev!.grace, i.ev!.aTempo]) : ''}${i.wholeMeasure ? 'W' : ''}${i.ev?.id ?? ''}` +
+/** Space the notes over the room there is. The library can overshoot by half in crowded measures, so pull those back in. */
+function spread(b: Built, room: number) {
+  b.formatter.format(b.voices, room);
+  const { list, map } = b.formatter.getTickContexts()!, all = list.map((t) => map[t]), first = all[0].getX(), last = all[all.length - 1];
+  const most = room - last.getMetrics().notePx - last.getMetrics().totalRightPx - 4;
+  if (all.length > 1 && last.getX() > most && most > first) { const f = (most - first) / (last.getX() - first); for (const c of all) c.setX(first + (c.getX() - first) * f); }
+}
+const itemKey = (i: Item) => `${i.kind[0]}${i.start},${i.type},${i.dots},${i.tuplet}${i.ratio?.[0] ?? ''}${i.first ? 'f' : ''}${i.first && (i.ev!.marks || i.ev!.dyn || i.ev!.grace || i.ev!.aTempo) ? JSON.stringify([i.ev!.marks, i.ev!.dyn, i.ev!.grace, i.grace, i.ev!.aTempo]) : ''}${i.wholeMeasure ? 'W' : ''}${i.ev?.id ?? ''}` +
   i.heads.map((h) => `${h.step}${h.alter}${h.octave}${h.accidental ?? ''}${h.color ?? ''}${h.tieFrom ? '<' : ''}${h.tieTo ? '>' : ''}`).join('/');
 
 export async function loadFonts() {
@@ -107,17 +115,16 @@ function build(view: MeasureView, beat: number, len: number, fifths: number): Bu
         if (ORN[mark]) n.addModifier(new Ornament(ORN[mark]!), 0);
       }
       if (grace?.notes.length) {
-        const g = new GraceNoteGroup(grace.notes.map((p) => {
-          const x = spell(p, fifths);
+        const g = new GraceNoteGroup(it.grace!.map((x) => {
           const q = new GraceNote({ keys: [`${x.step.toLowerCase()}/${x.octave}`], duration: grace.notes.length > 1 ? '16' : '8', slash: grace.slash, clef: staffOf(v) ? 'bass' : 'treble' });
-          if (x.alter !== (keyAlter(x.step, fifths))) q.addModifier(new Accidental(x.alter > 1 ? '##' : x.alter > 0 ? '#' : x.alter < -1 ? 'bb' : x.alter < 0 ? 'b' : 'n'), 0);
+          if (x.accidental) q.addModifier(new Accidental(x.accidental), 0);
           return q;
         }), false);
         if (grace.notes.length > 1) g.beamNotes();
         n.addModifier(g, 0);
       }
     });
-    const voice = new Voice({ numBeats: len / 480, beatValue: 4 }).setMode(Voice.Mode.SOFT);
+    const voice = new Voice({ numBeats: len / 30, beatValue: 64 }).setMode(Voice.Mode.SOFT);
     voice.addTickables(notes[v]);
     (voice as Voice & { staff: number }).staff = staffOf(v);
     voices.push(voice);
@@ -247,6 +254,7 @@ export class ScoreView {
   private systems: System[] = [];
   private cache = new Map<string, System>();
   private widths = new Map<string, number>();
+  private tights = new Map<string, number>();
   private starts: number[] = [0];
   private zoom = 1;
   private memo: Remembered[] = [];
@@ -281,6 +289,8 @@ export class ScoreView {
       if (min === undefined) {
         const b = build(view, beatLen(time), st[m + 1] - st[m], fifths);
         min = Math.max(104, b.formatter.preCalculateMinTotalWidth(b.voices) * 1.15 + 24);
+        // That is roomy. A measure that fills a line on its own can go closer before it has to shrink.
+        if (min > 500) { b.formatter.format(b.voices, min); this.tights.set(key, b.formatter.getMinTotalWidth() * 1.25 + 24); }
         this.widths.set(key, min);
       }
       const out = { view, key, min };
@@ -323,7 +333,7 @@ export class ScoreView {
     for (const c of [...this.host.children]) if (!keep.has(c)) c.remove();
     els.forEach((el, i) => { if (this.host.children[i] !== el) this.host.insertBefore(el, this.host.children[i] ?? null); });
     while (this.host.children.length > els.length) this.host.lastChild!.remove();
-    for (const x of this.systems) x.el.style.height = x.height * zoom + 'px';
+    for (const x of this.systems) x.el.style.height = x.height * x.scale * zoom + 'px';
 
     // Draw what can be seen now; fill in the rest between frames.
     clearTimeout(this.timer);
@@ -344,7 +354,7 @@ export class ScoreView {
     if (waiting.length) this.timer = window.setTimeout(some, 30);
   }
 
-  private draw(s: Score, prep: Prepared[], from: number, to: number, width: number, key: string, head: (m: number, f: boolean) => number): System {
+  private draw(s: Score, prep: Prepared[], from: number, to: number, paper: number, key: string, head: (m: number, f: boolean) => number): System {
     const el = document.createElement('div');
     el.className = 'system';
     const draw = document.createElement('div');
@@ -360,12 +370,19 @@ export class ScoreView {
     // Leave room for whatever sticks out above, between and below the staves.
     let hiT = 0, loT = 0, hiB = 0, loB = 0, dynT = line(0, 'cresc', 'dim'), dynB = line(1, 'cresc', 'dim'), words = line(null, 'rit', 'accel');
     for (let m = from; m < to; m++) prep[m].view.voices.forEach((x, v, all) => {
-      const split = all[v ^ 1].some((i) => i.kind === 'note');
+      const split = all[v ^ 1].some((i) => i.kind === 'note'), mid = staffOf(v) ? 22 : 34;
+      // Beams: stems grow to reach past the farthest note of the group, so mixed groups stand tall.
+      const beat = (i: Item) => Math.floor(i.start / 480), reach = (i: Item): number => {
+        const g = x.filter((q) => q.kind === 'note' && q.type <= 240 && beat(q) === beat(i)).map((q) => q.heads.map(diatonic));
+        if (split || i.type > 240 || g.length < 2) return 0;
+        const n = Math.log2(240 / i.type) + 3, off = g.flat().reduce((a, b) => a + b - mid, 0);
+        return off < 0 ? n : -n;
+      };
       for (const i of x) if (i.kind === 'note') {
         const ds = i.heads.map(diatonic), marked = i.first && i.ev!.marks ? 3 * i.ev!.marks.length : 0;
         for (const p of (i.first && i.ev!.grace?.notes) || []) { const q = spell(p, 0); ds.push(q.octave * 7 + STEP[q.step] + 4); }
         // With two voices the stems point outward and need headroom of their own.
-        const hi = Math.max(...ds) + marked + (split && !layerOf(v) ? 6 : 0), lo = Math.min(...ds) - marked - (split && layerOf(v) ? 6 : 0);
+        const hi = Math.max(Math.max(...ds) + marked + (split && !layerOf(v) ? 6 : 0) + (i.tuplet && !(split && layerOf(v)) ? 3 : 0) + Math.max(0, reach(i)), i.tuplet && !(split && layerOf(v)) ? Math.min(...ds) + 11 : -99), lo = Math.min(...ds) - marked - (split && layerOf(v) ? 6 : 0) + Math.min(0, reach(i));
         if (staffOf(v) === 0) { hiT = Math.max(hiT, hi - 38); loT = Math.max(loT, 30 - lo); }
         else { hiB = Math.max(hiB, hi - 26); loB = Math.max(loB, 18 - lo); }
         if (i.first && i.ev!.dyn) { if (staffOf(v)) dynB = true; else dynT = true; }
@@ -393,12 +410,12 @@ export class ScoreView {
       underB: (n: string) => bassY + 40 + loB * 5 + 22 + underB.indexOf(n) * ROW,
     };
 
-    const sys: System = { key, el, overlay, width, height, heads: [], boxes: [], trebleY, bassY, finish: null };
+    const alone = to - from === 1, mins = prep.slice(from, to).map((p, i) => ((alone && this.tights.get(p.key)) || p.min) + head(from + i, i === 0)), total = mins.reduce((a, b) => a + b, 0);
+    // A measure too full for the page is drawn wider and then shrunk to fit.
+    const width = Math.max(paper, total + 34), sys: System = { key, el, overlay, width, height, scale: paper / width, heads: [], boxes: [], trebleY, bassY, finish: null };
     sys.finish = () => {
     sys.finish = null;
     const left = 18, usable = width - left - 16;
-    const mins = prep.slice(from, to).map((p, i) => p.min + head(from + i, i === 0));
-    const total = mins.reduce((a, b) => a + b, 0);
     // The last line is allowed to stay short rather than stretch out.
     const stretch = to === s.measures && total < usable * 0.6 ? Math.min(usable / total, 1.35) : usable / total;
 
@@ -442,7 +459,7 @@ export class ScoreView {
       const b = build(prep[m].view, beatLen(time), starts[m + 1] - starts[m], fifths);
       builts.push(b);
       const nx = staves[0].getNoteStartX();
-      b.formatter.format(b.voices, Math.max(30, x + w - nx - 14));
+      spread(b, Math.max(30, x + w - nx - 14));
       b.voices.forEach((vo) => vo.setStave(staves[(vo as Voice & { staff: number }).staff]).draw(ctx));
       b.beams.forEach((q) => q.setContext(ctx).draw());
       b.tuplets.forEach((q) => q.setContext(ctx).draw());
@@ -507,7 +524,7 @@ export class ScoreView {
       const r = sys.el.getBoundingClientRect();
       if (clientY < r.top || clientY > r.bottom) continue;
       sys.finish?.();
-      const x = (clientX - r.left) / this.zoom, y = (clientY - r.top) / this.zoom;
+      const z = this.zoom * sys.scale, x = (clientX - r.left) / z, y = (clientY - r.top) / z;
       const box = sys.boxes.find((b) => x < b.x1) ?? sys.boxes[sys.boxes.length - 1];
       let head: HeadBox | undefined, best = 18;
       for (const h of sys.heads) {
@@ -545,7 +562,7 @@ export class ScoreView {
     const cm = o.cursor === null ? -1 : Math.min(measureAt(this.starts, o.cursor), last);
     let caret: HTMLElement | null = null;
     for (const sys of this.systems) {
-      const z = this.zoom, parts: HTMLElement[] = [];
+      const z = this.zoom * sys.scale, parts: HTMLElement[] = [];
       const add = (cls: string, x: number, y: number, w: number, h: number) => {
         const d = document.createElement('div');
         d.className = cls;

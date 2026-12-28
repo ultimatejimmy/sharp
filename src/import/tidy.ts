@@ -63,7 +63,8 @@ export function settle(s: Score): { score: Score; odd: number[] } {
 export function joinTies(s: Score): Score {
   const st = measureStarts(s), byM = perMeasure(s.events, st), live = new Map(s.events.map((e) => [e.id, e]));
   const next = new Map(s.events.map((e) => [e.v + '/' + e.start, e.id])), gone = new Map<string, string>();
-  const looks = (m: number) => JSON.stringify(notateMeasure({ ...s, events: byM[m] }, m, st[m], byM[m]).voices.map((v) => v.map((i) => [i.kind, i.start, i.type, i.dots, i.ratio, i.heads.map((h) => [h.p, h.tieFrom, h.tieTo, h.accidental])])));
+  // The measures on either side matter too: a tie may lead there.
+  const looks = (m: number) => JSON.stringify(notateMeasure({ ...s, events: [...new Set([...(byM[m - 1] ?? []), ...byM[m], ...(byM[m + 1] ?? [])])] }, m, st[m], byM[m]).voices.map((v) => v.map((i) => [i.kind, i.start, i.type, i.dots, i.ratio, i.heads.map((h) => [h.p, h.tieFrom, h.tieTo, h.accidental])])));
   for (const { id } of [...s.events]) {
     for (;;) {
       const a = live.get(id); if (!a) break;

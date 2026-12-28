@@ -3,7 +3,7 @@
 import { PPQ, SMALLEST, endOf, measureLen, measureStarts, newScore, uid, type KeySig, type Tempo, type TimeSig } from '../model';
 import { leftHand, type Moment, type Struck } from '../hands';
 import { joinTies, list, seat, settle, type Loose } from './tidy';
-import type { Imported } from './musicxml';
+import type { Imported } from './assemble';
 
 interface Hit { p: number; a: number; b: number; from: string }
 

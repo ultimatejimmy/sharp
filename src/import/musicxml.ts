@@ -1,10 +1,8 @@
 // Reads MusicXML, the format flat.io, MuseScore and the rest use to swap scores.
-import { DYNS, PPQ, measureLen, newScore, uid, type Dyn, type Ev, type KeySig, type Line, type LineKind, type Mark, type Note, type Score, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
-import { spell } from '../notate';
-import { joinTies, list, seat, settle, timeFor, type Loose } from './tidy';
+import { DYNS, PPQ, measureLen, uid, type Dyn, type KeySig, type Mark, type Note, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
+import { assemble, isATempo, jumpFrom, lineFrom, written, type Imported, type Mark0, type Span0 } from './assemble';
+import { list, timeFor, type Loose } from './tidy';
 import { all, numOf, one, parseXml, textOf, type El } from './xml';
-
-export interface Imported { score: Score; notes: string[] }
 
 const STEP: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 const UNIT: Record<string, number> = { whole: 1920, half: 960, quarter: 480, eighth: 240, '16th': 120, '32nd': 60 };
@@ -15,8 +13,6 @@ const MARK: Record<string, Mark> = {
 const LOUD: Record<string, Dyn> = { pppp: 'ppp', ppppp: 'ppp', ffff: 'fff', fffff: 'fff', sf: 'sfz', fz: 'sfz', sffz: 'sfz', rf: 'sfz', rfz: 'sfz', sfp: 'fp', sfpp: 'fp' };
 const LEFT_OUT: Record<string, string> = { lyric: 'lyrics', harmony: 'chord symbols', fingering: 'fingerings', arpeggiate: 'rolled chords', tremolo: 'tremolos', glissando: 'glissandos', slide: 'glissandos' };
 
-interface Mark0 { t: number; staff: 0 | 1; any?: boolean }
-interface Span0 extends Mark0 { kind: LineKind; end?: number }
 interface Raw extends Loose { voice: string; src: number }
 
 export function fromMusicXML(text: string, name = ''): Imported {
@@ -39,7 +35,7 @@ export function fromMusicXML(text: string, name = ''): Imported {
   const raws: Raw[] = [], dyns: (Mark0 & { dyn: Dyn })[] = [], spans: Span0[] = [], aTempos: Mark0[] = [], slurs: { a: string; b: string }[] = [];
   const count = Math.max(...used.map((p) => all(p, 'measure').length));
   const cols = used.map((p) => all(p, 'measure')), state = used.map(() => ({ div: 1, move: 0, clefs: ['G', piano ? 'F' : 'G'] as string[], octave: new Map<string, Span0>(), wedge: new Map<string, Span0>(), pedal: null as Span0 | null, words: null as Span0 | null, dashes: new Map<string, Span0>(), slur: [] as { key: string; n: string; id: string | null }[], grace: new Map<string, { notes: number[]; slash: boolean }>() }));
-  let now: { num: number; den: number } = { num: 4, den: 4 }, base = 0, fifths = 0, hasFine = false, hasCoda = false;
+  let now: { num: number; den: number } = { num: 4, den: 4 }, base = 0, fifths = 0;
   const own: number[] = []; // measures that are not the length the signature says
 
   for (let m = 0; m < count; m++) {
@@ -92,9 +88,7 @@ export function fromMusicXML(text: string, name = ''): Imported {
             const g = st.grace.get(key); if (g) { e.grace = g; st.grace.delete(key); }
             raws.push(e);
           }
-          const note: Note = { p };
-          const s0 = spell(p, fifths);
-          if (!st.move && s0.step !== step && spell(p, fifths, true).step === step) note.flip = true;
+          const note: Note = st.move ? { p } : written(p, step, fifths);
           const color = (x.attr.color ?? one(x, 'notehead')?.attr.color ?? '').replace(/^#(?:[0-9a-f]{2})?([0-9a-f]{6})$/i, '#$1').toLowerCase();
           if (/^#[0-9a-f]{6}$/.test(color) && color !== '#000000') note.color = color;
           if (all(x, 'tie').some((q) => q.attr.type === 'start') || nots.some((n) => all(n, 'tied').some((q) => q.attr.type === 'start'))) note.tie = true;
@@ -141,20 +135,17 @@ export function fromMusicXML(text: string, name = ''): Imported {
               else if (type === 'up' || type === 'down') { close(take(st.octave), t); const two = +(k.attr.size ?? 8) > 8; st.octave.set(id, { ...here, kind: type === 'down' ? (two ? '15ma' : '8va') : two ? '15mb' : '8vb' }); }
             } else if (k.tag === 'pedal') { if (type !== 'continue') close(st.pedal, t); if (type === 'stop' || type === 'discontinue') st.pedal = null; else if (type !== 'continue') st.pedal = { ...here, kind: 'pedal', any: true }; }
             else if (k.tag === 'metronome' && !(bpm > 0)) { const per = parseFloat(textOf(k, 'per-minute').replace(/^\D+/, '')), u = UNIT[textOf(k, 'beat-unit')]; if (per > 0 && u) bpm = (per * u * (one(k, 'beat-unit-dot') ? 1.5 : 1)) / PPQ; }
-            else if (k.tag === 'segno' || k.tag === 'coda') { if (!signs.some((q) => q.kind === k.tag)) signs.push({ m, kind: k.tag }); if (k.tag === 'coda') hasCoda = true; }
+            else if (k.tag === 'segno' || k.tag === 'coda') { if (!signs.some((q) => q.kind === k.tag)) signs.push({ m, kind: k.tag }); }
             else if (k.tag === 'dashes') { if (type === 'start' && st.words && st.words.t === t) { st.dashes.set(id, st.words); st.words = null; } else if (type === 'stop') close(take(st.dashes), t); }
             if (k.tag === 'words' && words) {
-              const kind: LineKind | null = /\b(rit|rall|ritard|slowing|allarg)/.test(low) ? 'rit' : /\b(accel|string)/.test(low) ? 'accel' : /\bcresc/.test(low) ? 'cresc' : /\b(dim|decresc)/.test(low) ? 'dim' : null;
-              if (/a tempo|tempo (i|primo|1)\b/.test(low)) { close(st.words, t); st.words = null; aTempos.push(here); }
+              const kind = lineFrom(low);
+              if (isATempo(low)) { close(st.words, t); st.words = null; aTempos.push(here); }
               else if (kind && st.words?.t !== t) { close(st.words, t); st.words = { ...here, kind, any: kind === 'rit' || kind === 'accel' }; }
-              if (/^fine\b/.test(low)) hasFine = true;
             }
           }
-          const a = sound?.attr ?? {}, jump = a.dacapo === 'yes' || /\bd\.? ?c\.?(\s|$)|da capo/.test(low) ? 'dc' : a.dalsegno || /\bd\.? ?s\.?(\s|$)|dal segno/.test(low) ? 'ds' : null;
+          const a = sound?.attr ?? {}, jump = jumpFrom(low) ?? (a.dacapo === 'yes' ? 'dc' : a.dalsegno ? 'ds' : a.tocoda ? 'toCoda' : a.fine ? 'fine' : null);
           const put = (kind: SignKind) => { if (!signs.some((q) => q.m === m && q.kind === kind)) signs.push({ m, kind }); };
-          if (jump) put((jump + (/al coda/.test(low) ? 'Coda' : /al fine/.test(low) ? 'Fine' : '')) as SignKind);
-          else if (a.tocoda || /^to coda/.test(low)) put('toCoda');
-          else if (a.fine || /^fine\b/.test(low)) { put('fine'); hasFine = true; }
+          if (jump) put(jump);
           else if (words && !jump && !/rit|rall|accel|cresc|dim|a tempo|tempo/.test(low) && !(bpm > 0)) skipped.add('text');
           if (bpm > 0) { bpm = Math.min(300, Math.max(20, Math.round(bpm))); const prev = tempos.at(-1); if (prev?.m !== m) { if (prev?.bpm !== bpm) tempos.push({ m, bpm }); } }
         }
@@ -189,41 +180,15 @@ export function fromMusicXML(text: string, name = ''): Imported {
     r.rank = o.length <= 2 ? o.indexOf(r.voice) : o.filter((v) => inM.get(r.src + '/' + r.staff)!.has(v)).indexOf(r.voice);
     r.notes.sort((a, b) => a.p - b.p);
   }
-  const { events, lost, as } = seat(raws.map(({ voice: _, src: _2, ...r }) => r));
-
-  const score = newScore({ title: title(root, name), composer: textOf(all(one(root, 'identification'), 'creator').find((c) => c.attr.type === 'composer')) , measures: count });
-  score.times = times.length ? times : score.times;
-  score.keys = keys[0]?.m === 0 ? keys : [{ m: 0, fifths: 0 }, ...keys];
-  score.tempos = tempos[0]?.m === 0 ? tempos : [{ m: 0, bpm: 100 }, ...tempos];
-  score.events = events;
-  if (signs.length) score.signs = signs.map((s) => (s.kind === 'dc' || s.kind === 'ds') ? { ...s, kind: (s.kind + (hasFine ? 'Fine' : hasCoda ? 'Coda' : '')) as SignKind } : s).sort((a, b) => a.m - b.m);
-
-  // Hang dynamics and lines on the notes they belong to.
-  const onStaff = [0, 1].map((s) => events.filter((e) => e.v >> 1 === s));
-  const from = (q: Mark0, end = Infinity) => { const f = (l: Ev[]) => l.find((e) => e.start >= q.t && e.start < end); return f(onStaff[q.staff]) ?? (q.any ? f(events) : undefined); };
-  const lines: Line[] = [];
-  const line = (kind: LineKind, a: string, b: string) => { if (!lines.some((l) => l.kind === kind && l.a === a && l.b === b)) lines.push({ id: uid(), kind, a, b }); };
-  for (const d of dyns) { const e = from(d) ?? onStaff[d.staff].findLast((x) => x.start < d.t); if (e) e.dyn ??= d.dyn; }
-  for (const q of aTempos) { const e = from({ ...q, any: true }); if (e) e.aTempo = true; }
-  for (const s of spans) {
-    const a = from(s, s.end); if (!a) continue;
-    const pool = onStaff[a.v >> 1].filter((e) => e.start >= a.start && e.start < s.end!);
-    const b = pool.reduce((x, e) => (e.v === a.v && e.start >= x.start ? e : e.start > x.start ? e : x), a);
-    line(s.kind, a.id, b.id);
-  }
-  const by = new Map(events.map((e) => [e.id, e]));
-  for (const s of slurs) { const a = by.get(as.get(s.a) ?? s.a), b = by.get(as.get(s.b) ?? s.b); if (a && b && a !== b) line('slur', a.id, b.id); }
-  if (lines.length) score.lines = lines;
-
-  const flat = settle(score), done = joinTies(flat.score);
+  const { score, lost, odd } = assemble({ title: title(root, name), composer: textOf(all(one(root, 'identification'), 'creator').find((c) => c.attr.type === 'composer')), measures: count, times, keys, tempos, signs, raws: raws.map(({ voice: _, src: _2, ...r }) => r), dyns, spans, aTempos, slurs });
   const others = parts.filter((p) => !used.includes(p));
   if (others.length) notes.push(`Sharp writes for piano, so only ${used.map((p) => `“${label(p)}”`).join(' and ')} came in. Left out: ${others.map((p) => `“${label(p)}”`).join(', ')}.`);
   if (lost) notes.push(`${lost} ${lost === 1 ? 'note' : 'notes'} didn't fit, because Sharp has two voices for each hand.`);
-  if (flat.odd.length) notes.push(`Check the rhythm in ${list(flat.odd)}. It uses something Sharp can't write exactly, so it's very close rather than exact.`);
+  if (odd.length) notes.push(`Check the rhythm in ${list(odd)}. It uses something Sharp can't write exactly, so it's very close rather than exact.`);
   if (own.length) notes.push(`${list(own)[0].toUpperCase() + list(own).slice(1)} had an unusual length and got ${own.length === 1 ? 'its' : 'their'} own time signature.`);
   if (skipped.size) notes.push(`Sharp doesn't have these yet, so they were left out: ${[...skipped].join(', ')}.`);
-  if (!done.events.length) notes.push('There were no notes in this file.');
-  return { score: done, notes };
+  if (!score.events.length) notes.push('There were no notes in this file.');
+  return { score, notes };
 }
 
 const shiftOne = (q: { t: number } | { start: number }, by: number) => { if ('start' in q) q.start += by; else q.t += by; };

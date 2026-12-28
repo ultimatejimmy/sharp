@@ -23,6 +23,7 @@ export interface Item {
   ev?: Ev;
   heads: Head[];
   wholeMeasure?: boolean;
+  grace?: { step: string; octave: number; accidental: string | null }[];
 }
 
 // --------------------------------------------------------------- spelling ---
@@ -251,6 +252,11 @@ export function notateMeasure(s: Score, m: number, start: number, evs = s.events
     const items = voices.flatMap((x, v) => (staffOf(v) === staff ? x : [])).filter((i) => i.kind === 'note');
     items.sort((a, b) => a.start - b.start);
     for (const it of items) {
+      if (it.first && it.ev!.grace) it.grace = it.ev!.grace.notes.map((p) => {
+        const x = spell(p, fifths), k = x.step + x.octave, accidental = (state.get(k) ?? keyAlter(x.step, fifths)) === x.alter ? null : ACC[x.alter];
+        if (accidental) state.set(k, x.alter);
+        return { step: x.step, octave: x.octave, accidental };
+      });
       it.heads.forEach((h, i) => {
         Object.assign(h, spell(h.p, fifths, it.ev!.notes[i].flip));
         h.octave -= h.shift;

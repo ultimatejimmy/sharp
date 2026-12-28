@@ -1,0 +1,57 @@
+// The last step for every importer: put notes in voices, hang symbols on them.
+import { newScore, uid, type Dyn, type Ev, type KeySig, type Line, type LineKind, type Note, type Score, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
+import { spell } from '../notate';
+import { joinTies, seat, settle, type Loose } from './tidy';
+
+export interface Imported { score: Score; notes: string[] }
+/** Something at a moment on a staff. any: fall back to the other staff's notes. */
+export interface Mark0 { t: number; staff: 0 | 1; any?: boolean }
+export interface Span0 extends Mark0 { kind: LineKind; end?: number }
+export interface Parts {
+  title: string; composer: string; measures: number;
+  times: TimeSig[]; keys: KeySig[]; tempos: Tempo[]; signs: Sign[];
+  raws: Loose[]; dyns: (Mark0 & { dyn: Dyn })[]; spans: Span0[]; aTempos: Mark0[]; slurs: { a: string; b: string }[];
+}
+
+export function assemble(x: Parts): { score: Score; lost: number; odd: number[] } {
+  const { events, lost, as } = seat(x.raws), { times, keys, tempos, signs } = x;
+  const score = newScore({ title: x.title, composer: x.composer, measures: x.measures });
+  score.times = times.length ? times : score.times;
+  score.keys = keys[0]?.m === 0 ? keys : [{ m: 0, fifths: 0 }, ...keys];
+  score.tempos = tempos[0]?.m === 0 ? tempos : [{ m: 0, bpm: 100 }, ...tempos];
+  score.events = events;
+  const fine = signs.some((s) => s.kind === 'fine'), coda = signs.some((s) => s.kind === 'coda');
+  if (signs.length) score.signs = signs.map((s) => (s.kind === 'dc' || s.kind === 'ds' ? { ...s, kind: (s.kind + (fine ? 'Fine' : coda ? 'Coda' : '')) as SignKind } : s)).sort((a, b) => a.m - b.m);
+
+  const onStaff = [0, 1].map((s) => events.filter((e) => e.v >> 1 === s));
+  const from = (q: Mark0, end = Infinity) => { const f = (l: Ev[]) => l.find((e) => e.start >= q.t && e.start < end); return f(onStaff[q.staff]) ?? (q.any ? f(events) : undefined); };
+  const lines: Line[] = [];
+  const line = (kind: LineKind, a: string, b: string) => { if (!lines.some((l) => l.kind === kind && l.a === a && l.b === b)) lines.push({ id: uid(), kind, a, b }); };
+  for (const d of x.dyns) { const e = from(d) ?? onStaff[d.staff].findLast((q) => q.start < d.t); if (e) e.dyn ??= d.dyn; }
+  for (const q of x.aTempos) { const e = from({ ...q, any: true }); if (e) e.aTempo = true; }
+  for (const s of x.spans) {
+    const a = from(s, s.end); if (!a) continue;
+    const pool = onStaff[a.v >> 1].filter((e) => e.start >= a.start && e.start < s.end!);
+    const b = pool.reduce((q, e) => (e.v === a.v && e.start >= q.start ? e : e.start > q.start ? e : q), a);
+    line(s.kind, a.id, b.id);
+  }
+  const by = new Map(events.map((e) => [e.id, e]));
+  for (const s of x.slurs) { const a = by.get(as.get(s.a) ?? s.a), b = by.get(as.get(s.b) ?? s.b); if (a && b && a !== b) line('slur', a.id, b.id); }
+  if (lines.length) score.lines = lines;
+  const flat = settle(score);
+  return { score: joinTies(flat.score), lost, odd: flat.odd };
+}
+
+/** A note that keeps the spelling it was written with. */
+export function written(p: number, step: string, fifths: number): Note {
+  return spell(p, fifths).step !== step && spell(p, fifths, true).step === step ? { p, flip: true } : { p };
+}
+/** What tempo and loudness words mean, in lower case. */
+export const lineFrom = (low: string): LineKind | null =>
+  /\b(rit|rall|ritard|slowing|allarg)/.test(low) ? 'rit' : /\b(accel|string)/.test(low) ? 'accel' : /\bcresc/.test(low) ? 'cresc' : /\b(dim|decresc)/.test(low) ? 'dim' : null;
+export const isATempo = (low: string) => /a tempo|tempo (i|primo|1)\b/.test(low);
+export function jumpFrom(low: string): SignKind | null {
+  const j = /\bd\.? ?c\.?(\s|$)|da capo/.test(low) ? 'dc' : /\bd\.? ?s\.?(\s|$)|dal segno/.test(low) ? 'ds' : null;
+  if (j) return (j + (/al coda/.test(low) ? 'Coda' : /al fine/.test(low) ? 'Fine' : '')) as SignKind;
+  return /^to coda/.test(low) ? 'toCoda' : /^fine\b/.test(low) ? 'fine' : null;
+}

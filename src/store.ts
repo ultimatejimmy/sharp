@@ -44,6 +44,8 @@ class Store {
   midi: MidiStatus = 'off';
   midiName = '';
   down = new Set<number>();
+  /** What to tell the person about the file they just opened. No title means it did not open. */
+  brought: { title: string; measures: number; notes: string[] } | null = null;
   toast = '';
   set: Settings;
   readonly piano = new Piano();
@@ -125,6 +127,19 @@ class Store {
     this.scores = this.scores.filter((x) => x.id !== s.id);
     removeScore(s.id).catch(() => this.say('Could not delete that score.'));
     this.emit();
+  }
+  /** Bring in a file of any kind Sharp can read. */
+  async bring(f: File) {
+    this.say('Reading the file…');
+    try {
+      const { openFile } = await import('./import/open'), r = await openFile(new Uint8Array(await f.arrayBuffer()), f.name);
+      if ('backup' in r) return this.restore(r.backup);
+      this.scores = [r.score, ...this.scores];
+      this.open(r.score); this.cursor = 0; this.write(r.score);
+      this.brought = { title: r.score.title, measures: r.score.measures, notes: r.notes };
+      this.toast = ''; this.emit();
+      void navigator.storage?.persist?.();
+    } catch (e) { this.brought = { title: '', measures: 0, notes: [e instanceof Error && e.name === 'Sorry' ? e.message : 'Sharp couldn’t open that file. Check your connection and try again.'] }; this.toast = ''; this.emit(); }
   }
   restore(list: Score[]) {
     // Never overwrite: a score that already exists comes in as a copy.

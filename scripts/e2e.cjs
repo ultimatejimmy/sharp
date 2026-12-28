@@ -275,6 +275,41 @@ function fakeMidi() {
       await page.getByRole('button', { name: 'Stop', exact: true }).click();
       return errors;
     },
+    async importing() {
+      // Print a made-up score to a real PDF, then bring that PDF back in and compare.
+      const { page, errors } = await start({}, 'Unused');
+      await page.getByRole('button', { name: 'All arrangements' }).click();
+      const events = []; let id = 0;
+      const put = (v, start, dur, ps, x = {}) => events.push({ id: 'n' + id++, v, start, dur, notes: [].concat(ps).map((p) => ({ p })), ...x });
+      [72, 74, 76, 77].forEach((p, i) => put(0, i * 480, 480, p, i ? {} : { dyn: 'mf' })); put(2, 0, 960, [48, 55]); put(2, 960, 960, 43);
+      [79, 77, 76].forEach((p, i) => put(0, 1920 + i * 160, 160, p)); put(0, 2400, 480, 74, { marks: ['staccato'] }); put(0, 2880, 960, [66, 73]); put(2, 1920, 1920, 45);
+      for (let i = 0; i < 7; i++) put(0, 3840 + i * 240, 240, 70 + i); put(2, 3840, 1680, 41); // 7/8
+      for (let i = 0; i < 32; i++) put(0, 5520 + i * 60, 60, 60 + (i * 7) % 24); // more than fits at full size
+      put(2, 5520, 1920, 36);
+      const made = { format: 1, id: 'made-up', title: 'Paper Boats', composer: 'Nobody', created: 1, updated: 1, measures: 4, times: [{ m: 0, num: 4, den: 4 }, { m: 2, num: 7, den: 8 }, { m: 3, num: 4, den: 4 }], keys: [{ m: 0, fifths: 1 }], tempos: [{ m: 0, bpm: 92 }], events, showAllRests: false };
+      const anyFile = page.locator('input[type=file]').nth(1), pdfFile = page.locator('input[type=file]').first();
+      await anyFile.setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ app: 'sharp', scores: [made] })) });
+      await page.getByText('Paper Boats').click(); await page.locator('.system').first().waitFor(); await page.waitForTimeout(500);
+      const over = await page.evaluate(() => [...document.querySelectorAll('.system')].map((q) => { const r = q.getBoundingClientRect(); return Math.max(...[...q.querySelectorAll('svg text, svg path')].map((t) => t.getBoundingClientRect().right)) - r.right; }));
+      assert.ok(over.every((x) => x < 1), 'music runs off the page: ' + over);
+      await page.evaluate(() => { window.print = () => { window.printed = true; }; });
+      await page.getByRole('button', { name: 'Print or export' }).click(); await page.getByRole('button', { name: 'Print or save as PDF' }).click();
+      await page.waitForFunction(() => window.printed); const pdf = await page.pdf({ preferCSSPageSize: true });
+      await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+      await page.getByRole('button', { name: 'All arrangements' }).click(); await shot(page, 'library');
+      await pdfFile.setInputFiles({ name: 'Paper Boats.pdf', mimeType: 'application/pdf', buffer: pdf });
+      await page.getByRole('dialog', { name: 'Import finished' }).waitFor(); await page.waitForTimeout(250); await shot(page, 'imported');
+      assert.doesNotMatch(await page.getByRole('dialog').innerText(), /check/i);
+      await page.getByRole('button', { name: 'Show the score' }).click(); await page.locator('.system').first().waitFor();
+      const s = await saved(page), flat = (x) => x.events.map((e) => [e.v, e.start, e.dur, e.notes.map((n) => n.p).join('+'), e.dyn ?? '', (e.marks ?? []).join()].join('/')).sort();
+      assert.notEqual(s.id, 'made-up'); assert.deepEqual(flat(s), flat(made)); assert.equal(s.title, 'Paper Boats');
+      assert.deepEqual([s.times.length, s.tempos[0].bpm, s.keys[0].fifths], [3, 92, 1]);
+      await page.getByRole('button', { name: 'All arrangements' }).click();
+      await anyFile.setInputFiles({ name: 'song.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('ID3 not really music') });
+      await page.getByText(/sound recording/).waitFor(); await page.waitForTimeout(250); await shot(page, 'import-refused');
+      await page.getByRole('button', { name: 'OK' }).click();
+      return errors;
+    },
     async offline() {
       const { page, ctx, errors } = await start({}, 'No internet');
       await page.evaluate(() => navigator.serviceWorker.ready);
@@ -287,10 +322,16 @@ function fakeMidi() {
     },
   };
   const list = Object.entries(journeys).filter(([n]) => !only || n === only);
+  // Four at a time: more than that starves a small machine and causes false timeouts.
+  let free = 4; const queue = [];
+  const slot = async () => { if (free) free--; else await new Promise((r) => queue.push(r)); };
+  const done = () => { const next = queue.shift(); if (next) next(); else free++; };
   const results = await Promise.all(list.map(async ([name, f]) => {
+    await slot();
     const t = Date.now();
     try { const errs = await f(); assert.deepEqual(errs, []); return `ok    ${name} ${((Date.now() - t) / 1000).toFixed(1)}s`; }
     catch (e) { process.exitCode = 1; return `FAIL  ${name}\n${String(e.stack).split('\n').slice(0, 26).join('\n')}`; }
+    finally { done(); }
   }));
   console.log(results.join('\n'));
   await browser.close(); server.close();
