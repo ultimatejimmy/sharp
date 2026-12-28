@@ -1,5 +1,5 @@
 // Reads MusicXML, the format flat.io, MuseScore and the rest use to swap scores.
-import { DYNS, PPQ, measureLen, uid, type Dyn, type KeySig, type Mark, type Note, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
+import { DYNS, PPQ, measureLen, uid, type ClefChange, type Dyn, type KeySig, type Mark, type Note, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
 import { assemble, isATempo, jumpFrom, lineFrom, written, type Imported, type Mark0, type Span0 } from './assemble';
 import { list, timeFor, type Loose } from './tidy';
 import { all, numOf, one, parseXml, textOf, type El } from './xml';
@@ -36,6 +36,7 @@ export function fromMusicXML(text: string, name = ''): Imported {
   const count = Math.max(...used.map((p) => all(p, 'measure').length));
   const cols = used.map((p) => all(p, 'measure')), state = used.map(() => ({ div: 1, move: 0, clefs: ['G', piano ? 'F' : 'G'] as string[], octave: new Map<string, Span0>(), wedge: new Map<string, Span0>(), pedal: null as Span0 | null, words: null as Span0 | null, dashes: new Map<string, Span0>(), slur: [] as { key: string; n: string; id: string | null }[], grace: new Map<string, { notes: number[]; slash: boolean }>() }));
   let now: { num: number; den: number } = { num: 4, den: 4 }, base = 0, fifths = 0;
+  const clefs: ClefChange[] = [];
   const own: number[] = []; // measures that are not the length the signature says
 
   for (let m = 0; m < count; m++) {
@@ -52,7 +53,12 @@ export function fromMusicXML(text: string, name = ''): Imported {
         if (x.tag === 'attributes') {
           st.div = numOf(x, 'divisions') || st.div;
           if (one(x, 'transpose')) st.move = (numOf(x, 'transpose', 'chromatic') ?? 0) + 12 * (numOf(x, 'transpose', 'octave-change') ?? 0);
-          for (const c of all(x, 'clef')) st.clefs[(+(c.attr.number ?? 1) || 1) - 1] = textOf(c, 'sign');
+          for (const c of all(x, 'clef')) {
+            const n = (+(c.attr.number ?? 1) || 1) - 1, sign = textOf(c, 'sign'), staff = piano ? n : pi;
+            st.clefs[n] = sign;
+            // A single staff is sorted into the hands by its clef instead.
+            if (!lone && staff < 2 && (sign === 'G' || sign === 'F')) clefs.push({ t: tick(pos), staff: staff as 0 | 1, clef: sign === 'G' ? 'treble' : 'bass' });
+          }
           if (pi) continue;
           const k = numOf(x, 'key', 'fifths');
           if (k !== undefined && Math.abs(k) <= 7 && (k !== fifths || !keys.length)) { fifths = k; keys.push({ m, fifths }); }
@@ -160,7 +166,7 @@ export function fromMusicXML(text: string, name = ''): Imported {
     if (m === 0 && longest > 0 && longest < full && (implicit || cols[0][1])) {
       // A pickup: push it to the end of a full first measure.
       const by = full - longest, last = raws.slice(at0);
-      if (implicit) { for (const q of [...last, ...dyns, ...aTempos]) shiftOne(q, by); for (const q of new Set([...spans, ...state.flatMap((s) => [...s.octave.values(), ...s.wedge.values(), ...s.dashes.values(), ...(s.pedal ? [s.pedal] : [])])])) { q.t += by; if (q.end !== undefined) q.end += by; } }
+      if (implicit) { for (const q of [...last, ...dyns, ...aTempos, ...clefs.filter((c) => c.t > 0)]) shiftOne(q, by); for (const q of new Set([...spans, ...state.flatMap((s) => [...s.octave.values(), ...s.wedge.values(), ...s.dashes.values(), ...(s.pedal ? [s.pedal] : [])])])) { q.t += by; if (q.end !== undefined) q.end += by; } }
     } else if (longest > full || (implicit && longest > 0 && longest < full)) { time = timeFor(longest) ?? now; if (time !== now) own.push(m); }
     const was = times.at(-1);
     if (!was || was.num !== time.num || was.den !== time.den) times.push({ m, ...time });
@@ -180,7 +186,7 @@ export function fromMusicXML(text: string, name = ''): Imported {
     r.rank = o.length <= 2 ? o.indexOf(r.voice) : o.filter((v) => inM.get(r.src + '/' + r.staff)!.has(v)).indexOf(r.voice);
     r.notes.sort((a, b) => a.p - b.p);
   }
-  const { score, lost, odd } = assemble({ title: title(root, name), composer: textOf(all(one(root, 'identification'), 'creator').find((c) => c.attr.type === 'composer')), measures: count, times, keys, tempos, signs, raws: raws.map(({ voice: _, src: _2, ...r }) => r), dyns, spans, aTempos, slurs });
+  const { score, lost, odd } = assemble({ title: title(root, name), composer: textOf(all(one(root, 'identification'), 'creator').find((c) => c.attr.type === 'composer')), measures: count, times, keys, tempos, signs, clefs, raws: raws.map(({ voice: _, src: _2, ...r }) => r), dyns, spans, aTempos, slurs });
   const others = parts.filter((p) => !used.includes(p));
   if (others.length) notes.push(`Sharp writes for piano, so only ${used.map((p) => `“${label(p)}”`).join(' and ')} came in. Left out: ${others.map((p) => `“${label(p)}”`).join(', ')}.`);
   if (lost) notes.push(`${lost} ${lost === 1 ? 'note' : 'notes'} didn't fit, because Sharp has two voices for each hand.`);

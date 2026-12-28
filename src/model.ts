@@ -49,6 +49,9 @@ export interface Sign { m: number; kind: SignKind; n?: number; to?: number }
 export interface TimeSig { m: number; num: number; den: number }
 export interface KeySig { m: number; fifths: number }
 export interface Tempo { m: number; bpm: number } // quarter notes per minute
+export type Clef = 'treble' | 'bass';
+/** From tick t on, this hand is written in this clef. Kept in ticks so it stays with the notes. */
+export interface ClefChange { t: number; staff: 0 | 1; clef: Clef }
 export interface Score {
   format: 1;
   id: string;
@@ -61,6 +64,7 @@ export interface Score {
   events: Ev[];
   lines?: Line[];
   signs?: Sign[];
+  clefs?: ClefChange[]; // sorted; none means treble over bass throughout
   showAllRests?: boolean;
   created: number;
   updated: number;
@@ -204,6 +208,33 @@ export function mergeNotes(a: Note[], b: Note[]): Note[] {
   const m = new Map<number, Note>();
   for (const n of [...a, ...b]) if (!m.has(n.p)) m.set(n.p, n);
   return [...m.values()].sort((x, y) => x.p - y.p);
+}
+
+// ------------------------------------------------------------------ clefs ---
+
+export const homeClef = (staff: number): Clef => (staff ? 'bass' : 'treble');
+/** The clef a hand is written in at a tick. */
+export function clefAt(s: Pick<Score, 'clefs'>, staff: number, t: number): Clef {
+  let r = homeClef(staff);
+  for (const c of s.clefs ?? []) if (c.staff === staff && c.t <= t) r = c.clef;
+  return r;
+}
+/** Sort, and drop changes that change nothing. Of two at one moment, the later in the list wins. */
+export function tidyClefs(list: ClefChange[]): ClefChange[] | undefined {
+  const out: ClefChange[] = [];
+  for (const staff of [0, 1] as const) {
+    const at = new Map(list.filter((c) => c.staff === staff).map((c) => [c.t, c]));
+    let now = homeClef(staff);
+    for (const c of [...at.values()].sort((a, b) => a.t - b.t)) if (c.clef !== now) { out.push(c); now = c.clef; }
+  }
+  return out.length ? out.sort((a, b) => a.t - b.t || a.staff - b.staff) : undefined;
+}
+/** Write a hand in this clef from one tick to another, or until its next clef change. */
+export function setClef(s: Score, staff: 0 | 1, from: number, to: number | null, clef: Clef): Score {
+  const list = s.clefs ?? [], end = to ?? from + 1;
+  const kept = list.filter((c) => c.staff !== staff || c.t < from || c.t >= end);
+  const back: ClefChange[] = to === null ? [] : [{ t: to, staff, clef: clefAt(s, staff, to) }];
+  return { ...s, clefs: tidyClefs([...kept, { t: from, staff, clef }, ...back]) };
 }
 
 // ---------------------------------------------------------------- lengths ---
@@ -380,12 +411,13 @@ export function insertMeasure(s: Score, m: number): Score {
   const next = m + 1; // marks on the measure itself stay on the new one
   return withEvents({
     ...s, measures: s.measures + 1, ...moveSigns(s, (x) => (x >= m ? x + 1 : x)),
+    clefs: s.clefs?.map((c) => (c.t > start ? { ...c, t: c.t + len } : c)),
     times: shiftMarks(s.times, next, 1), keys: shiftMarks(s.keys, next, 1), tempos: shiftMarks(s.tempos, next, 1),
   }, events);
 }
 
 export function deleteMeasure(s: Score, m: number): Score {
-  if (s.measures <= 1) return { ...s, events: [] };
+  if (s.measures <= 1) return { ...s, events: [], clefs: undefined };
   const st = measureStarts(s), a = st[m], b = st[m + 1];
   const events: Ev[] = [];
   for (const e of s.events) {
@@ -402,7 +434,9 @@ export function deleteMeasure(s: Score, m: number): Score {
     }
     return [...byM.values()].sort((x, y) => x.m - y.m);
   };
-  return withEvents({ ...s, ...moveSigns(s, (x) => (x === m ? null : x > m ? x - 1 : x)), measures: s.measures - 1, times: drop(s.times), keys: drop(s.keys), tempos: drop(s.tempos) }, events);
+  // The clef in force after the deleted measure stays in force.
+  const clefs = s.clefs && tidyClefs(s.clefs.map((c) => (c.t <= a ? c : { ...c, t: Math.max(a, c.t - (b - a)) })));
+  return withEvents({ ...s, clefs, ...moveSigns(s, (x) => (x === m ? null : x > m ? x - 1 : x)), measures: s.measures - 1, times: drop(s.times), keys: drop(s.keys), tempos: drop(s.tempos) }, events);
 }
 
 export function setMark<T extends { m: number }>(list: T[], mark: T, same: (a: T, b: T) => boolean): T[] {

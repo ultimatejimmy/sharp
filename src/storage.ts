@@ -1,4 +1,4 @@
-import { DYNS, LINES, MARKS, SIGNS, type Score } from './model';
+import { DYNS, LINES, MARKS, SIGNS, tidyClefs, type Score } from './model';
 
 const open = () => new Promise<IDBDatabase>((ok, no) => {
   const r = indexedDB.open('sharp', 1);
@@ -41,6 +41,7 @@ export function parseBackup(text: string): Score[] {
       if (e.grace && !(Array.isArray(e.grace.notes) && e.grace.notes.length < 20 && e.grace.notes.every((p) => num(p) && p >= 0 && p < 128))) delete e.grace;
     }
     s.lines = Array.isArray(s.lines) ? s.lines.filter((l) => LINES.includes(l?.kind) && typeof l.id === 'string' && typeof l.a === 'string' && typeof l.b === 'string') : undefined;
+    s.clefs = Array.isArray(s.clefs) ? tidyClefs(s.clefs.filter((c) => (c?.staff === 0 || c?.staff === 1) && (c.clef === 'treble' || c.clef === 'bass') && num(c.t) && c.t >= 0)) : undefined;
     s.signs = Array.isArray(s.signs) ? s.signs.filter((x) => SIGNS.includes(x?.kind) && num(x.m) && x.m >= 0 && (x.kind !== 'ending' || (num(x.to) && num(x.n) && x.to >= x.m))) : undefined;
   }
   if (!ok.length) throw new Error('No scores found in that file.');

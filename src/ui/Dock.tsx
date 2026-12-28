@@ -23,7 +23,7 @@ export function Dock({ openTempo }: { openTempo: () => void }) {
       </div>
       <div class="line tools">
         <Pick label="Which hand" value={s.hands ? 'both' : String(s.voice)} set={(v) => { if (v === 'both') { s.hands = true; s.emit(); } else s.setVoice(+v as VoiceId); }}
-          options={[['0', <>Right <b>1</b></>, 'Right hand, voice 1'], ['1', <>Right <b>2</b></>, 'Right hand, voice 2'], ['2', <>Left <b>1</b></>, 'Left hand, voice 1'], ['3', <>Left <b>2</b></>, 'Left hand, voice 2'], ['both', 'Both', 'Both hands, sorted onto both clefs']]} />
+          options={[['0', <>Right <b>1</b></>, 'Right hand, voice 1'], ['1', <>Right <b>2</b></>, 'Right hand, voice 2'], ['2', <>Left <b>1</b></>, 'Left hand, voice 1'], ['3', <>Left <b>2</b></>, 'Left hand, voice 2'], ['both', 'Both', 'Both hands, sorted onto both staves']]} />
         <Pick label="Input" value={s.mode} set={(m: Mode) => s.setMode(m)}
           options={[['play', <><Mic />Play it in</>, 'Play a phrase and Sharp writes the rhythm'], ['step', <><ListPlus />Note by note</>, 'Choose a length, then press a key'], ['listen', <><Ear />Just play</>, 'Play without writing anything']]} />
         <button class="btn push" title="Delete the last note, or whatever is selected" onClick={() => s.backspace()}><Delete />Backspace</button>
@@ -75,7 +75,7 @@ function Review() {
   return (
     <div class="line review">
       <span class="hint"><strong>{n} {n === 1 ? 'note' : 'notes'} written.</strong> Keep playing, or fix:</span>
-      <Pick label="Which clef" value={r.hands ? 'both' : staffOf(r.voice) ? 'bass' : 'treble'} options={[['treble', 'Treble'], ['bass', 'Bass'], ['both', 'Both clefs']]} set={(clef: 'treble' | 'bass' | 'both') => s.again({ clef })} />
+      <Pick label="Which hand was it" value={r.hands ? 'both' : staffOf(r.voice) ? 'left' : 'right'} options={[['right', 'Right hand'], ['left', 'Left hand'], ['both', 'Both hands']]} set={(hand: 'right' | 'left' | 'both') => s.again({ hand })} />
       <button class="btn" onClick={() => s.again({ factor: 0.5 })} title="Every note half as long"><Glyph g={'\uE1D5'} />→<Glyph g={'\uE1D7'} />Shorter</button>
       <button class="btn" onClick={() => s.again({ factor: 2 })} title="Every note twice as long"><Glyph g={'\uE1D7'} />→<Glyph g={'\uE1D5'} />Longer</button>
       <span class="titled">It was<Pick label="How many measures was it" value={r.length ? Math.round(r.length / barLen()) : null} options={[[1, '1'], [2, '2'], [4, '4']]} set={(b) => s.again({ bars: b })} />measures</span>
@@ -110,9 +110,9 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
         <button class="icon" aria-label="Cut" onClick={() => s.copy(true)}><Scissors /></button>
       </span>
       <span class="group">
-        {staffs.has(0) && <button class="btn" onClick={() => s.toStaff(1)}><ArrowDown />To bass clef</button>}
-        {staffs.has(1) && <button class="btn" onClick={() => s.toStaff(0)}><ArrowUp />To treble clef</button>}
-        {s.sel.size > 1 && <button class="btn" title="Low notes to the bass clef, high notes to the treble" onClick={() => s.splitHands()}><Split />Split hands</button>}
+        {staffs.has(0) && <button class="btn" onClick={() => s.toStaff(1)}><ArrowDown />To left hand</button>}
+        {staffs.has(1) && <button class="btn" onClick={() => s.toStaff(0)}><ArrowUp />To right hand</button>}
+        {s.sel.size > 1 && <button class="btn" title="Low notes to the left hand, high notes to the right" onClick={() => s.splitHands()}><Split />Split hands</button>}
       </span>
       <Switch on={s.set.shift} set={(v) => s.change({ shift: v })}>Move later notes</Switch>
       <Switch on={s.multi} set={(v) => { s.multi = v; s.emit(); }}>Pick several</Switch>

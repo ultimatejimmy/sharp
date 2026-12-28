@@ -1,5 +1,5 @@
 // Turns the note timeline into written notation for one measure.
-import { PPQ, SMALLEST, at, findTies, noteKey, placedLines, beatLen, endOf, isCompound, layerOf, measureLen, staffOf, type Ev, type Note, type Score, type Ties, type VoiceId, VOICES } from './model';
+import { PPQ, SMALLEST, at, clefAt, findTies, noteKey, placedLines, beatLen, endOf, isCompound, layerOf, measureLen, staffOf, type Ev, type Clef, type Note, type Score, type Ties, type VoiceId, VOICES } from './model';
 
 export interface Spelled { step: string; alter: number; octave: number }
 export interface Head extends Spelled {
@@ -23,6 +23,8 @@ export interface Item {
   ev?: Ev;
   heads: Head[];
   wholeMeasure?: boolean;
+  clef?: Clef; // the clef it is written in
+  turn?: boolean; // that clef is new here and is printed before it
   grace?: { step: string; octave: number; accidental: string | null }[];
 }
 
@@ -223,7 +225,11 @@ function coveredBy(evs: Ev[], a: number, b: number): boolean {
   return pos >= b;
 }
 
-export interface MeasureView { voices: Item[][] } // indexed by VoiceId
+export interface MeasureView {
+  voices: Item[][]; // indexed by VoiceId
+  clefs: [Clef, Clef]; // at the start of the measure
+  ends: [Clef | null, Clef | null]; // a change to print at the end, for what comes next
+}
 
 /** What a measure needs to know about the rest of the piece. */
 export interface Context { ties: Ties; shift: (e: Ev) => number }
@@ -267,5 +273,18 @@ export function notateMeasure(s: Score, m: number, start: number, evs = s.events
       });
     }
   }
-  return { voices };
+  // Clefs. A change is printed before the next thing written on its staff, or else at the end of the measure.
+  const clefs: MeasureView['clefs'] = [clefAt(s, 0, start), clefAt(s, 1, start)], ends: MeasureView['ends'] = [null, null];
+  for (const staff of [0, 1]) {
+    const items = voices.flatMap((x, v) => (staffOf(v) === staff ? x : [])).sort((a, b) => a.start - b.start);
+    let was = clefs[staff];
+    for (const it of items) {
+      it.clef = it.wholeMeasure ? was : clefAt(s, staff, start + it.start);
+      if (it.kind === 'hidden' || it.clef === was) continue;
+      it.turn = true; was = it.clef;
+    }
+    const next = clefAt(s, staff, start + len);
+    if (next !== was) ends[staff] = next;
+  }
+  return { voices, clefs, ends };
 }

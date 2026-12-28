@@ -417,6 +417,20 @@ class Store {
     const [a, b] = this.signSpan;
     this.touch(M.toggleSign(s, kind, kind === 'ending' || /^(repeatStart|segno|coda)$/.test(kind) ? a : b, b, n));
   }
+  /** Where a new clef would go: over several notes, or from one note (or the marker) onward. No hands means nothing to go by. */
+  get clefSpan(): { staffs: (0 | 1)[]; from: number; to: number | null } {
+    const t = this.sel.size ? this.targets : [];
+    if (!t.length) return { staffs: this.hands ? [] : [M.staffOf(this.voice) as 0 | 1], from: this.cursor, to: null };
+    const from = Math.min(...t.map((e) => e.start)), many = t.some((e) => e.start !== from);
+    return { staffs: ([0, 1] as const).filter((k) => t.some((e) => M.staffOf(e.v) === k)), from, to: many ? Math.max(...t.map(M.endOf)) : null };
+  }
+  clef(c: M.Clef) {
+    const s = this.score; if (!s) return;
+    const { staffs, from, to } = this.clefSpan;
+    if (!staffs.length) return this.say('Tap a note first, so Sharp knows which hand to change.');
+    this.touch(staffs.reduce((x, k) => M.setClef(x, k, from, to, c), s));
+  }
+  hasClef(c: M.Clef) { const { staffs, from } = this.clefSpan; return !!this.score && staffs.length > 0 && staffs.every((k) => M.clefAt(this.score!, k, from) === c); }
   hasSign(kind: M.SignKind, n?: number) { const [a, b] = this.signSpan; return !!this.score?.signs?.some((x) => x.kind === kind && (x.to === undefined ? x.m >= a && x.m <= b : a <= x.to && b >= x.m && x.n === n)); }
   clearSymbols() { const t = this.need(); if (t) this.touch(M.clearSymbols(this.score!, new Set(t.map((e) => e.id)))); }
   startGrace(slash: boolean) {
@@ -547,12 +561,12 @@ class Store {
     return M.placeEvents(r.base, evs);
   }
   /** Think again about the last phrase with a hint from the player. */
-  again(hint: { factor?: number; bars?: number; clef?: 'treble' | 'bass' | 'both'; set?: Partial<Settings> }) {
+  again(hint: { factor?: number; bars?: number; hand?: 'right' | 'left' | 'both'; set?: Partial<Settings> }) {
     const r = this.review; if (!r) return;
     if (hint.set) this.change(hint.set);
-    if (hint.clef) { // and send the next phrase to the same place
-      r.hands = this.hands = hint.clef === 'both';
-      if (!r.hands) r.voice = this.voice = ((r.voice & 1) | (hint.clef === 'bass' ? 2 : 0)) as VoiceId;
+    if (hint.hand) { // and send the next phrase to the same place
+      r.hands = this.hands = hint.hand === 'both';
+      if (!r.hands) r.voice = this.voice = ((r.voice & 1) | (hint.hand === 'left' ? 2 : 0)) as VoiceId;
     }
     if (hint.factor) { r.bpm = r.guess.bpm * hint.factor; r.sure = 0.1; r.length = undefined; r.click = false; }
     if (hint.bars) {

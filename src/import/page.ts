@@ -1,7 +1,7 @@
 // Reads sheet music from a PDF that holds real shapes (flat.io, MuseScore and most
 // notation apps), as opposed to a scan. It goes from positions on the page to music:
 // staves, measures, chords, lengths, and then who starts when.
-import { DYNS, PPQ, measureLen, uid, type Dyn, type KeySig, type LineKind, type Mark, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
+import { DYNS, PPQ, measureLen, uid, type ClefChange, type Dyn, type KeySig, type LineKind, type Mark, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
 import { keyAlter } from '../notate';
 import { assemble, isATempo, jumpFrom, lineFrom, written, type Imported, type Mark0, type Span0 } from './assemble';
 import { BY_CODE, recognise } from './glyphs';
@@ -82,7 +82,8 @@ export function fromPages(pages: Page[], name = ''): Imported {
   let title = '', composer = '', sp = 0, time = { num: 4, den: 4 }, fifths = 0, clef: number[] = [], m = 0, base = 0, dropped = 0, uses: number[] | null = null, extra = false, shown: number | null = null;
   const miscount: number[] = [];
   const clefAt: number[] = [];
-  const times: TimeSig[] = [], keys: KeySig[] = [], tempos: Tempo[] = [], signs: Sign[] = [], own: number[] = [], clefs = new Set<string>();
+  const times: TimeSig[] = [], keys: KeySig[] = [], tempos: Tempo[] = [], signs: Sign[] = [], own: number[] = [], clefs: ClefChange[] = [];
+  let oddClef = false;
   const dyns: (Mark0 & { dyn: Dyn })[] = [], spans: (Span0 & { row: number })[] = [], aTempos: Mark0[] = [], slurs: { a: string; b: string }[] = [];
   const open = new Map<string, Span0 & { row: number }>(), looseSlur = new Map<number, Chord>();
   /** Which of Sharp's hands a staff on the page belongs to. */
@@ -311,7 +312,14 @@ export function fromPages(pages: Page[], name = ''): Imported {
 
       const clefGlyphs = gs.filter((g) => CLEF[g.name] !== undefined).sort((a, b) => a.x0 - b.x0);
       const accs = gs.filter((g) => ALTER[g.name] !== undefined);
-      const setClef = (g: Glyph) => { const s = nearStaff(g.y); clef[s] = CLEF[g.name]; clefAt[s] = g.y - staves[s].top; if (s < 3 && hand(s) === (g.name.startsWith('clefF') ? 0 : 1)) clefs.add(g.name); };
+      const setClef = (g: Glyph) => { const s = nearStaff(g.y); clef[s] = CLEF[g.name]; clefAt[s] = g.y - staves[s].top; };
+      /** Three staves share two, so the lower pair stays in bass clef. */
+      const keepClef = (g: Glyph, t: number) => {
+        const s = nearStaff(g.y), row = uses!.indexOf(s); if (row < 0) return;
+        const kind = /^clef[GF]/.test(g.name) ? (g.name[4] === 'G' ? 'treble' : 'bass') : null;
+        if (kind && (row === 0 || uses!.length < 3)) clefs.push({ t, staff: hand(s), clef: kind });
+        if (g.name.length > 5 || !kind || (row > 0 && uses!.length > 2 && kind === 'treble')) oddClef = true;
+      };
       const dia = (s: number, y: number) => (clef[s] ?? (s ? 24 : 32)) - Math.round(((y - staves[s].top - (clefAt[s] ?? (s ? sp : 3 * sp))) / sp) * 2);
 
       // Most apps print the measure number at the start of each line, which checks our count.
@@ -374,6 +382,10 @@ export function fromPages(pages: Page[], name = ''): Imported {
         dropped += r.lost;
         for (const c of cs) { c.m = m; c.at = base + lead + Math.round(c.t); }
         const map = [...new Map(cs.filter((c) => !(c.rest && c.dur >= 1920)).map((c) => [c.x, c.at])).entries()].sort((a, b) => a[0] - b[0]);
+        for (const g of clefGlyphs) if (inside(g.x0)) {
+          const next = cs.filter((c) => c.staff === nearStaff(g.y) && c.x0 > g.x0);
+          keepClef(g, g.x0 < start ? base : next.length ? Math.min(...next.map((c) => c.at)) : base + len);
+        }
         S.measures.push({ m, x0: e.x0, x1: e.x1, map, len });
         const prev = times.at(-1); if (!prev || prev.num !== use.num || prev.den !== use.den) times.push({ m, ...use });
         const lb = e.left as (Bar & { open?: boolean }) | null, rb = e.right as (Bar & { close?: boolean }) | null, sign = (kind: SignKind, q = m) => { if (!signs.some((z) => z.m === q && z.kind === kind)) signs.push({ m: q, kind }); };
@@ -539,7 +551,7 @@ export function fromPages(pages: Page[], name = ''): Imported {
       wasTied = here.some((e) => e.start + e.dur >= st[q + 1] && e.notes.some((n) => n.tie));
     }
   }
-  const { score, lost, odd: near } = assemble({ title: title || name || 'Untitled', composer, measures: m, times, keys, tempos, signs, raws, dyns, spans, aTempos, slurs });
+  const { score, lost, odd: near } = assemble({ title: title || name || 'Untitled', composer, measures: m, times, keys, tempos, signs, clefs, raws, dyns, spans, aTempos, slurs });
 
   const pages1 = (l: number[], text: string) => { if (l.length) notes.push(text.replace('#', list(l))); };
   pages1([...odd].sort((a, b) => a - b), 'Please check #. The rhythm on the page didn\'t quite add up there.');
@@ -549,7 +561,7 @@ export function fromPages(pages: Page[], name = ''): Imported {
   if (lost + dropped) notes.push(`${lost + dropped} ${lost + dropped === 1 ? 'note' : 'notes'} didn't fit, because Sharp has two voices for each hand.`);
   if (uses.length === 3) notes.push('This score has three staves. The bottom two were put together on the bass clef as separate voices.');
   if (extra && away) notes.push(`Only the ${uses.length === 1 ? 'top staff' : 'piano staves'} came in. The other staves were left out.`);
-  if (clefs.size) notes.push('Some of the clefs change in the original. Sharp always uses treble for the right hand and bass for the left, so those notes have the right pitch but sit on extra lines.');
+  if (oddClef) notes.push('Some notes are written in a clef Sharp doesn\'t use there. They have the right pitch but may sit on extra lines.');
   if (!tempos.length) notes.push('There was no tempo on the page, so it\'s set to 100. You can change it with the Tempo button.');
   pages1(own, 'In #, the notes don\'t add up to the time signature, so it got its own.');
   return { score, notes };

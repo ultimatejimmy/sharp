@@ -127,7 +127,7 @@ function fakeMidi() {
     },
     async bothHands() {
       const { page, errors } = await start({ viewport: { width: 800, height: 1280 } }, 'Portrait');
-      await page.getByRole('radio', { name: 'Both hands, sorted onto both clefs' }).click();
+      await page.getByRole('radio', { name: 'Both hands, sorted onto both staves' }).click();
       await page.evaluate(() => playPhrase([[[48, 72], 1], [[52, 76], 1], [[55, 79], 1], [[52, 76], 1]], 100, 10)); await written(page);
       const s = await saved(page);
       assert.equal(lane(s, 0).length, 4); assert.deepEqual(lane(s, 0), lane(s, 2));
@@ -190,16 +190,16 @@ function fakeMidi() {
       await page.evaluate((n) => playPhrase(n, 120), both); await written(page);
       let s = await saved(page); assert.equal(lane(s, 2).length, 0, 'one clef unless asked');
       // Change our mind about the phrase just played.
-      await page.getByRole('radio', { name: 'Both clefs', exact: true }).click();
+      await page.getByRole('radio', { name: 'Both hands', exact: true }).click();
       s = await saved(page); assert.equal(lane(s, 0).length, 4); assert.deepEqual(lane(s, 2), lane(s, 0));
       await shot(page, 'clefs');
       // Tapping a note must not switch Both off for the next phrase.
       const b = await page.locator('.halo.fresh').first().boundingBox();
       await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
-      await page.getByRole('button', { name: 'To bass clef' }).or(page.getByRole('button', { name: 'To treble clef' })).first().waitFor();
-      assert.equal(await page.getByRole('radio', { name: 'Both hands, sorted onto both clefs' }).getAttribute('aria-checked'), 'true');
+      await page.getByRole('button', { name: 'To left hand' }).or(page.getByRole('button', { name: 'To right hand' })).first().waitFor();
+      assert.equal(await page.getByRole('radio', { name: 'Both hands, sorted onto both staves' }).getAttribute('aria-checked'), 'true');
       // Everything to the bass, then sorted out again.
-      await page.keyboard.press('Control+a'); await page.getByRole('button', { name: 'To bass clef' }).click();
+      await page.keyboard.press('Control+a'); await page.getByRole('button', { name: 'To left hand' }).click();
       s = await saved(page); assert.equal(lane(s, 0).length + lane(s, 1).length, 0);
       await page.getByRole('button', { name: 'Split hands' }).click();
       s = await saved(page); assert.equal(lane(s, 0).length + lane(s, 1).length, 4); assert.equal(s.events.flatMap((e) => e.notes).length, 9);
@@ -217,7 +217,7 @@ function fakeMidi() {
       await page.evaluate(() => playPhrase([[79, .3]], 120));
       s = await saved(page); assert.deepEqual(lane(s, 0), [[0, 480], [480, 480], [960, 480]]);
       await page.keyboard.press('Backspace');
-      await page.getByRole('radio', { name: 'Both hands, sorted onto both clefs' }).click();
+      await page.getByRole('radio', { name: 'Both hands, sorted onto both staves' }).click();
       await page.evaluate(() => playPhrase([[[48, 79], .3]], 120));
       s = await saved(page); assert.deepEqual(lane(s, 2), [[960, 480]]); assert.equal(lane(s, 0).length, 3);
       await bs.click(); s = await saved(page); assert.equal(s.events.length, 2, 'one press removes the whole moment');
@@ -273,6 +273,30 @@ function fakeMidi() {
       await page.getByRole('button', { name: 'Close' }).click();
       await page.getByRole('button', { name: 'Play', exact: true }).click(); await page.locator('.playhead').waitFor();
       await page.getByRole('button', { name: 'Stop', exact: true }).click();
+      return errors;
+    },
+    async clefChange() {
+      const { page, errors } = await start({}, 'Clef change');
+      await page.getByText('Note by note').click();
+      await page.getByRole('radio', { name: 'Left hand, voice 1' }).click();
+      await page.evaluate(() => window.playPhrase([48, 50, 64, 65, 67, 69, 50, 48].map((p) => [p, 0.2])));
+      let s = await saved(page); assert.equal(s.events.length, 8);
+      const ys = () => page.evaluate(() => [...document.querySelectorAll('.system')].map((x) => x.getBoundingClientRect().height));
+      const tall = (await ys())[0];
+      await page.getByRole('button', { name: 'Symbols' }).click(); await page.getByRole('radio', { name: 'Clefs' }).click();
+      // Third to sixth note. The right hand's rests are heads too, one before each measure's notes.
+      const heads = page.locator('.system').first().locator('.vf-notehead');
+      const tap = async (i, o) => { const b = await heads.nth(i).boundingBox(); await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); if (o) await page.waitForTimeout(400); };
+      await tap(3, true); await page.keyboard.down('Shift'); await tap(7, true); await page.keyboard.up('Shift');
+      await page.getByText('For the selected notes in the left hand').waitFor();
+      await page.getByRole('button', { name: 'Treble clef' }).click();
+      assert.equal(await page.getByRole('button', { name: 'Treble clef' }).getAttribute('aria-pressed'), 'true');
+      s = await saved(page); assert.deepEqual(s.clefs, [{ t: 960, staff: 1, clef: 'treble' }, { t: 2880, staff: 1, clef: 'bass' }]);
+      assert.deepEqual(s.events.map((e) => e.notes[0].p), [48, 50, 64, 65, 67, 69, 50, 48], 'the sound never changes');
+      await shot(page, 'clef-change');
+      await tap(3, true); assert.equal(await page.locator('.halo').count(), 1, 'notes can still be tapped where they are drawn');
+      await page.keyboard.press('Control+z'); s = await saved(page); assert.ok(!s.clefs);
+      assert.ok(Math.abs((await ys())[0] - tall) < 1);
       return errors;
     },
     async importing() {

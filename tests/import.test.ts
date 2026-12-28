@@ -76,6 +76,15 @@ describe('reading a PDF', () => {
     expect(brief(score, 1)).toEqual(['0:64/960', '960:65/960']);
     expect(notes.join()).not.toMatch(/check/i);
   });
+  it('follows clef changes', async () => {
+    const s = new Sheet([250, 400]);
+    s.note(90, 1, 2, false, HALF); s.glyph(G, 135, 1, 3); s.note(160, 1, 2, false, HALF); // D3, then B4 in treble
+    s.glyph(F, 235, 1, 1); s.note(265, 1, 2, false, WHOLE); s.glyph(REST, 170, 0, 1); s.glyph(REST, 320, 0, 1);
+    const { score, notes } = await read(s);
+    expect(brief(score, 2)).toEqual(['0:50/960', '960:71/960', '1920:50/1920']);
+    expect(score.clefs).toEqual([{ t: 960, staff: 1, clef: 'treble' }, { t: 1920, staff: 1, clef: 'bass' }]);
+    expect(notes).toEqual([expect.stringMatching(/no tempo/)]);
+  });
   it('says so when a measure does not add up, and keeps the next one in place', async () => {
     const s = new Sheet([250, 400]);
     s.note(90, 0, 2); s.note(130, 0, 2); s.note(170, 0, 2); // one beat short

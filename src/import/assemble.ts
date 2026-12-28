@@ -1,5 +1,5 @@
 // The last step for every importer: put notes in voices, hang symbols on them.
-import { newScore, uid, type Dyn, type Ev, type KeySig, type Line, type LineKind, type Note, type Score, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
+import { newScore, tidyClefs, uid, type ClefChange, type Dyn, type Ev, type KeySig, type Line, type LineKind, type Note, type Score, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
 import { spell } from '../notate';
 import { joinTies, seat, settle, type Loose } from './tidy';
 
@@ -9,7 +9,7 @@ export interface Mark0 { t: number; staff: 0 | 1; any?: boolean }
 export interface Span0 extends Mark0 { kind: LineKind; end?: number }
 export interface Parts {
   title: string; composer: string; measures: number;
-  times: TimeSig[]; keys: KeySig[]; tempos: Tempo[]; signs: Sign[];
+  times: TimeSig[]; keys: KeySig[]; tempos: Tempo[]; signs: Sign[]; clefs: ClefChange[];
   raws: Loose[]; dyns: (Mark0 & { dyn: Dyn })[]; spans: Span0[]; aTempos: Mark0[]; slurs: { a: string; b: string }[];
 }
 
@@ -20,6 +20,7 @@ export function assemble(x: Parts): { score: Score; lost: number; odd: number[] 
   score.keys = keys[0]?.m === 0 ? keys : [{ m: 0, fifths: 0 }, ...keys];
   score.tempos = tempos[0]?.m === 0 ? tempos : [{ m: 0, bpm: 100 }, ...tempos];
   score.events = events;
+  score.clefs = tidyClefs(x.clefs);
   const fine = signs.some((s) => s.kind === 'fine'), coda = signs.some((s) => s.kind === 'coda');
   if (signs.length) score.signs = signs.map((s) => (s.kind === 'dc' || s.kind === 'ds' ? { ...s, kind: (s.kind + (fine ? 'Fine' : coda ? 'Coda' : '')) as SignKind } : s)).sort((a, b) => a.m - b.m);
 

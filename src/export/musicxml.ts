@@ -1,4 +1,4 @@
-import { PPQ, at, layerOf, measureLen, measureStarts, placedLines, staffOf, type Placed, type Score } from '../model';
+import { PPQ, at, clefAt, layerOf, measureLen, measureStarts, placedLines, staffOf, type Clef, type Placed, type Score } from '../model';
 import { OCTAVES, context, notateMeasure, spell, type Item } from '../notate';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -8,6 +8,7 @@ const ARTIC: Record<string, string> = { staccato: 'staccato', staccatissimo: 'st
 const ORN: Record<string, string> = { trill: 'trill-mark', mordent: 'inverted-mordent', lowerMordent: 'mordent', turn: 'turn' };
 export const JUMPS: Record<string, string> = { fine: 'Fine', dc: 'D.C.', ds: 'D.S.', dcFine: 'D.C. al Fine', dsFine: 'D.S. al Fine', dcCoda: 'D.C. al Coda', dsCoda: 'D.S. al Coda', toCoda: 'To Coda' };
 
+const clefXml = (staff: number, c: Clef) => `<clef number="${staff + 1}">${c === 'treble' ? '<sign>G</sign><line>2</line>' : '<sign>F</sign><line>4</line>'}</clef>`;
 const dir = (type: string, staff: number, place = 'below', sound = '') =>
   `<direction placement="${place}"><direction-type>${type}</direction-type><staff>${staff + 1}</staff>${sound}</direction>`;
 
@@ -37,20 +38,24 @@ function lineDirections(lines: Placed[]) {
 export function toMusicXML(s: Score): string {
   const st = measureStarts(s), ctx = context(s), dirs = lineDirections(placedLines(s)), signs = s.signs ?? [];
   const out: string[] = [];
+  let ends: (Clef | null)[] = [];
   for (let m = 0; m < s.measures; m++) {
     const time = at(s.times, m), len = measureLen(time), fifths = at(s.keys, m).fifths;
     const has = (k: string) => signs.some((x) => x.m === m && x.kind === k);
-    const ends = signs.filter((x) => x.kind === 'ending');
+    const endings = signs.filter((x) => x.kind === 'ending');
     out.push(`<measure number="${m + 1}">`);
-    const start = ends.find((x) => x.m === m), stop = ends.find((x) => x.to === m);
+    const start = endings.find((x) => x.m === m), stop = endings.find((x) => x.to === m);
     if (has('repeatStart') || start) out.push(`<barline location="left">${has('repeatStart') ? '<bar-style>heavy-light</bar-style>' : ''}${start ? `<ending number="${start.n}" type="start"/>` : ''}${has('repeatStart') ? '<repeat direction="forward"/>' : ''}</barline>`);
     const newKey = s.keys.some((x) => x.m === m), newTime = s.times.some((x) => x.m === m);
-    if (m === 0 || newKey || newTime) {
+    const view = notateMeasure(s, m, st[m], undefined, ctx), turn = ends.map((c, k) => (c ? clefXml(k, c) : '')).join('');
+    ends = view.ends;
+    if (m === 0 || newKey || newTime || turn) {
       out.push('<attributes>');
       if (m === 0) out.push(`<divisions>${PPQ}</divisions>`);
       if (newKey) out.push(`<key><fifths>${fifths}</fifths></key>`);
       if (newTime) out.push(`<time><beats>${time.num}</beats><beat-type>${time.den}</beat-type></time>`);
-      if (m === 0) out.push('<staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef>');
+      if (m === 0) out.push('<staves>2</staves>' + clefXml(0, clefAt(s, 0, 0)) + clefXml(1, clefAt(s, 1, 0)));
+      out.push(turn);
       out.push('</attributes>');
     }
     const tempo = s.tempos.find((x) => x.m === m);
@@ -59,11 +64,12 @@ export function toMusicXML(s: Score): string {
     if (has('coda')) out.push(dir('<coda/>', 0, 'above', '<sound coda="coda"/>'));
 
     let first = true;
-    notateMeasure(s, m, st[m], undefined, ctx).voices.forEach((items, v) => {
+    view.voices.forEach((items, v) => {
       if (!items.length) return;
       if (!first) out.push(`<backup><duration>${len}</duration></backup>`);
       first = false;
       items.forEach((it, i) => {
+        if (it.turn) out.push(`<attributes>${clefXml(staffOf(v), it.clef!)}</attributes>`);
         if (it.first) {
           out.push(...(dirs.open.get(it.ev!.id) ?? []));
           if (it.ev!.dyn) out.push(dir(`<dynamics><${it.ev!.dyn}/></dynamics>`, staffOf(v)));

@@ -15,13 +15,14 @@ export function Library() {
     <div class="library">
       <header><div class="brand"><Mark />sharp</div>
         <button class="icon" aria-label="Settings" onClick={() => setSettings(true)}><Settings /></button></header>
-      <main>
-        {s.loaded && !s.scores.length ? (
+      {/* Nothing until the scores are in, or the buttons would jump under a quick finger. */}
+      {s.loaded && <main>
+        {!s.scores.length ? (
           <div class="hero"><h1>Play it. See it written down.</h1>
             <p>Listen to a bit of the soundtrack, play it on your keyboard, and Sharp works out the notes and the rhythm.</p>
             <button onClick={() => setMaking(true)}>Start an arrangement</button></div>
         ) : <button class="btn main" onClick={() => setMaking(true)}><Plus />New arrangement</button>}
-        {s.loaded && <button class="btn import" onClick={() => pdf.current!.click()}><FileInput />Import a PDF from Flat or MuseScore</button>}
+        <button class="btn import" onClick={() => pdf.current!.click()}><FileInput />Import a PDF from Flat or MuseScore</button>
         {s.scores.length > 0 && <ul class="card scores">
           {s.scores.map((x) => <li key={x.id}>
             <button class="open" onClick={() => s.open(x)}><strong>{x.title || 'Untitled'}</strong><span>{[x.composer, `${x.measures} measures`, new Date(x.updated).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })].filter(Boolean).join(' · ')}</span></button>
@@ -37,7 +38,7 @@ export function Library() {
         <input ref={pdf} type="file" accept=".pdf,application/pdf" hidden onChange={load} />
         <input ref={file} type="file" hidden onChange={load} />
         <p class="fine">Scores are saved on this device only. To move them to another one, back up all and open that file there. You can also open MusicXML and MIDI files.</p>
-      </main>
+      </main>}
       {making && <NewScore onClose={() => setMaking(false)} />}
       {settings && <SettingsSheet onClose={() => setSettings(false)} />}
       {doomed && <Sheet title={`Delete “${doomed.title}”?`} onClose={() => setDoomed(null)} actions={<><button class="btn" onClick={() => setDoomed(null)}>Keep it</button><button class="btn danger" onClick={() => { s.remove(doomed); setDoomed(null); }}>Delete</button></>}><p>This can't be undone.</p></Sheet>}
