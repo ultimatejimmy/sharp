@@ -1,0 +1,19 @@
+import { Pick, Sheet, Switch, useStore } from './parts';
+
+export function SettingsSheet({ onClose }: { onClose: () => void }) {
+  const s = useStore(), q = s.set;
+  return (
+    <Sheet title="Settings" onClose={onClose}>
+      <label class="field">Piano volume<input type="range" min="0" max="1" step="0.05" value={q.volume} onInput={(e) => s.change({ volume: +e.currentTarget.value })} /></label>
+      <label class="field">A phrase ends after<select value={q.pause} onChange={(e) => s.change({ pause: +e.currentTarget.value })}>
+        {[[1, '1 second of quiet'], [1.6, '1½ seconds of quiet'], [2.5, '2½ seconds of quiet'], [4, '4 seconds of quiet']].map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></label>
+      <h3>Guessing the rhythm</h3>
+      <div class="field">Shortest note<Pick label="Shortest note" value={q.finest} options={[[240, '8th'], [120, '16th'], [60, '32nd']]} set={(v) => s.change({ finest: v })} /></div>
+      <Switch on={q.triplets} set={(v) => s.change({ triplets: v })}>Look for triplets</Switch>
+      <Switch on={q.splitHeld} set={(v) => s.change({ splitHeld: v })}>Put held-down notes in their own voice</Switch>
+      <h3>Look</h3>
+      <div class="field">Theme<Pick label="Theme" value={q.theme} options={[['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']]} set={(v) => s.change({ theme: v })} /></div>
+      <p class="soft">Piano sound: Salamander Grand Piano by Alexander Holm, CC BY 3.0. Notation: VexFlow.</p>
+    </Sheet>
+  );
+}

@@ -1,1 +1,30 @@
 # sharp
+
+A piano arranging app. Play a phrase on a MIDI keyboard and Sharp writes it down, rhythm included.
+Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs like an app, and works offline.
+
+- **Play it in:** play a phrase at any speed and pause. Sharp guesses the rhythm; one tap makes the whole phrase shorter, longer, or exactly 1, 2 or 4 measures. An optional click gives a count-in.
+- **Note by note:** pick a length, press keys.
+- **Two voices per hand**, with no rests shown for a voice that isn't playing.
+- **Tempo, key and time signature** anywhere, note colors, copy and paste, undo.
+- **Export** to PDF (through Print), MusicXML and MIDI.
+
+Scores are stored on the device. Use "Back up all" to move them.
+
+## How it works
+
+Notes live on a plain timeline (`src/model.ts`). Written notation is worked out from that timeline each time (`src/notate.ts`) and never stored, so editing one note cannot change the length of another. The rhythm guesser is `src/quantize.ts`.
+
+## Development
+
+    npm install
+    npm run dev       # try it locally
+    npm test          # music logic
+    npm run e2e       # builds, then plays the app with a pretend keyboard (needs Playwright)
+    npm run build     # writes the published site to docs/
+
+GitHub Pages serves the `docs/` folder, so commit it after building.
+
+## Credits
+
+Piano: Salamander Grand Piano V3 by Alexander Holm, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Notation: [VexFlow](https://github.com/vexflow/vexflow) (MIT).

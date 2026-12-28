@@ -1,0 +1,457 @@
+// Everything the app knows, and everything it can do.
+import * as M from './model';
+import type { Ev, Score, Sel, VoiceId } from './model';
+import { Piano } from './audio';
+import { connectMidi, midiAllowed, type MidiStatus } from './midi';
+import { quantize, toEvents, type Guess, type Played } from './quantize';
+import { allScores, removeScore, saveScore } from './storage';
+
+export type Mode = 'listen' | 'play' | 'step';
+interface Settings {
+  volume: number; pause: number; finest: 240 | 120 | 60; triplets: boolean; splitHeld: boolean;
+  zoom: number; piano: boolean; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
+}
+const DEFAULTS: Settings = { volume: 0.8, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, click: false, shift: true, theme: 'auto' };
+
+interface Take { notes: Played[]; open: Map<number, Played>; t0: number | null }
+export interface Review { base: Score; played: Played[]; guess: Guess; at: number; voice: VoiceId; hands: boolean; click: boolean; bpm: number; sure: number; length?: number; ids: Set<string> }
+
+class Store {
+  scores: Score[] = [];
+  loaded = false;
+  score: Score | null = null;
+  sel: Sel = new Set();
+  cursor = 0;
+  voice: VoiceId = 0;
+  hands = false; // split a take between the hands at middle C
+  mode: Mode = 'play';
+  len = 480; dot = false; trip = false;
+  multi = false;
+  clip: { span: number; evs: Ev[] } | null = null;
+  take: Take | null = null;
+  recording = false; // the click is running
+  beat = 0;
+  review: Review | null = null;
+  playing = false;
+  playhead: number | null = null;
+  speed = 1;
+  midi: MidiStatus = 'off';
+  midiName = '';
+  down = new Set<number>();
+  toast = '';
+  set: Settings;
+  readonly piano = new Piano();
+
+  private undoStack: Score[] = [];
+  private redoStack: Score[] = [];
+  private listeners = new Set<() => void>();
+  private pauseTimer = 0;
+  private toastTimer = 0;
+  private saveTimer = 0;
+  private stepChord: { id: string; start: number } | null = null;
+  // What we have learned about how fast this person plays into this score.
+  private learned: { bpm: number; sure: number } | null = null;
+
+  constructor() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem('sharp-settings') ?? '{}'); } catch { /* start fresh */ }
+    this.set = { ...DEFAULTS, ...saved };
+    this.piano.setVolume(this.set.volume);
+  }
+  subscribe(f: () => void) { this.listeners.add(f); return () => { this.listeners.delete(f); }; }
+  emit() { for (const f of this.listeners) f(); }
+  say(text: string) {
+    this.toast = text; clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => { this.toast = ''; this.emit(); }, 3800);
+    this.emit();
+  }
+  change(p: Partial<Settings>) {
+    this.set = { ...this.set, ...p };
+    try { localStorage.setItem('sharp-settings', JSON.stringify(this.set)); } catch { /* private mode */ }
+    if (p.volume !== undefined) this.piano.setVolume(p.volume);
+    if (p.theme) this.applyTheme();
+    this.emit();
+  }
+  applyTheme() {
+    if (this.set.theme === 'auto') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = this.set.theme;
+  }
+
+  // --------------------------------------------------------------- library ---
+  async init() {
+    this.applyTheme();
+    try { this.scores = (await allScores()).sort((a, b) => b.updated - a.updated); }
+    catch { this.say('This browser is blocking storage, so scores cannot be saved here.'); }
+    this.loaded = true;
+    this.emit();
+    if (await midiAllowed()) void this.connect();
+    const flush = () => { if (document.visibilityState === 'hidden') this.save(); };
+    document.addEventListener('visibilitychange', flush);
+    window.addEventListener('pagehide', () => this.save());
+  }
+  open(s: Score) {
+    this.score = s; this.undoStack = []; this.redoStack = []; this.sel = new Set();
+    this.cursor = 0; this.voice = 0; this.review = null; this.learned = null; this.take = null;
+    // Pick up where the music stops.
+    if (s.events.length) {
+      const end = Math.max(...s.events.filter((e) => e.v === 0).map(M.endOf), 0);
+      this.cursor = Math.min(end, M.measureStarts(s)[s.measures]);
+    }
+    this.emit();
+  }
+  create(p: { title: string; composer: string; num: number; den: number; fifths: number; bpm: number }) {
+    const s = M.newScore(p);
+    this.scores = [s, ...this.scores];
+    this.open(s); this.write(s);
+    void navigator.storage?.persist?.();
+  }
+  close() {
+    this.halt(); this.finishTake(); this.save();
+    this.score = null; this.review = null;
+    this.scores.sort((a, b) => b.updated - a.updated);
+    this.emit();
+  }
+  duplicate(s: Score) {
+    const c = { ...s, id: M.uid(), title: s.title + ' (copy)', created: Date.now(), updated: Date.now() };
+    this.scores = [c, ...this.scores]; this.write(c); this.emit();
+  }
+  remove(s: Score) {
+    this.scores = this.scores.filter((x) => x.id !== s.id);
+    removeScore(s.id).catch(() => this.say('Could not delete that score.'));
+    this.emit();
+  }
+  restore(list: Score[]) {
+    // Never overwrite: a score that already exists comes in as a copy.
+    let copies = 0;
+    for (const s of list) {
+      const clash = this.scores.some((x) => x.id === s.id);
+      if (clash) copies++;
+      const n = clash ? { ...s, id: M.uid(), title: s.title + ' (restored)' } : s;
+      this.scores = [n, ...this.scores]; this.write(n);
+    }
+    this.say(`Brought in ${list.length} score${list.length === 1 ? '' : 's'}${copies ? `, ${copies} as a copy` : ''}.`);
+  }
+  private write(s: Score) { saveScore(s).catch(() => this.say('Could not save. The device may be out of space.')); }
+  save() {
+    if (!this.saveTimer || !this.score) return;
+    clearTimeout(this.saveTimer); this.saveTimer = 0;
+    this.write(this.score);
+  }
+
+  // --------------------------------------------------------------- editing ---
+  private show(s: Score) {
+    s = { ...s, updated: Date.now() };
+    this.score = s;
+    this.scores = this.scores.map((x) => (x.id === s.id ? s : x));
+    clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => this.save(), 400);
+    this.emit();
+  }
+  commit(s: Score, sel?: Sel) {
+    if (!this.score) return;
+    if (this.playing) this.halt();
+    this.undoStack.push(this.score); if (this.undoStack.length > 300) this.undoStack.shift();
+    this.redoStack = [];
+    this.settle();
+    if (sel) this.sel = sel;
+    this.show(s);
+  }
+  /** Header text changes are saved but do not fill up undo. */
+  retitle(p: { title?: string; composer?: string }) { if (this.score) this.show({ ...this.score, ...p }); }
+  get canUndo() { return this.undoStack.length > 0; }
+  get canRedo() { return this.redoStack.length > 0; }
+  private travel(from: Score[], to: Score[]) {
+    if (!this.score || !from.length) return;
+    this.halt();
+    const s = from.pop()!;
+    to.push(this.score);
+    if (this.review) this.cursor = this.review.at;
+    this.review = null; this.stepChord = null;
+    const ids = new Map(s.events.map((e) => [e.id, e]));
+    this.sel = new Set([...this.sel].filter((k) => { const i = k.lastIndexOf(':'); return ids.get(k.slice(0, i))?.notes.some((n) => n.p === +k.slice(i + 1)); }));
+    this.show({ ...s, title: this.score.title, composer: this.score.composer });
+    this.cursor = Math.min(this.cursor, M.measureStarts(s)[s.measures]);
+    this.emit();
+  }
+  undo() { this.travel(this.undoStack, this.redoStack); }
+  redo() { this.travel(this.redoStack, this.undoStack); }
+
+  select(sel: Sel) { this.sel = sel; if (sel.size) this.settle(); this.emit(); }
+  get selIds() { return M.selEvents(this.sel); }
+  moveCursor(t: number) {
+    if (!this.score) return;
+    this.settle(); this.stepChord = null;
+    this.cursor = Math.max(0, Math.min(t, M.measureStarts(this.score)[this.score.measures]));
+    if (this.playing) this.togglePlay(true);
+    this.emit();
+  }
+  setVoice(v: VoiceId) { this.voice = v; this.hands = false; this.settle(); this.stepChord = null; this.emit(); }
+
+  /** The length the buttons currently describe. */
+  get dur() { return this.trip ? (this.len * 2) / 3 : this.dot ? this.len * 1.5 : this.len; }
+  private describe(d: number) {
+    for (const l of [1920, 960, 480, 240, 120, 60]) {
+      if (d === l) return { len: l, dot: false, trip: false };
+      if (d === l * 1.5) return { len: l, dot: true, trip: false };
+      if (d === (l * 2) / 3) return { len: l, dot: false, trip: true };
+    }
+    return null;
+  }
+  /** Length shared by the selection, for lighting up the right button. */
+  get shown() {
+    if (!this.sel.size || !this.score) return { len: this.len, dot: this.dot, trip: this.trip };
+    const ids = this.selIds, ds = new Set(this.score.events.filter((e) => ids.has(e.id)).map((e) => e.dur));
+    return ds.size === 1 ? this.describe([...ds][0]) : null;
+  }
+  setLength(p: { len?: number; dot?: boolean; trip?: boolean }) {
+    const cur = this.shown ?? { len: this.len, dot: false, trip: false };
+    const n = { ...cur, ...p };
+    if (p.dot) n.trip = false;
+    if (p.trip) n.dot = false;
+    if (p.len && this.sel.size) { n.dot = false; n.trip = false; }
+    if (n.len === 60) { n.dot = false; n.trip = false; }
+    if (n.len === 1920) n.trip = false;
+    if (!this.sel.size || !this.score) { Object.assign(this, n); this.emit(); return; }
+    const d = n.trip ? (n.len * 2) / 3 : n.dot ? n.len * 1.5 : n.len;
+    const r = M.setDuration(this.score, this.selIds, d, this.set.shift);
+    if (!r) return this.say('No room. Turn on “Move later notes” to push them along.');
+    this.commit(r);
+  }
+  scale(f: number) {
+    if (!this.score) return;
+    const r = M.scaleTime(this.score, this.selIds, f, this.set.shift);
+    if (!r) return this.say(f < 1 ? 'Those notes are already as short as they can be, or not next to each other.' : 'No room, or the notes are not next to each other.');
+    this.commit(r);
+  }
+  transpose(d: number) {
+    if (!this.score || !this.sel.size) return;
+    const all = [...this.sel].map((k) => +k.slice(k.lastIndexOf(':') + 1));
+    if (Math.min(...all) + d < 21 || Math.max(...all) + d > 108) return;
+    const r = M.mapNotes(this.score, this.sel, (n) => ({ p: n.p + d, color: n.color }));
+    this.commit(r.score, r.sel);
+    if (this.sel.size === 1) this.blip([...all][0] + d);
+  }
+  private blip(p: number) { this.piano.start(); this.piano.noteOn(p, 70); setTimeout(() => this.piano.noteOff(p), 350); }
+  color(c?: string) {
+    if (!this.score) return;
+    const r = M.mapNotes(this.score, this.sel, (n) => ({ p: n.p, flip: n.flip, ...(c ? { color: c } : {}) }));
+    this.commit(r.score, r.sel);
+  }
+  respell() {
+    if (!this.score) return;
+    const r = M.mapNotes(this.score, this.sel, (n) => ({ ...n, flip: !n.flip }));
+    this.commit(r.score, r.sel);
+  }
+  erase() {
+    if (!this.score || !this.sel.size) return;
+    const ids = this.selIds, at = Math.min(...this.score.events.filter((e) => ids.has(e.id)).map((e) => e.start));
+    this.commit(M.mapNotes(this.score, this.sel, () => null).score, new Set());
+    this.cursor = at; this.emit();
+  }
+  toVoice(v: VoiceId) {
+    if (!this.score) return;
+    const r = M.moveToVoice(this.score, this.sel, v);
+    if (!r) return this.say('Other notes are already in the way there.');
+    this.commit(r.score, r.sel); this.voice = v; this.emit();
+  }
+  copy(cut = false) {
+    if (!this.score || !this.sel.size) return;
+    const evs = this.score.events.map((e) => ({ ...e, notes: e.notes.filter((n) => this.sel.has(M.noteKey(e.id, n.p))) })).filter((e) => e.notes.length);
+    const first = Math.min(...evs.map((e) => e.start)), last = Math.max(...evs.map(M.endOf));
+    this.clip = { span: last - first, evs: evs.map((e) => ({ ...e, start: e.start - first })) };
+    if (cut) this.erase(); else this.say('Copied. Tap where it should go, then Paste.');
+    this.emit();
+  }
+  paste() {
+    if (!this.score || !this.clip) return;
+    const evs = this.clip.evs.map((e) => ({ ...e, id: M.uid(), start: e.start + this.cursor }));
+    this.commit(M.placeEvents(this.score, evs), new Set());
+    this.cursor += this.clip.span; this.emit();
+  }
+  selectAll() { if (this.score) this.select(new Set(this.score.events.flatMap((e) => e.notes.map((n) => M.noteKey(e.id, n.p))))); }
+  selectMeasure(m: number, staff: number) {
+    if (!this.score) return;
+    const st = M.measureStarts(this.score);
+    this.select(new Set(this.score.events.filter((e) => M.staffOf(e.v) === staff && e.start >= st[m] && e.start < st[m + 1]).flatMap((e) => e.notes.map((n) => M.noteKey(e.id, n.p)))));
+  }
+  /** Everything between the current selection and here, on the same staff. */
+  selectTo(id: string, p: number) {
+    const s = this.score; if (!s) return;
+    const target = s.events.find((e) => e.id === id)!, ids = this.selIds;
+    const cur = s.events.filter((e) => ids.has(e.id));
+    if (!cur.length) return this.select(new Set([M.noteKey(id, p)]));
+    const a = Math.min(target.start, ...cur.map((e) => e.start)), b = Math.max(target.start, ...cur.map((e) => e.start));
+    const staffs = new Set([M.staffOf(target.v), ...cur.map((e) => M.staffOf(e.v))]);
+    this.select(new Set(s.events.filter((e) => e.start >= a && e.start <= b && staffs.has(M.staffOf(e.v))).flatMap((e) => e.notes.map((n) => M.noteKey(e.id, n.p)))));
+  }
+
+  // --------------------------------------------------------------- playing in ---
+  async connect() {
+    this.piano.start();
+    await connectMidi({
+      on: (p, v, t) => this.noteOn(p, v, t),
+      off: (p, t) => this.noteOff(p, t),
+      pedal: (d) => this.piano.pedal(d),
+      status: (s, name) => {
+        const was = this.midi; this.midi = s; this.midiName = name;
+        if (was === 'on' && s === 'none') this.say('Keyboard unplugged.');
+        this.emit();
+      },
+    });
+  }
+  setMode(m: Mode) { this.stopClick(); this.finishTake(); this.mode = m; this.stepChord = null; this.sel = new Set(); this.emit(); }
+
+  noteOn(p: number, vel: number, time: number) {
+    this.piano.noteOn(p, vel);
+    this.down.add(p);
+    if (!this.score) { this.emit(); return; }
+    if (this.playing) this.halt();
+    if (this.mode === 'step') this.stepOn(p);
+    else if (this.mode === 'play' && (!this.set.click || this.recording)) {
+      clearTimeout(this.pauseTimer);
+      if (this.recording && this.take!.t0! - time > 300) { this.emit(); return; } // still counting in
+      if (!this.take) { this.settle(); this.sel = new Set(); this.take = { notes: [], open: new Map(), t0: null }; }
+      const n: Played = { p, on: time / 1000, off: time / 1000 + 0.1 };
+      this.take.notes.push(n); this.take.open.set(p, n);
+    }
+    this.emit();
+  }
+  noteOff(p: number, time: number) {
+    this.piano.noteOff(p);
+    this.down.delete(p);
+    const t = this.take;
+    if (t) {
+      const n = t.open.get(p);
+      if (n) { n.off = Math.max(n.on + 0.02, time / 1000); t.open.delete(p); }
+      if (!t.open.size && t.notes.length) {
+        clearTimeout(this.pauseTimer);
+        this.pauseTimer = window.setTimeout(() => this.finishTake(), (this.recording ? 2 * this.barSeconds() : this.set.pause) * 1000);
+      }
+    }
+    if (!this.down.size && this.stepChord && this.score) {
+      const e = this.score.events.find((x) => x.id === this.stepChord!.id);
+      if (e) this.cursor = M.endOf(e);
+      this.stepChord = null;
+    }
+    this.emit();
+  }
+  private stepOn(p: number) {
+    const s = this.score!;
+    if (this.stepChord) {
+      this.show(M.addToChord(s, this.stepChord.id, [{ p }])); // same chord, same undo step
+      return;
+    }
+    const e: Ev = { id: M.uid(), v: this.voice, start: this.cursor, dur: this.dur, notes: [{ p }] };
+    this.commit(M.placeEvents(s, [e]), new Set());
+    this.stepChord = { id: e.id, start: e.start };
+  }
+  skip() { this.moveTo(this.cursor + this.dur); }
+  private moveTo(t: number) {
+    const s = this.score!;
+    if (t > M.measureStarts(s)[s.measures]) this.commit({ ...s, measures: s.measures + 1 });
+    this.cursor = t; this.stepChord = null; this.emit();
+  }
+
+  private barSeconds() {
+    const { time, bpm } = this.here();
+    return (M.measureLen(time) / 480) * (60 / bpm);
+  }
+  here(t = this.cursor) {
+    const s = this.score!, st = M.measureStarts(s), m = Math.min(M.measureAt(st, t), s.measures - 1);
+    return { m, start: st[m], time: M.at(s.times, m), bpm: M.at(s.tempos, m).bpm, fifths: M.at(s.keys, m).fifths };
+  }
+  startClick() {
+    if (!this.score) return;
+    this.halt(); this.settle(); this.sel = new Set();
+    this.recording = true; this.beat = -99;
+    const t0 = this.piano.click(this.score, this.cursor, (n) => { this.beat = n; this.emit(); });
+    this.take = { notes: [], open: new Map(), t0 };
+    this.emit();
+  }
+  private stopClick() { if (this.recording) { this.piano.stop(); this.recording = false; } }
+
+  /** The phrase is over: write it down. */
+  finishTake() {
+    clearTimeout(this.pauseTimer);
+    this.stopClick();
+    const t = this.take; this.take = null;
+    if (!t || !t.notes.length || !this.score) { this.emit(); return; }
+    const now = performance.now() / 1000;
+    for (const n of t.open.values()) n.off = Math.max(n.off, now);
+    const click = t.t0 !== null;
+    const zero = click ? t.t0! / 1000 : t.notes[0].on;
+    const played = t.notes.map((n) => ({ p: n.p, on: n.on - zero, off: n.off - zero }));
+    const { bpm } = this.here();
+    const learned = click ? null : this.learned;
+    const base = this.score;
+    const r: Review = { base, played, guess: null!, at: this.cursor, voice: this.voice, hands: this.hands, click, bpm: learned?.bpm ?? bpm, sure: learned?.sure ?? 0.5, ids: new Set() };
+    this.commit(this.guess(r), new Set());
+    this.review = r; this.cursor = r.at + r.guess.length; this.emit();
+  }
+  private guess(r: Review): Score {
+    const st = M.measureStarts(r.base), m = Math.min(M.measureAt(st, r.at), r.base.measures - 1), time = M.at(r.base.times, m);
+    r.guess = quantize(r.played, {
+      num: time.num, den: time.den, startPos: r.at - st[m], bpm: r.bpm, sure: r.sure,
+      finest: this.set.finest, triplets: this.set.triplets, click: r.click, length: r.length,
+    });
+    const evs = toEvents(r.guess, r.at, { voice: r.voice, splitHeld: this.set.splitHeld, splitHands: r.hands });
+    r.ids = new Set(evs.map((e) => e.id));
+    return M.placeEvents(r.base, evs);
+  }
+  /** Think again about the last phrase with a hint from the player. */
+  again(hint: { factor?: number; bars?: number; set?: Partial<Settings> }) {
+    const r = this.review; if (!r) return;
+    if (hint.set) this.change(hint.set);
+    if (hint.factor) { r.bpm = r.guess.bpm * hint.factor; r.sure = 0.1; r.length = undefined; r.click = false; }
+    if (hint.bars) {
+      const { time } = this.here(r.at);
+      r.length = hint.bars * M.measureLen(time);
+      const last = Math.max(...r.played.map((n) => n.off)), first = Math.min(...r.played.map((n) => n.on));
+      r.bpm = (r.length / 480) * (60 / (last - first)); r.sure = 0.16; r.click = false;
+    }
+    const s = this.guess(r);
+    this.cursor = r.at + r.guess.length;
+    this.show(s);
+  }
+  retry() { if (this.review) { const at = this.review.at; this.undo(); this.cursor = at; this.emit(); } }
+  /** Moving on means the guess was right: remember the speed for next time. */
+  private settle() {
+    if (this.review && !this.review.click && this.review.played.length > 2) this.learned = { bpm: this.review.guess.bpm, sure: 0.25 };
+    this.review = null;
+  }
+
+  // --------------------------------------------------------------- playback ---
+  togglePlay(restart = false) {
+    if (!this.score) return;
+    if (this.playing && !restart) return this.halt();
+    this.finishTake();
+    const end = Math.max(0, ...this.score.events.map(M.endOf));
+    let from = this.cursor;
+    if (this.sel.size) { const ids = this.selIds; from = Math.min(...this.score.events.filter((e) => ids.has(e.id)).map((e) => e.start)); }
+    else if (this.review) from = this.review.at;
+    if (from >= end) from = 0;
+    if (!end) return this.say('Nothing to play yet.');
+    this.playing = true;
+    this.piano.play(this.score, from, this.speed, (t) => { this.playhead = t; for (const f of this.frames) f(); }, () => this.halt());
+    this.emit();
+  }
+  frames = new Set<() => void>();
+  halt() {
+    if (this.recording) { this.finishTake(); return; }
+    if (this.playing) { this.playing = false; this.playhead = null; this.piano.stop(); this.emit(); }
+  }
+
+  // --------------------------------------------------------------- measures ---
+  measure(op: 'insert' | 'delete' | 'append', m: number) {
+    const s = this.score; if (!s) return;
+    if (op === 'append') return this.commit({ ...s, measures: s.measures + 4 });
+    const n = op === 'insert' ? M.insertMeasure(s, m) : M.deleteMeasure(s, m);
+    this.commit(n, new Set());
+    this.cursor = M.measureStarts(n)[Math.min(m, n.measures - 1)]; this.emit();
+  }
+  tempo(m: number, bpm: number) { if (this.score) { this.commit(M.setTempo(this.score, m, bpm)); this.learned = null; } }
+  key(m: number, f: number) { if (this.score) this.commit(M.setKey(this.score, m, f)); }
+  time(m: number, num: number, den: number) { if (this.score) this.commit(M.setTime(this.score, m, num, den)); }
+  toggleRests() { if (this.score) this.commit({ ...this.score, showAllRests: !this.score.showAllRests }); }
+}
+export const store = new Store();

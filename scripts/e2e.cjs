@@ -1,0 +1,197 @@
+// Plays the built app like a person would, with a pretend MIDI keyboard.
+// npm run build && node scripts/e2e.cjs [folder for screenshots]
+const { chromium } = require('playwright');
+const { createServer } = require('node:http');
+const { readFileSync, existsSync, statSync, mkdirSync } = require('node:fs');
+const { join, extname } = require('node:path');
+const assert = require('node:assert/strict');
+const shots = process.argv[2]; if (shots) mkdirSync(shots, { recursive: true });
+const only = process.argv[3];
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ogg': 'audio/ogg', '.webmanifest': 'application/manifest+json' };
+const root = join(__dirname, '..', 'docs');
+
+function fakeMidi() {
+  const input = { id: '1', name: 'MIDIPLUS AKM320', state: 'connected', onmidimessage: null };
+  const access = { inputs: new Map([['1', input]]), onstatechange: null };
+  navigator.requestMIDIAccess = async () => access;
+  const send = (d, t) => input.onmidimessage?.({ data: new Uint8Array(d), timeStamp: t });
+  // Notes are [pitch or chord, length in beats]; timestamps are exact even if timers are not.
+  window.playPhrase = async (notes, bpm = 100, wobble = 0) => {
+    let t = performance.now() + 60;
+    const wait = (x) => new Promise((r) => setTimeout(r, Math.max(0, x - performance.now())));
+    for (const [p, beats] of notes) {
+      const len = (beats * 60000) / bpm, on = t + (Math.random() - 0.5) * 2 * wobble, off = t + len * 0.9;
+      const ps = [].concat(p);
+      await wait(on); ps.forEach((x) => send([0x90, x, 80], on));
+      await wait(off); ps.forEach((x) => send([0x80, x, 0], off));
+      t += len;
+    }
+  };
+  window.unplug = () => { input.state = 'disconnected'; access.onstatechange?.(); };
+}
+
+(async () => {
+  const server = createServer((q, r) => {
+    let f = join(root, decodeURIComponent(q.url.split('?')[0])); if (existsSync(f) && statSync(f).isDirectory()) f = join(f, 'index.html');
+    if (!existsSync(f)) { r.writeHead(404); return r.end(); }
+    r.writeHead(200, { 'content-type': TYPES[extname(f)] ?? 'application/octet-stream' }); r.end(readFileSync(f));
+  }).listen(0);
+  const url = `http://localhost:${server.address().port}/`;
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+
+  async function start(opts = {}, title = 'Test piece') {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: true, ...opts });
+    ctx.setDefaultTimeout(8000);
+    const page = await ctx.newPage();
+    const errors = []; page.on('pageerror', (e) => errors.push(String(e))); page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    await page.addInitScript(fakeMidi);
+    await page.goto(url);
+    await page.getByRole('button', { name: /Start an arrangement|New arrangement/ }).click();
+    await page.getByLabel('Title').fill(title);
+    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.getByRole('button', { name: 'Connected' }).waitFor();
+    return { ctx, page, errors };
+  }
+  const saved = (page) => page.evaluate(async () => {
+    await new Promise((r) => setTimeout(r, 650));
+    const db = await new Promise((ok) => { const r = indexedDB.open('sharp', 1); r.onsuccess = () => ok(r.result); });
+    const list = await new Promise((ok) => { const r = db.transaction('scores').objectStore('scores').getAll(); r.onsuccess = () => ok(r.result); });
+    db.close(); return list.sort((a, b) => b.updated - a.updated)[0];
+  });
+  const lane = (s, v) => s.events.filter((e) => e.v === v).map((e) => [e.start, e.dur]);
+  const written = (page) => page.getByText(/notes? written/).waitFor();
+  const shot = async (page, name) => { if (shots) await page.screenshot({ path: join(shots, name + '.png') }); };
+
+  const journeys = {
+    async phrases() {
+      const { page, errors } = await start({}, 'Far Horizons');
+      await shot(page, 'empty');
+      await page.evaluate(() => playPhrase([[72, 1], [74, .5], [76, .5], [79, 1], [76, 1]], 120, 12)); await written(page);
+      let s = await saved(page);
+      assert.deepEqual(lane(s, 0), [[0, 480], [480, 240], [720, 240], [960, 480], [1440, 480]]);
+      await shot(page, 'review');
+      // Highlights must sit on the printed notes, or taps would miss on a real screen.
+      const off = await page.evaluate(() => {
+        const mid = (e) => { const r = e.getBoundingClientRect(); return r.left + r.width / 2; };
+        const heads = [...document.querySelectorAll('.vf-notehead')].map(mid);
+        return Math.max(...[...document.querySelectorAll('.halo')].map((h) => Math.min(...heads.map((x) => Math.abs(x - mid(h))))));
+      });
+      assert.ok(off < 4, `highlights are ${off}px away from their notes`);
+      await page.evaluate(() => playPhrase([[[72, 76], 1.5], [74, .5], [[71, 74, 79], 2]], 120, 12));
+      await page.getByText(/^3 notes written/).waitFor();
+      s = await saved(page);
+      assert.deepEqual(lane(s, 0).slice(5), [[1920, 720], [2640, 240], [2880, 960]]);
+      // Tell it the notes should be shorter: only this phrase changes.
+      await page.getByRole('button', { name: /Shorter/ }).click();
+      s = await saved(page);
+      assert.deepEqual(lane(s, 0).slice(5), [[1920, 360], [2280, 120], [2400, 480]]);
+      assert.deepEqual(lane(s, 0).slice(0, 5), [[0, 480], [480, 240], [720, 240], [960, 480], [1440, 480]]);
+      await page.getByRole('button', { name: 'Undo' }).click();
+      s = await saved(page); assert.equal(s.events.length, 5);
+      // Reload: everything is still there.
+      await page.reload(); await page.getByText('Far Horizons').click(); await page.locator('.system').first().waitFor();
+      s = await saved(page); assert.equal(s.events.length, 5);
+      return errors;
+    },
+    async voices() {
+      const { page, errors } = await start({ colorScheme: 'dark' }, 'Two voices');
+      await page.getByRole('radio', { name: 'Choose a length, then press a key' }).click();
+      await page.getByRole('button', { name: 'Half note' }).click();
+      await page.evaluate(() => playPhrase([[79, .3], [76, .3]], 120));
+      await page.getByRole('radio', { name: 'Right hand, voice 2' }).click();
+      // Tap the empty staff right under the first note to go back to beat one.
+      const spot = await page.evaluate(() => { const n = document.querySelector('.vf-notehead').getBoundingClientRect(), c = document.querySelector('.caret').getBoundingClientRect(); return [n.left + n.width / 2, c.bottom + 4]; });
+      await page.touchscreen.tap(...spot);
+      await page.getByRole('button', { name: 'Quarter note' }).click();
+      await page.evaluate(() => playPhrase([[60, .3], [[62, 65], .3]], 120));
+      let s = await saved(page);
+      assert.deepEqual(lane(s, 0), [[0, 960], [960, 960]]); assert.deepEqual(lane(s, 1), [[0, 480], [480, 480]]);
+      await page.getByRole('radio', { name: 'Left hand, voice 1' }).click();
+      await page.keyboard.press('Control+a');
+      await page.getByRole('button', { name: 'Color', exact: true }).click();
+      await page.getByRole('button', { name: 'Blue' }).click();
+      s = await saved(page); assert.ok(s.events.every((e) => e.notes.every((n) => n.color === '#2f6fde')));
+      await shot(page, 'voices-dark');
+      return errors;
+    },
+    async bothHands() {
+      const { page, errors } = await start({ viewport: { width: 800, height: 1280 } }, 'Portrait');
+      await page.getByRole('radio', { name: 'Both hands, split at middle C' }).click();
+      await page.evaluate(() => playPhrase([[[48, 72], 1], [[52, 76], 1], [[55, 79], 1], [[52, 76], 1]], 100, 10)); await written(page);
+      const s = await saved(page);
+      assert.equal(lane(s, 0).length, 4); assert.deepEqual(lane(s, 0), lane(s, 2));
+      await page.getByRole('button', { name: 'On-screen piano' }).click();
+      await shot(page, 'portrait');
+      return errors;
+    },
+    async click() {
+      const { page, errors } = await start({}, 'With the click');
+      await page.getByRole('switch', { name: 'Click' }).click();
+      await page.getByRole('button', { name: 'Record' }).click();
+      const t0 = Date.now(); await page.getByText('Recording', { exact: true }).waitFor(); // beat one
+      assert.ok(Date.now() - t0 > 1500, 'counts in for a bar');
+      await page.evaluate(() => playPhrase([[60, 1], [62, 1], [64, 1], [65, 1]], 100));
+      await page.getByRole('button', { name: 'Done' }).click(); await written(page);
+      const s = await saved(page);
+      assert.deepEqual(lane(s, 0).map((x) => x[1]).slice(0, 3), [480, 480, 480]);
+      return errors;
+    },
+    async editing() {
+      const { page, errors } = await start({}, 'Editing');
+      await page.evaluate(() => playPhrase([[72, .5], [74, .5], [76, .5], [77, .5], [79, 1], [76, 1]], 100)); await written(page);
+      const before = lane(await saved(page), 0);
+      const halo = () => page.locator('.halo:not(.fresh)');
+      const fresh = await page.locator('.halo.fresh').all();
+      const spots = []; for (const f of fresh) { const b = await f.boundingBox(); spots.push([b.x + b.width / 2, b.y + b.height / 2]); }
+      await page.touchscreen.tap(...spots[1]); assert.equal(await halo().count(), 1);
+      await page.getByRole('switch', { name: 'Move later notes' }).click(); // off
+      await page.getByRole('button', { name: '16th note' }).click();
+      let after = lane(await saved(page), 0);
+      assert.deepEqual(after, before.map((x, i) => (i === 1 ? [240, 120] : x)), 'only the chosen note changes');
+      await page.getByRole('button', { name: 'Half note' }).click(); await page.getByText('No room').waitFor();
+      assert.deepEqual(lane(await saved(page), 0), after);
+      await page.keyboard.press('Control+z');
+      await shot(page, 'selected');
+      // Copy a bar, paste it in the next one, then set a tempo from there.
+      await page.keyboard.press('Control+a'); await page.getByRole('button', { name: 'Copy' }).click();
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('ArrowLeft');
+      for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowRight');
+      const cur = await page.getByText(/^measure \d+/).textContent();
+      await page.getByRole('button', { name: 'Paste' }).click();
+      let s = await saved(page); assert.equal(s.events.length, 12, cur);
+      await page.getByRole('button', { name: /♩ =/ }).click(); await page.locator('#tempo').fill('63'); await page.locator('#tempo').press('Tab');
+      s = await saved(page); assert.ok(s.tempos.some((t) => t.bpm === 63));
+      await shot(page, 'bar-sheet');
+      await page.getByRole('button', { name: 'Close' }).click();
+      // Exports are free and real files.
+      await page.getByRole('button', { name: 'Print or export' }).click(); await page.waitForTimeout(150); await shot(page, 'export');
+      for (const [b, ext, magic] of [[/^MusicXML/, '.musicxml', '<?xml'], [/^MIDI/, '.mid', 'MThd']]) {
+        const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: b }).click()]);
+        assert.ok(d.suggestedFilename().endsWith(ext)); assert.ok(readFileSync(await d.path(), 'latin1').startsWith(magic));
+      }
+      await page.getByRole('button', { name: 'Close' }).click();
+      await page.getByRole('button', { name: 'Play', exact: true }).click(); await page.locator('.playhead').waitFor();
+      await page.getByRole('button', { name: 'Stop', exact: true }).click();
+      return errors;
+    },
+    async offline() {
+      const { page, ctx, errors } = await start({}, 'No internet');
+      await page.evaluate(() => navigator.serviceWorker.ready);
+      await page.waitForFunction(async () => { const k = await caches.keys(); return k.length && (await (await caches.open(k[0])).keys()).length > 30; });
+      await saved(page);
+      await ctx.setOffline(true); await page.reload();
+      await page.getByText('No internet').click(); await page.locator('.system').first().waitFor();
+      const ok = await page.evaluate(async () => (await fetch('./piano/C4.ogg')).ok); assert.ok(ok);
+      return errors.filter((e) => !/ERR_INTERNET_DISCONNECTED/.test(e));
+    },
+  };
+  const list = Object.entries(journeys).filter(([n]) => !only || n === only);
+  const results = await Promise.all(list.map(async ([name, f]) => {
+    const t = Date.now();
+    try { const errs = await f(); assert.deepEqual(errs, []); return `ok    ${name} ${((Date.now() - t) / 1000).toFixed(1)}s`; }
+    catch (e) { process.exitCode = 1; return `FAIL  ${name}\n${String(e.stack).split('\n').slice(0, 26).join('\n')}`; }
+  }));
+  console.log(results.join('\n'));
+  await browser.close(); server.close();
+})();
