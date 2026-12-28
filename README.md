@@ -7,6 +7,7 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 - **Note by note:** pick a length, press keys.
 - **Both hands at once:** choose Both and Sharp sorts the notes onto the two clefs, or move any notes between clefs afterwards.
 - **Two voices per hand**, with no rests shown for a voice that isn't playing.
+- **Notation:** down to 64ths, ties, triplets, duplets, quintuplets, grace notes, articulations, ornaments, dynamics, slurs, hairpins, pedal, 8va and 15ma, rit. and accel., repeats, endings, D.C., D.S. and codas. All of it plays back and exports.
 - **Tempo, key and time signature** anywhere, note colors, copy and paste, undo.
 - **Export** to PDF (through Print), MusicXML and MIDI.
 
@@ -14,7 +15,7 @@ Scores are stored on the device. Use "Back up all" to move them.
 
 ## How it works
 
-Notes live on a plain timeline (`src/model.ts`). Written notation is worked out from that timeline each time (`src/notate.ts`) and never stored, so editing one note cannot change the length of another. The rhythm guesser is `src/quantize.ts`.
+Notes live on a plain timeline (`src/model.ts`). Written notation is worked out from that timeline each time (`src/notate.ts`) and never stored, so editing one note cannot change the length of another. The rhythm guesser is `src/quantize.ts`. `src/perform.ts` turns the written score into what is heard, taking repeats and shaping dynamics, for both playback and MIDI export.
 
 ## Development
 

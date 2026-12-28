@@ -1,5 +1,5 @@
 // Turns the note timeline into written notation for one measure.
-import { PPQ, at, beatLen, endOf, isCompound, layerOf, measureLen, staffOf, type Ev, type Note, type Score, type VoiceId, VOICES } from './model';
+import { PPQ, SMALLEST, at, findTies, noteKey, placedLines, beatLen, endOf, isCompound, layerOf, measureLen, staffOf, type Ev, type Note, type Score, type Ties, type VoiceId, VOICES } from './model';
 
 export interface Spelled { step: string; alter: number; octave: number }
 export interface Head extends Spelled {
@@ -8,6 +8,7 @@ export interface Head extends Spelled {
   accidental: string | null; // '#', 'b', 'n', '##', 'bb' when it must be printed
   tieFrom: boolean; // tied from the previous written note
   tieTo: boolean;
+  shift: number; // octaves written away from the sound (8va and so on)
 }
 export interface Item {
   kind: 'note' | 'rest' | 'hidden';
@@ -16,6 +17,9 @@ export interface Item {
   type: number; // written base length in ticks: 1920, 960, 480, ...
   dots: number;
   tuplet: number; // 0 = none, otherwise group number within the voice
+  ratio?: [number, number]; // e.g. 3 in the time of 2
+  first?: boolean; // the piece that starts the note
+  last?: boolean;
   ev?: Ev;
   heads: Head[];
   wholeMeasure?: boolean;
@@ -47,11 +51,11 @@ const ACC: Record<number, string> = { [-2]: 'bb', [-1]: 'b', 0: 'n', 1: '#', 2: 
 
 // ----------------------------------------------------------------- rhythm ---
 
-const TYPES = [1920, 960, 480, 240, 120, 60];
+const TYPES = [1920, 960, 480, 240, 120, 60, 30];
 export function writable(d: number): { type: number; dots: number } | null {
   for (const t of TYPES) {
     if (d === t) return { type: t, dots: 0 };
-    if (d === t * 1.5 && t > 60) return { type: t, dots: 1 };
+    if (d === t * 1.5 && t > 30) return { type: t, dots: 1 };
   }
   return null;
 }
@@ -63,22 +67,22 @@ function strength(t: number, m: Meter): number {
   if (t % m.len === 0) return 6;
   if (m.mid && t % m.mid === 0) return 5;
   if (t % m.beat === 0) return 4;
-  if (m.compound) return t % (m.beat / 3) === 0 ? 3 : t % (m.beat / 6) === 0 ? 2 : 1;
+  if (m.compound) return t % (m.beat / 3) === 0 ? 3 : t % (m.beat / 6) === 0 ? 2 : t % 60 === 0 ? 1 : 0;
   if (t % (m.beat / 2) === 0) return 3;
   if (t % (m.beat / 4) === 0) return 2;
-  return 1;
+  return t % 60 === 0 ? 1 : 0;
 }
 
 function readable(a: number, b: number, m: Meter, rest: boolean): boolean {
   const w = writable(b - a);
   if (!w) return false;
-  let inner = 0;
-  for (let t = Math.floor(a / 60) * 60 + 60; t < b; t += 60) inner = Math.max(inner, strength(t, m));
+  let inner = -1;
+  for (let t = Math.floor(a / 30) * 30 + 30; t < b; t += 30) inner = Math.max(inner, strength(t, m));
   if (rest) {
     if (w.dots && !m.compound) return false;
     if (m.compound && w.dots) return a % m.beat === 0 && (b - a) % m.beat === 0;
     // A rest must begin on a position at least as strong as anything it hides.
-    return strength(a, m) > inner || inner === 0;
+    return strength(a, m) > inner || inner === -1;
   }
   if (inner <= 3) return true;
   if (m.compound) return a % m.beat === 0 && b % m.beat === 0;
@@ -88,9 +92,9 @@ function readable(a: number, b: number, m: Meter, rest: boolean): boolean {
 
 function split(a: number, b: number, m: Meter, rest: boolean, out: [number, number][]) {
   if (b <= a) return;
-  if (readable(a, b, m, rest) || b - a <= 60) { out.push([a, b]); return; }
-  let best = -1, cut = a + 60;
-  for (let t = Math.floor(a / 60) * 60 + 60; t < b; t += 60) {
+  if (readable(a, b, m, rest) || b - a <= 30) { out.push([a, b]); return; }
+  let best = -1, cut = a + 30;
+  for (let t = Math.floor(a / 30) * 30 + 30; t < b; t += 30) {
     const s = strength(t, m);
     if (s > best) { best = s; cut = t; }
   }
@@ -101,25 +105,36 @@ function split(a: number, b: number, m: Meter, rest: boolean, out: [number, numb
 interface Span { a: number; b: number; ev?: Ev }
 
 /** Regions of the measure that are written as triplets. */
-function tripletRegions(bounds: number[], m: Meter): [number, number][] {
-  if (m.compound || m.beat !== PPQ) return [];
-  const out: [number, number][] = [];
-  const odd = (a: number, b: number) => bounds.filter((t) => t > a && t < b && t % 60 !== 0);
+interface Region { a: number; b: number; ratio: [number, number]; grid: number }
+function tupletRegions(raw: Span[], m: Meter): Region[] {
+  const bounds = raw.flatMap((x) => [x.a, x.b]);
+  const out: Region[] = [];
+  if (m.compound) {
+    for (let a = 0; a < m.len; a += m.beat)
+      if (raw.some((x) => x.ev?.duplet && x.a < a + m.beat && x.b > a) && bounds.some((t) => t > a && t < a + m.beat)) out.push({ a, b: a + m.beat, ratio: [2, 3], grid: 90 });
+    return out;
+  }
+  if (m.beat !== PPQ) return [];
+  const three = (a: number, b: number) => out.push({ a, b, ratio: [3, 2], grid: 40 });
+  const odd = (a: number, b: number) => bounds.filter((t) => t > a && t < b && t % SMALLEST !== 0);
   for (let a = 0; a < m.len; a += PPQ) {
     // Three quarter-note triplets over two beats.
     if (a % 960 === 0 && a + 960 <= m.len) {
       const inside = bounds.filter((t) => t > a && t < a + 960);
       if (inside.length && inside.includes(a + 320) && inside.every((t) => t === a + 320 || t === a + 640)) {
-        out.push([a, a + 960]); a += PPQ; continue;
+        three(a, a + 960); a += PPQ; continue;
       }
-      if (inside.length === 1 && inside[0] === a + 640) { out.push([a, a + 960]); a += PPQ; continue; }
+      if (inside.length === 1 && inside[0] === a + 640) { three(a, a + 960); a += PPQ; continue; }
     }
-    if (odd(a, a + PPQ).length) out.push([a, a + PPQ]);
+    const o = odd(a, a + PPQ);
+    if (!o.length) continue;
+    if (o.every((t) => (t - a) % 96 === 0)) out.push({ a, b: a + PPQ, ratio: [5, 4], grid: 48 });
+    else three(a, a + PPQ);
   }
   return out;
 }
 
-export function layoutVoice(evs: Ev[], from: number, meter: Meter, others: Ev[], secondary: boolean, showAll: boolean): Item[] {
+export function layoutVoice(evs: Ev[], from: number, meter: Meter, others: Ev[], secondary: boolean, showAll: boolean, ties: Ties, shift: (e: Ev) => number): Item[] {
   const to = from + meter.len;
   const mine = evs.filter((e) => e.start < to && endOf(e) > from).sort((x, y) => x.start - y.start);
   if (!mine.length) {
@@ -128,11 +143,11 @@ export function layoutVoice(evs: Ev[], from: number, meter: Meter, others: Ev[],
       return [{ kind: 'rest', start: 0, ticks: meter.len, type: 1920, dots: 0, tuplet: 0, heads: [], wholeMeasure: true }];
   }
   const raw: Span[] = mine.map((e) => ({ a: Math.max(0, e.start - from), b: Math.min(meter.len, endOf(e) - from), ev: e }));
-  const regions = tripletRegions(raw.flatMap((x) => [x.a, x.b]), meter);
-  // Inside a triplet everything sits on the triplet grid.
+  const regions = tupletRegions(raw, meter);
+  // Inside a tuplet everything sits on that tuplet's grid.
   const snap = (t: number) => {
-    const r = regions.find(([a, b]) => t > a && t < b);
-    return r ? r[0] + Math.round((t - r[0]) / 80) * 80 : Math.round(t / 60) * 60;
+    const r = regions.find(({ a, b }) => t > a && t < b);
+    return r ? r.a + Math.round((t - r.a) / r.grid) * r.grid : Math.round(t / SMALLEST) * SMALLEST;
   };
   const spans: Span[] = [];
   let pos = 0;
@@ -148,24 +163,24 @@ export function layoutVoice(evs: Ev[], from: number, meter: Meter, others: Ev[],
   const items: Item[] = [];
   for (const sp of spans) {
     const pieces: Item[] = [];
-    const add = (a: number, b: number, tuplet: number) => {
+    const add = (a: number, b: number, tuplet: number, ratio?: [number, number]) => {
       const d = b - a;
-      const w = writable(tuplet ? (d * 3) / 2 : d) ?? { type: 60, dots: 0 };
-      pieces.push({ kind: 'note', start: a, ticks: d, ...w, tuplet, ev: sp.ev, heads: [] });
+      const w = writable(ratio ? (d * ratio[0]) / ratio[1] : d) ?? { type: SMALLEST, dots: 0 };
+      pieces.push({ kind: 'note', start: a, ticks: d, ...w, tuplet, ratio, ev: sp.ev, heads: [] });
     };
     let a = sp.a;
     while (a < sp.b) {
-      const ri = regions.findIndex(([x, y]) => a >= x && a < y);
+      const ri = regions.findIndex((r) => a >= r.a && a < r.b);
       if (ri >= 0) {
-        const end = Math.min(sp.b, regions[ri][1]);
+        const { b, ratio, grid } = regions[ri], end = Math.min(sp.b, b);
         while (a < end) {
           let d = end - a;
-          while (!writable((d * 3) / 2)) d -= 80;
-          add(a, a + d, ri + 1);
+          while (d > grid && !writable((d * ratio[0]) / ratio[1])) d -= grid;
+          add(a, a + d, ri + 1, ratio);
           a += d;
         }
       } else {
-        const next = regions.map(([x]) => x).filter((x) => x > a);
+        const next = regions.map((r) => r.a).filter((x) => x > a);
         const end = Math.min(sp.b, ...next);
         const cuts: [number, number][] = [];
         split(a, end, meter, !sp.ev, cuts);
@@ -178,8 +193,11 @@ export function layoutVoice(evs: Ev[], from: number, meter: Meter, others: Ev[],
         const first = it === pieces[0], last = it === pieces[pieces.length - 1];
         const tieFrom = !first || sp.ev.start < from;
         const tieTo = !last || endOf(sp.ev) > to;
+        it.first = first && sp.ev.start >= from; it.last = last && endOf(sp.ev) <= to;
+        const id = sp.ev.id, by = shift(sp.ev);
         it.heads = sp.ev.notes.map((n: Note) => ({
-          p: n.p, color: n.color, step: '', alter: 0, octave: 0, accidental: null, tieFrom, tieTo,
+          p: n.p, color: n.color, step: '', alter: 0, octave: 0, accidental: null, shift: by,
+          tieFrom: tieFrom || ties.into.has(noteKey(id, n.p)), tieTo: tieTo || ties.out.has(noteKey(id, n.p)),
         }));
       } else {
         // A resting voice stays invisible while the other voice is playing.
@@ -206,7 +224,18 @@ function coveredBy(evs: Ev[], a: number, b: number): boolean {
 
 export interface MeasureView { voices: Item[][] } // indexed by VoiceId
 
-export function notateMeasure(s: Score, m: number, start: number, evs = s.events): MeasureView {
+/** What a measure needs to know about the rest of the piece. */
+export interface Context { ties: Ties; shift: (e: Ev) => number }
+export const OCTAVES: Record<string, number> = { '8va': 1, '15ma': 2, '8vb': -1, '15mb': -2 };
+export function context(s: Score): Context {
+  const oct = placedLines(s).filter((l) => OCTAVES[l.kind]);
+  return {
+    ties: findTies(s.events),
+    shift: !oct.length ? () => 0 : (e) => { const l = oct.find((x) => x.staff === staffOf(e.v) && e.start >= x.start && e.start < x.end); return l ? OCTAVES[l.kind] : 0; },
+  };
+}
+
+export function notateMeasure(s: Score, m: number, start: number, evs = s.events, ctx = context(s)): MeasureView {
   const time = at(s.times, m), fifths = at(s.keys, m).fifths;
   const len = measureLen(time);
   const compound = isCompound(time), beat = beatLen(time);
@@ -214,7 +243,7 @@ export function notateMeasure(s: Score, m: number, start: number, evs = s.events
   const meter: Meter = { len, beat, compound, mid };
   const here = evs.filter((e) => e.start < start + len && endOf(e) > start);
   const voices = VOICES.map((v: VoiceId) =>
-    layoutVoice(here.filter((e) => e.v === v), start, meter, here.filter((e) => e.v === ((v ^ 1) as VoiceId)), layerOf(v) === 1, !!s.showAllRests));
+    layoutVoice(here.filter((e) => e.v === v), start, meter, here.filter((e) => e.v === ((v ^ 1) as VoiceId)), layerOf(v) === 1, !!s.showAllRests, ctx.ties, ctx.shift));
 
   // Spelling and accidentals, per staff, in reading order.
   for (const staff of [0, 1]) {
@@ -224,6 +253,7 @@ export function notateMeasure(s: Score, m: number, start: number, evs = s.events
     for (const it of items) {
       it.heads.forEach((h, i) => {
         Object.assign(h, spell(h.p, fifths, it.ev!.notes[i].flip));
+        h.octave -= h.shift;
         const k = h.step + h.octave;
         const cur = state.get(k) ?? keyAlter(h.step, fifths);
         if (h.tieFrom) return;

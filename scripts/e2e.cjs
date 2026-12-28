@@ -59,6 +59,11 @@ function fakeMidi() {
     db.close(); return list.sort((a, b) => b.updated - a.updated)[0];
   });
   const lane = (s, v) => s.events.filter((e) => e.v === v).map((e) => [e.start, e.dur]);
+  // Every button must be what a finger touches at five points across it.
+  const reachable = async (page, where) => assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.editor header button, .dock button, .dock select')].flatMap((el) => {
+    const r = el.getBoundingClientRect();
+    return [[.5, .5], [.5, .15], [.5, .85], [.15, .5], [.85, .5]].some(([x, y]) => document.elementFromPoint(r.x + r.width * x, r.y + r.height * y)?.closest('button, select') !== el) ? [el.getAttribute('aria-label') || el.textContent] : [];
+  })), [], `covered buttons (${where})`);
   const written = (page) => page.getByText(/notes? written/).waitFor();
   const shot = async (page, name) => { if (shots) await page.screenshot({ path: join(shots, name + '.png') }); };
 
@@ -70,6 +75,7 @@ function fakeMidi() {
       let s = await saved(page);
       assert.deepEqual(lane(s, 0), [[0, 480], [480, 240], [720, 240], [960, 480], [1440, 480]]);
       await shot(page, 'review');
+      await reachable(page, 'after a phrase');
       // Highlights must sit on the printed notes, or taps would miss on a real screen.
       const off = await page.evaluate(() => {
         const mid = (e) => { const r = e.getBoundingClientRect(); return r.left + r.width / 2; };
@@ -127,6 +133,55 @@ function fakeMidi() {
       assert.equal(lane(s, 0).length, 4); assert.deepEqual(lane(s, 0), lane(s, 2));
       await page.getByRole('button', { name: 'On-screen piano' }).click();
       await shot(page, 'portrait');
+      await reachable(page, 'portrait');
+      await page.getByRole('button', { name: 'Symbols' }).click(); await reachable(page, 'portrait symbols'); await shot(page, 'portrait-symbols');
+      return errors;
+    },
+    async symbols() {
+      const { page, errors } = await start({}, 'All the symbols');
+      await page.evaluate(() => playPhrase([[72, .5], [74, .5], [76, 1], [77, 1], [79, 1]], 140)); await written(page);
+      const b = (name) => page.getByRole('button', { name, exact: true });
+      await b('Symbols').click();
+      await b('Staccato').click(); // nothing selected: goes on the last note
+      let s = await saved(page); assert.deepEqual(s.events.map((e) => e.marks), [undefined, undefined, undefined, undefined, ['staccato']]);
+      await page.keyboard.press('Control+a');
+      await b('Accent').click(); await b('Tenuto').click();
+      s = await saved(page); assert.ok(s.events.every((e) => e.marks.join() === 'accent,tenuto'), 'tenuto replaces staccato, accent stays');
+      await page.getByRole('radio', { name: 'Slurs & lines' }).click(); await b('Slur').click(); await b('Pedal').click(); await b('8va, sounds an octave higher than written').click();
+      await page.getByRole('radio', { name: 'Dynamics' }).click(); await b('Dynamic mp').click(); await b('Crescendo').click(); await shot(page, 'sym-dynamics');
+      await page.getByRole('radio', { name: 'Tempo', exact: true }).click(); await b('Ritardando').click(); await shot(page, 'sym-tempo');
+      await page.getByRole('radio', { name: 'Repeats' }).click(); await b('Repeat start').click(); await b('Repeat end').click(); await b('Segno').click(); await shot(page, 'sym-repeats');
+      s = await saved(page);
+      assert.deepEqual(s.lines.map((l) => l.kind), ['slur', 'pedal', '8va', 'cresc', 'rit']); assert.deepEqual(s.signs.map((x) => x.kind), ['repeatStart', 'repeatEnd', 'segno']);
+      for (const tab of ['Dynamics', 'Slurs & lines', 'Tempo', 'Repeats', 'Notes & marks']) { await page.getByRole('radio', { name: tab, exact: true }).click(); await reachable(page, tab); }
+      await b('Symbols').click(); await reachable(page, 'selection'); await b('Symbols').click();
+      // Copies carry their slurs and dynamics with them.
+      await page.getByRole('radio', { name: 'Notes & marks' }).click(); await b('Copy').click(); await page.keyboard.press('Escape');
+      for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
+      await b('Paste').click();
+      s = await saved(page); assert.equal(s.events.length, 10); assert.equal(s.lines.filter((l) => l.kind === 'slur').length, 2);
+      await shot(page, 'sym-marks');
+      // It plays through, repeat included, without errors.
+      await page.keyboard.press('Escape'); await b('Play').click(); await page.locator('.playhead').waitFor(); await page.waitForTimeout(600); await b('Stop').click();
+      return errors;
+    },
+    async lengths() {
+      const { page, errors } = await start({}, 'Ties and tuplets');
+      const b = (name) => page.getByRole('button', { name, exact: true });
+      await page.getByRole('radio', { name: 'Choose a length, then press a key' }).click();
+      await b('64th note').click(); await page.evaluate(() => playPhrase([[72, .3], [74, .3]], 200));
+      await b('Quarter note').click(); await page.evaluate(() => playPhrase([[76, .3]], 200));
+      await b('Eighth note').click(); await b('Tie').click(); // holds the quarter on for an eighth
+      let s = await saved(page); assert.deepEqual(lane(s, 0), [[0, 30], [30, 30], [60, 480], [540, 240]]); assert.equal(s.events[2].notes[0].tie, true);
+      await page.evaluate(() => playPhrase([[77, .3]], 200));
+      s = await saved(page); assert.equal(s.events[4].start, 780, 'the next note comes after the tied one');
+      await b('Duplet').click(); await page.getByText('Duplets are for').waitFor();
+      // Grace notes, typed on the keyboard.
+      await b('Symbols').click(); await b('Grace note, slashed').click();
+      await page.evaluate(() => playPhrase([[79, .3], [81, .3]], 200)); await page.getByText('2 so far').waitFor();
+      await b('Backspace').click(); await page.getByText('1 so far').waitFor(); await b('Done').click();
+      s = await saved(page); assert.deepEqual(s.events[4].grace, { slash: true, notes: [79] }); assert.equal(s.events.length, 5);
+      await shot(page, 'lengths');
       return errors;
     },
     async clefs() {

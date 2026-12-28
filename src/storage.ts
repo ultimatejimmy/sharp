@@ -1,4 +1,4 @@
-import type { Score } from './model';
+import { DYNS, LINES, MARKS, SIGNS, type Score } from './model';
 
 const open = () => new Promise<IDBDatabase>((ok, no) => {
   const r = indexedDB.open('sharp', 1);
@@ -33,6 +33,16 @@ export function parseBackup(text: string): Score[] {
       x.events.every((e) => typeof e.id === 'string' && [0, 1, 2, 3].includes(e.v) && num(e.start) && e.start >= 0 && num(e.dur) && e.dur > 0 &&
         Array.isArray(e.notes) && e.notes.every((n) => num(n.p) && n.p >= 0 && n.p < 128 && (n.color === undefined || /^#[0-9a-f]{6}$/i.test(n.color))));
   });
+  // Symbols from a damaged or newer file are dropped rather than trusted.
+  for (const s of ok) {
+    for (const e of s.events) {
+      if (e.marks) e.marks = Array.isArray(e.marks) ? e.marks.filter((m) => MARKS.includes(m)) : undefined;
+      if (e.dyn && !DYNS.includes(e.dyn)) delete e.dyn;
+      if (e.grace && !(Array.isArray(e.grace.notes) && e.grace.notes.length < 20 && e.grace.notes.every((p) => num(p) && p >= 0 && p < 128))) delete e.grace;
+    }
+    s.lines = Array.isArray(s.lines) ? s.lines.filter((l) => LINES.includes(l?.kind) && typeof l.id === 'string' && typeof l.a === 'string' && typeof l.b === 'string') : undefined;
+    s.signs = Array.isArray(s.signs) ? s.signs.filter((x) => SIGNS.includes(x?.kind) && num(x.m) && x.m >= 0 && (x.kind !== 'ending' || (num(x.to) && num(x.n) && x.to >= x.m))) : undefined;
+  }
   if (!ok.length) throw new Error('No scores found in that file.');
   return ok;
 }

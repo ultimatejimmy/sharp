@@ -1,5 +1,6 @@
 // Built-in piano, playback and metronome.
-import { endOf, measureLen, measureStarts, beatLen, at, secToTick, tickToSec, type Score } from './model';
+import { measureLen, measureStarts, beatLen, at, type Score } from './model';
+import { perform } from './perform';
 
 const NAMES: [string, number][] = [];
 for (let o = 0; o <= 8; o++) for (const [n, d] of [['C', 0], ['Ds', 3], ['Fs', 6], ['A', 9]] as const) {
@@ -118,22 +119,23 @@ export class Piano {
 
   play(s: Score, from: number, speed: number, onTick: (tick: number) => void, onEnd: () => void) {
     this.start(); this.stop();
-    const t0 = this.ctx.currentTime + 0.12, s0 = tickToSec(s, from);
-    const list = s.events.filter((e) => endOf(e) > from).map((e) => ({
-      a: Math.max(0, tickToSec(s, e.start) - s0) / speed, b: (tickToSec(s, endOf(e)) - s0) / speed, e,
+    const perf = perform(s), p0 = perf.performed(from);
+    const t0 = this.ctx.currentTime + 0.12, s0 = perf.toSec(p0);
+    // The pedal holds whatever is sounding until it comes up.
+    const rings = (t: number, end: number) => perf.pedals.reduce((e, p) => (t < p.b && e > p.a && e < p.b ? p.b : e), end);
+    const list = perf.strikes.filter((x) => x.t + x.d > p0).map((x) => ({
+      a: Math.max(0, perf.toSec(x.t) - s0) / speed, b: (perf.toSec(rings(x.t, x.t + x.d)) - s0) / speed, p: x.p, vel: x.vel,
     })).sort((x, y) => x.a - y.a);
     const end = list.reduce((x, y) => Math.max(x, y.b), 0);
     const sounding = new Set<Sounding>();
     let i = 0, raf = 0, stopped = false;
     const pump = () => {
       while (i < list.length && t0 + list[i].a < this.ctx.currentTime + 0.25) {
-        const { a, b, e } = list[i++];
-        for (const n of e.notes) {
-          const v = this.voice(n.p, 78, t0 + a);
-          sounding.add(v);
-          this.release(v, t0 + Math.max(a + 0.05, b - 0.02));
-          v.src.onended = () => sounding.delete(v);
-        }
+        const { a, b, p, vel } = list[i++];
+        const v = this.voice(p, vel, t0 + a);
+        sounding.add(v);
+        this.release(v, t0 + Math.max(a + 0.04, b - 0.02));
+        v.src.onended = () => sounding.delete(v);
       }
     };
     pump();
@@ -142,7 +144,7 @@ export class Piano {
       if (stopped) return;
       const t = this.ctx.currentTime - t0 - (this.ctx.outputLatency || 0);
       if (t > end + 0.15) { this.stop(); onEnd(); return; }
-      onTick(secToTick(s, s0 + Math.max(0, t) * speed));
+      onTick(perf.written(perf.toTick(s0 + Math.max(0, t) * speed)));
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);

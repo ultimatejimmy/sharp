@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { ArrowLeft, Cable, FileMusic, Minus, Pause, Play, Plus, Redo2, Settings, Share, Undo2 } from 'lucide-preact';
+import { ArrowLeft, Cable, ClipboardPaste, Copy, FileMusic, Minus, Pause, Play, Plus, Redo2, Settings, Share, Undo2 } from 'lucide-preact';
 import { ScoreView } from '../render';
 import { staffOf, noteKey, type VoiceId } from '../model';
 import { toMidi } from '../export/midi';
@@ -46,9 +46,9 @@ export function Editor() {
       else if (k === 'arrowdown') run(() => s.transpose(e.shiftKey ? -12 : -1));
       else if (k === 'arrowright') run(() => s.moveCursor(s.cursor + s.dur));
       else if (k === 'arrowleft') run(() => s.moveCursor(s.cursor - s.dur));
-      else if (/^[1-6]$/.test(k)) s.setLength({ len: 1920 >> (+k - 1) });
+      else if (/^[1-7]$/.test(k)) s.setLength({ len: 1920 >> (+k - 1) });
       else if (k === '.') s.setLength({ dot: !s.shown?.dot });
-      else if (k === 't') s.setLength({ trip: !s.shown?.trip });
+      else if (k === 't') s.setLength({ tup: s.shown?.tup === 3 ? 0 : 3 });
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
@@ -69,16 +69,18 @@ export function Editor() {
         <input class="title" aria-label="Title" value={score.title} onChange={(e) => s.retitle({ title: e.currentTarget.value.trim() || 'Untitled' })} />
         <button class="icon" aria-label="Undo" disabled={!s.canUndo} onClick={() => s.undo()}><Undo2 /></button>
         <button class="icon" aria-label="Redo" disabled={!s.canRedo} onClick={() => s.redo()}><Redo2 /></button>
+        <button class="icon" aria-label="Copy" title="Copy the selected notes" onClick={() => s.copy()}><Copy /></button>
+        <button class="icon" aria-label="Paste" title="Paste at the marker" onClick={() => s.paste()}><ClipboardPaste /></button>
         <button class="btn play" onClick={() => s.togglePlay()}>{s.playing ? <Pause /> : <Play />}<span>{s.playing ? 'Stop' : 'Play'}</span></button>
         <select class="speed" aria-label="Playback speed" value={pct} onChange={(e) => { s.speed = +e.currentTarget.value / 100; if (s.playing) s.halt(); s.emit(); }}>{[50, 60, 75, 90, 100, 125].map((x) => <option key={x} value={x}>{x}%</option>)}</select>
-        <button class="btn" onClick={() => setPanel('measure')}>♩ = {bpm}<span class="soft">measure {m + 1}</span></button>
+        <button class="btn" title="Tempo, time signature and key" onClick={() => setPanel('measure')}>Tempo ♩ = {bpm}<span class="soft">measure {m + 1}</span></button>
         <button class={'btn midi ' + s.midi} aria-label={MIDI_TEXT[s.midi]} onClick={() => { if (s.midi === 'on') s.say(`${s.midiName || 'Keyboard'} is connected.`); else { void s.connect().then(() => { if (s.midi === 'denied') s.say('Keyboard access is blocked. Allow MIDI in this site’s settings in Chrome.'); if (s.midi === 'unsupported') s.say('This browser cannot read keyboards. Use Chrome or Edge.'); }); } }}><Cable /><span>{MIDI_TEXT[s.midi]}</span></button>
         <button class="icon" aria-label="Print or export" onClick={() => setPanel('share')}><Share /></button>
         <button class="icon" aria-label="Settings" onClick={() => setPanel('settings')}><Settings /></button>
       </header>
       <Page printing={printing} />
       <div class="zoom"><button class="icon" aria-label="Smaller music" onClick={() => s.change({ zoom: Math.max(0.6, +(s.set.zoom - 0.15).toFixed(2)) })}><Minus /></button><button class="icon" aria-label="Bigger music" onClick={() => s.change({ zoom: Math.min(2.2, +(s.set.zoom + 0.15).toFixed(2)) })}><Plus /></button></div>
-      <div class="dock"><Dock />{s.set.piano && <Keys />}</div>
+      <div class="dock"><Dock openTempo={() => setPanel('measure')} />{s.set.piano && <Keys />}</div>
       {panel === 'settings' && <SettingsSheet onClose={() => setPanel(null)} />}
       {panel === 'measure' && <MeasureSheet m={m} onClose={() => setPanel(null)} />}
       {panel === 'share' && <Sheet title="Print or export" onClose={() => setPanel(null)}>

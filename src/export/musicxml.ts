@@ -1,35 +1,90 @@
-import { PPQ, at, layerOf, measureLen, measureStarts, staffOf, type Score } from '../model';
-import { notateMeasure, type Item } from '../notate';
+import { PPQ, at, layerOf, measureLen, measureStarts, placedLines, staffOf, type Placed, type Score } from '../model';
+import { OCTAVES, context, notateMeasure, spell, type Item } from '../notate';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const TYPE: Record<number, string> = { 1920: 'whole', 960: 'half', 480: 'quarter', 240: 'eighth', 120: '16th', 60: '32nd' };
+const TYPE: Record<number, string> = { 1920: 'whole', 960: 'half', 480: 'quarter', 240: 'eighth', 120: '16th', 60: '32nd', 30: '64th' };
 const ACC: Record<string, string> = { '#': 'sharp', b: 'flat', n: 'natural', '##': 'double-sharp', bb: 'flat-flat' };
+const ARTIC: Record<string, string> = { staccato: 'staccato', staccatissimo: 'staccatissimo', tenuto: 'tenuto', portato: 'detached-legato', accent: 'accent', marcato: 'strong-accent' };
+const ORN: Record<string, string> = { trill: 'trill-mark', mordent: 'inverted-mordent', lowerMordent: 'mordent', turn: 'turn' };
+export const JUMPS: Record<string, string> = { fine: 'Fine', dc: 'D.C.', ds: 'D.S.', dcFine: 'D.C. al Fine', dsFine: 'D.S. al Fine', dcCoda: 'D.C. al Coda', dsCoda: 'D.S. al Coda', toCoda: 'To Coda' };
+
+const dir = (type: string, staff: number, place = 'below', sound = '') =>
+  `<direction placement="${place}"><direction-type>${type}</direction-type><staff>${staff + 1}</staff>${sound}</direction>`;
+
+/** The directions that open or close each line, keyed by the note they hang on. */
+function lineDirections(lines: Placed[]) {
+  const open = new Map<string, string[]>(), close = new Map<string, string[]>(), slurs = new Map<string, string[]>();
+  const add = (m: Map<string, string[]>, k: string, v: string) => m.set(k, [...(m.get(k) ?? []), v]);
+  lines.forEach((l, i) => {
+    const n = (i % 6) + 1, s = l.staff;
+    if (l.kind === 'slur') { add(slurs, l.from.id, `<slur type="start" number="${n}"/>`); add(slurs, l.to.id, `<slur type="stop" number="${n}"/>`); }
+    else if (l.kind === 'cresc' || l.kind === 'dim') {
+      add(open, l.from.id, dir(`<wedge type="${l.kind === 'cresc' ? 'crescendo' : 'diminuendo'}" number="${n}"/>`, s));
+      add(close, l.to.id, dir(`<wedge type="stop" number="${n}"/>`, s));
+    } else if (l.kind === 'pedal') {
+      add(open, l.from.id, dir('<pedal type="start" line="no" sign="yes"/>', 1, 'below', '<sound damper-pedal="yes"/>'));
+      add(close, l.to.id, dir('<pedal type="stop" line="no" sign="yes"/>', 1, 'below', '<sound damper-pedal="no"/>'));
+    } else if (l.kind === 'rit' || l.kind === 'accel') add(open, l.from.id, dir(`<words font-style="italic">${l.kind}.</words>`, 0, 'above'));
+    else {
+      const o = OCTAVES[l.kind], size = Math.abs(o) * 7 + 1, place = o > 0 ? 'above' : 'below';
+      add(open, l.from.id, dir(`<octave-shift type="${o > 0 ? 'down' : 'up'}" size="${size}" number="${n}"/>`, s, place));
+      add(close, l.to.id, dir(`<octave-shift type="stop" size="${size}" number="${n}"/>`, s, place));
+    }
+  });
+  return { open, close, slurs };
+}
 
 export function toMusicXML(s: Score): string {
-  const st = measureStarts(s);
+  const st = measureStarts(s), ctx = context(s), dirs = lineDirections(placedLines(s)), signs = s.signs ?? [];
   const out: string[] = [];
   for (let m = 0; m < s.measures; m++) {
-    const time = at(s.times, m), len = measureLen(time);
+    const time = at(s.times, m), len = measureLen(time), fifths = at(s.keys, m).fifths;
+    const has = (k: string) => signs.some((x) => x.m === m && x.kind === k);
+    const ends = signs.filter((x) => x.kind === 'ending');
     out.push(`<measure number="${m + 1}">`);
+    const start = ends.find((x) => x.m === m), stop = ends.find((x) => x.to === m);
+    if (has('repeatStart') || start) out.push(`<barline location="left">${has('repeatStart') ? '<bar-style>heavy-light</bar-style>' : ''}${start ? `<ending number="${start.n}" type="start"/>` : ''}${has('repeatStart') ? '<repeat direction="forward"/>' : ''}</barline>`);
     const newKey = s.keys.some((x) => x.m === m), newTime = s.times.some((x) => x.m === m);
     if (m === 0 || newKey || newTime) {
       out.push('<attributes>');
       if (m === 0) out.push(`<divisions>${PPQ}</divisions>`);
-      if (newKey) out.push(`<key><fifths>${at(s.keys, m).fifths}</fifths></key>`);
+      if (newKey) out.push(`<key><fifths>${fifths}</fifths></key>`);
       if (newTime) out.push(`<time><beats>${time.num}</beats><beat-type>${time.den}</beat-type></time>`);
       if (m === 0) out.push('<staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef>');
       out.push('</attributes>');
     }
     const tempo = s.tempos.find((x) => x.m === m);
-    if (tempo) out.push(`<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${tempo.bpm}</per-minute></metronome></direction-type><staff>1</staff><sound tempo="${tempo.bpm}"/></direction>`);
+    if (tempo) out.push(dir(`<metronome><beat-unit>quarter</beat-unit><per-minute>${tempo.bpm}</per-minute></metronome>`, 0, 'above', `<sound tempo="${tempo.bpm}"/>`));
+    if (has('segno')) out.push(dir('<segno/>', 0, 'above', '<sound segno="segno"/>'));
+    if (has('coda')) out.push(dir('<coda/>', 0, 'above', '<sound coda="coda"/>'));
 
     let first = true;
-    notateMeasure(s, m, st[m]).voices.forEach((items, v) => {
+    notateMeasure(s, m, st[m], undefined, ctx).voices.forEach((items, v) => {
       if (!items.length) return;
       if (!first) out.push(`<backup><duration>${len}</duration></backup>`);
       first = false;
-      items.forEach((it, i) => out.push(note(it, v, items[i - 1], items[i + 1])));
+      items.forEach((it, i) => {
+        if (it.first) {
+          out.push(...(dirs.open.get(it.ev!.id) ?? []));
+          if (it.ev!.dyn) out.push(dir(`<dynamics><${it.ev!.dyn}/></dynamics>`, staffOf(v)));
+          if (it.ev!.aTempo) out.push(dir('<words font-style="italic">a tempo</words>', 0, 'above'));
+          const g = it.ev!.grace;
+          g?.notes.forEach((p) => {
+            const x = spell(p, fifths);
+            out.push(`<note><grace${g.slash ? ' slash="yes"' : ''}/><pitch><step>${x.step}</step>${x.alter ? `<alter>${x.alter}</alter>` : ''}<octave>${x.octave}</octave></pitch><voice>${staffOf(v) * 4 + layerOf(v) + 1}</voice><type>${g.notes.length > 1 ? '16th' : 'eighth'}</type><staff>${staffOf(v) + 1}</staff></note>`);
+          });
+        }
+        out.push(note(it, v, items[i - 1], items[i + 1], dirs.slurs));
+        if (it.last) out.push(...(dirs.close.get(it.ev!.id) ?? []));
+      });
     });
+    const jump = signs.find((x) => x.m === m && JUMPS[x.kind]);
+    if (jump) {
+      const k = jump.kind, sound = k === 'fine' ? ' fine="yes"' : k === 'toCoda' ? ' tocoda="coda"' : k.startsWith('dc') ? ' dacapo="yes"' : ' dalsegno="segno"';
+      out.push(dir(`<words font-weight="bold">${JUMPS[k]}</words>`, 0, 'above', `<sound${sound}/>`));
+    }
+    const style = has('repeatEnd') || has('final') || (m === s.measures - 1 && !has('double')) ? 'light-heavy' : has('double') ? 'light-light' : '';
+    if (style || stop) out.push(`<barline location="right">${style ? `<bar-style>${style}</bar-style>` : ''}${stop ? `<ending number="${stop.n}" type="stop"/>` : ''}${has('repeatEnd') ? '<repeat direction="backward"/>' : ''}</barline>`);
     out.push('</measure>');
   }
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -40,19 +95,24 @@ ${out.join('\n')}
 `;
 }
 
-function note(it: Item, v: number, prev?: Item, next?: Item): string {
+function note(it: Item, v: number, prev: Item | undefined, next: Item | undefined, slurs: Map<string, string[]>): string {
   const staff = staffOf(v) + 1, voice = staffOf(v) * 4 + layerOf(v) + 1;
   if (it.kind === 'hidden' && !it.tuplet) return `<forward><duration>${it.ticks}</duration><voice>${voice}</voice><staff>${staff}</staff></forward>`;
   const type = it.wholeMeasure ? '' : `<type>${TYPE[it.type]}</type>${'<dot/>'.repeat(it.dots)}`;
-  const mod = it.tuplet ? '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>' : '';
+  const mod = it.ratio ? `<time-modification><actual-notes>${it.ratio[0]}</actual-notes><normal-notes>${it.ratio[1]}</normal-notes></time-modification>` : '';
   const tup = !it.tuplet ? '' :
     (prev?.tuplet !== it.tuplet ? '<tuplet type="start" bracket="yes"/>' : '') + (next?.tuplet !== it.tuplet ? '<tuplet type="stop"/>' : '');
   if (it.kind !== 'note')
     return `<note${it.kind === 'hidden' ? ' print-object="no"' : ''}><rest${it.wholeMeasure ? ' measure="yes"' : ''}/><duration>${it.ticks}</duration><voice>${voice}</voice>${type}${mod}<staff>${staff}</staff>${tup ? `<notations>${tup}</notations>` : ''}</note>`;
+  const marks = it.first ? it.ev!.marks ?? [] : [];
+  const orn = marks.filter((x) => ORN[x]).map((x) => `<${ORN[x]}/>`).join(''), art = marks.filter((x) => ARTIC[x]).map((x) => `<${ARTIC[x]}/>`).join('');
+  const hung = slurs.get(it.ev!.id) ?? [];
+  const extra = hung.filter((x) => (x.includes('start') ? it.first : it.last)).join('') + tup + (orn ? `<ornaments>${orn}</ornaments>` : '') + (art ? `<articulations>${art}</articulations>` : '') + (marks.includes('fermata') ? '<fermata type="upright"/>' : '');
   return it.heads.map((h, i) => {
     const color = h.color ? ` color="${h.color.toUpperCase()}"` : '';
     const ties = (h.tieFrom ? '<tie type="stop"/>' : '') + (h.tieTo ? '<tie type="start"/>' : '');
-    const nots = (h.tieFrom ? '<tied type="stop"/>' : '') + (h.tieTo ? '<tied type="start"/>' : '') + (i === 0 ? tup : '');
-    return `<note${color}>${i ? '<chord/>' : ''}<pitch><step>${h.step}</step>${h.alter ? `<alter>${h.alter}</alter>` : ''}<octave>${h.octave}</octave></pitch><duration>${it.ticks}</duration>${ties}<voice>${voice}</voice>${type}${h.accidental ? `<accidental>${ACC[h.accidental]}</accidental>` : ''}${mod}${color ? `<notehead${color}>normal</notehead>` : ''}<staff>${staff}</staff>${nots ? `<notations>${nots}</notations>` : ''}</note>`;
+    const nots = (h.tieFrom ? '<tied type="stop"/>' : '') + (h.tieTo ? '<tied type="start"/>' : '') + (i === 0 ? extra : '');
+    // MusicXML records the sounding pitch; the octave line explains the written one.
+    return `<note${color}>${i ? '<chord/>' : ''}<pitch><step>${h.step}</step>${h.alter ? `<alter>${h.alter}</alter>` : ''}<octave>${h.octave + h.shift}</octave></pitch><duration>${it.ticks}</duration>${ties}<voice>${voice}</voice>${type}${h.accidental ? `<accidental>${ACC[h.accidental]}</accidental>` : ''}${mod}${color ? `<notehead${color}>normal</notehead>` : ''}<staff>${staff}</staff>${nots ? `<notations>${nots}</notations>` : ''}</note>`;
   }).join('');
 }

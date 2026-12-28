@@ -8,6 +8,9 @@ import { quantize, toEvents, type Guess, type Played } from './quantize';
 import { allScores, removeScore, saveScore } from './storage';
 
 export type Mode = 'listen' | 'play' | 'step';
+/** 3 = triplet, 2 = duplet, 5 = quintuplet */
+export type Tup = 0 | 2 | 3 | 5;
+const TUP: Record<Tup, number> = { 0: 1, 2: 3 / 2, 3: 2 / 3, 5: 4 / 5 };
 interface Settings {
   volume: number; pause: number; finest: 240 | 120 | 60; triplets: boolean; splitHeld: boolean;
   zoom: number; piano: boolean; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
@@ -26,9 +29,11 @@ class Store {
   voice: VoiceId = 0;
   hands = false; // sort what is played onto both clefs
   mode: Mode = 'play';
-  len = 480; dot = false; trip = false;
+  len = 480; dot = false; tup: Tup = 0;
+  symbols = false; // the symbols panel is open
+  graceFor: { id: string; slash: boolean } | null = null;
   multi = false;
-  clip: { span: number; evs: Ev[] } | null = null;
+  clip: { span: number; evs: Ev[]; lines: M.Line[] } | null = null;
   take: Take | null = null;
   recording = false; // the click is running
   beat = 0;
@@ -177,11 +182,11 @@ class Store {
   undo() { this.travel(this.undoStack, this.redoStack); }
   redo() { this.travel(this.redoStack, this.undoStack); }
 
-  select(sel: Sel) { this.sel = sel; if (sel.size) this.settle(); this.emit(); }
+  select(sel: Sel) { this.sel = sel; this.graceFor = null; if (sel.size) this.settle(); this.emit(); }
   get selIds() { return M.selEvents(this.sel); }
   moveCursor(t: number) {
     if (!this.score) return;
-    this.settle(); this.stepChord = null;
+    this.settle(); this.stepChord = null; this.graceFor = null;
     this.cursor = Math.max(0, Math.min(t, M.measureStarts(this.score)[this.score.measures]));
     if (this.playing) this.togglePlay(true);
     this.emit();
@@ -189,32 +194,38 @@ class Store {
   setVoice(v: VoiceId) { this.voice = v; this.hands = false; this.settle(); this.stepChord = null; this.emit(); }
 
   /** The length the buttons currently describe. */
-  get dur() { return this.trip ? (this.len * 2) / 3 : this.dot ? this.len * 1.5 : this.len; }
-  private describe(d: number) {
-    for (const l of [1920, 960, 480, 240, 120, 60]) {
-      if (d === l) return { len: l, dot: false, trip: false };
-      if (d === l * 1.5) return { len: l, dot: true, trip: false };
-      if (d === (l * 2) / 3) return { len: l, dot: false, trip: true };
+  get dur() { return this.lengthOf(this); }
+  private lengthOf(x: { len: number; dot: boolean; tup: Tup }) { return x.tup ? Math.round(x.len * TUP[x.tup]) : x.dot ? x.len * 1.5 : x.len; }
+  private describe(d: number, duplet: boolean): { len: number; dot: boolean; tup: Tup } | null {
+    for (const len of [1920, 960, 480, 240, 120, 60, 30]) {
+      if (duplet) { if (d === len * 1.5) return { len, dot: false, tup: 2 }; continue; }
+      if (d === len) return { len, dot: false, tup: 0 };
+      if (d === len * 1.5) return { len, dot: true, tup: 0 };
+      if (d === (len * 2) / 3) return { len, dot: false, tup: 3 };
+      if (d === (len * 4) / 5) return { len, dot: false, tup: 5 };
     }
     return null;
   }
   /** Length shared by the selection, for lighting up the right button. */
   get shown() {
-    if (!this.sel.size || !this.score) return { len: this.len, dot: this.dot, trip: this.trip };
-    const ids = this.selIds, ds = new Set(this.score.events.filter((e) => ids.has(e.id)).map((e) => e.dur));
-    return ds.size === 1 ? this.describe([...ds][0]) : null;
+    if (!this.sel.size || !this.score) return { len: this.len, dot: this.dot, tup: this.tup };
+    const ids = this.selIds, evs = this.score.events.filter((e) => ids.has(e.id));
+    return evs.length && evs.every((e) => e.dur === evs[0].dur && !e.duplet === !evs[0].duplet) ? this.describe(evs[0].dur, !!evs[0].duplet) : null;
   }
-  setLength(p: { len?: number; dot?: boolean; trip?: boolean }) {
-    const cur = this.shown ?? { len: this.len, dot: false, trip: false };
-    const n = { ...cur, ...p };
-    if (p.dot) n.trip = false;
-    if (p.trip) n.dot = false;
-    if (p.len && this.sel.size) { n.dot = false; n.trip = false; }
-    if (n.len === 60) { n.dot = false; n.trip = false; }
-    if (n.len === 1920) n.trip = false;
+  setLength(p: { len?: number; dot?: boolean; tup?: Tup }) {
+    const n = { ...(this.shown ?? { len: this.len, dot: false, tup: 0 as Tup }), ...p };
+    if (p.dot) n.tup = 0;
+    if (p.tup) n.dot = false;
+    if (p.len && this.sel.size) { n.dot = false; n.tup = 0; }
+    if (p.tup === 2 && this.score && !M.isCompound(this.here().time)) return this.say('Duplets are for time signatures like 6/8. Here, two normal notes already fill the space.');
+    if (p.tup === 2 && ![240, 120].includes(n.len)) n.len = 240;
+    if (p.tup === 5 && ![240, 120, 60].includes(n.len)) n.len = 120;
+    if (n.len === 30) { n.dot = false; n.tup = 0; }
+    if (n.tup === 3 && n.len === 1920) n.tup = 0;
+    // A tuplet kind that no longer fits the chosen note falls away.
+    if ((n.tup === 2 && ![240, 120].includes(n.len)) || (n.tup === 5 && ![240, 120, 60].includes(n.len))) n.tup = 0;
     if (!this.sel.size || !this.score) { Object.assign(this, n); this.emit(); return; }
-    const d = n.trip ? (n.len * 2) / 3 : n.dot ? n.len * 1.5 : n.len;
-    const r = M.setDuration(this.score, this.selIds, d, this.set.shift);
+    const r = M.setDuration(this.score, this.selIds, this.lengthOf(n), this.set.shift, n.tup === 2);
     if (!r) return this.say('No room. Turn on “Move later notes” to push them along.');
     this.commit(r);
   }
@@ -228,14 +239,14 @@ class Store {
     if (!this.score || !this.sel.size) return;
     const all = [...this.sel].map((k) => +k.slice(k.lastIndexOf(':') + 1));
     if (Math.min(...all) + d < 21 || Math.max(...all) + d > 108) return;
-    const r = M.mapNotes(this.score, this.sel, (n) => ({ p: n.p + d, color: n.color }));
+    const r = M.mapNotes(this.score, this.sel, ({ flip: _, ...n }) => ({ ...n, p: n.p + d }));
     this.commit(r.score, r.sel);
     if (this.sel.size === 1) this.blip([...all][0] + d);
   }
   private blip(p: number) { this.piano.start(); this.piano.noteOn(p, 70); setTimeout(() => this.piano.noteOff(p), 350); }
   color(c?: string) {
     if (!this.score) return;
-    const r = M.mapNotes(this.score, this.sel, (n) => ({ p: n.p, flip: n.flip, ...(c ? { color: c } : {}) }));
+    const r = M.mapNotes(this.score, this.sel, ({ color: _, ...n }) => (c ? { ...n, color: c } : n));
     this.commit(r.score, r.sel);
   }
   respell() {
@@ -254,6 +265,11 @@ class Store {
     if (!this.score) return;
     if (this.playing) this.halt();
     if (this.take) this.finishTake();
+    if (this.graceFor) { // take back the last grace note
+      const g = this.score.events.find((e) => e.id === this.graceFor!.id)?.grace;
+      if (g?.notes.length) this.commit(M.patchEvent(this.score, this.graceFor.id, { grace: g.notes.length > 1 ? { ...g, notes: g.notes.slice(0, -1) } : undefined }));
+      return;
+    }
     if (this.sel.size) return this.erase();
     this.stepChord = null;
     const both = this.hands;
@@ -297,17 +313,23 @@ class Store {
     this.commit(r.score, r.sel); this.voice = v; this.emit();
   }
   copy(cut = false) {
-    if (!this.score || !this.sel.size) return;
+    if (!this.score) return;
+    if (!this.sel.size) return this.say('Tap a note first. Press and hold another to select everything between them.');
     const evs = this.score.events.map((e) => ({ ...e, notes: e.notes.filter((n) => this.sel.has(M.noteKey(e.id, n.p))) })).filter((e) => e.notes.length);
     const first = Math.min(...evs.map((e) => e.start)), last = Math.max(...evs.map(M.endOf));
-    this.clip = { span: last - first, evs: evs.map((e) => ({ ...e, start: e.start - first })) };
+    const ids = new Set(evs.map((e) => e.id));
+    this.clip = { span: last - first, evs: evs.map((e) => ({ ...e, start: e.start - first })), lines: (this.score.lines ?? []).filter((l) => ids.has(l.a) && ids.has(l.b)) };
     if (cut) this.erase(); else this.say('Copied. Tap where it should go, then Paste.');
     this.emit();
   }
   paste() {
-    if (!this.score || !this.clip) return;
-    const evs = this.clip.evs.map((e) => ({ ...e, id: M.uid(), start: e.start + this.cursor }));
-    this.commit(M.placeEvents(this.score, evs), new Set());
+    if (!this.score) return;
+    if (!this.clip) return this.say('Nothing copied yet. Select some notes and tap Copy.');
+    const ids = new Map(this.clip.evs.map((e) => [e.id, M.uid()]));
+    const evs = this.clip.evs.map((e) => ({ ...e, id: ids.get(e.id)!, start: e.start + this.cursor }));
+    const next = M.placeEvents(this.score, evs);
+    const lines = this.clip.lines.map((l) => ({ ...l, id: M.uid(), a: ids.get(l.a)!, b: ids.get(l.b)! }));
+    this.commit(lines.length ? { ...next, lines: [...(next.lines ?? []), ...lines] } : next, new Set());
     this.cursor += this.clip.span; this.emit();
   }
   selectAll() { if (this.score) this.select(new Set(this.score.events.flatMap((e) => e.notes.map((n) => M.noteKey(e.id, n.p))))); }
@@ -327,6 +349,77 @@ class Store {
     this.select(new Set(s.events.filter((e) => e.start >= a && e.start <= b && staffs.has(M.staffOf(e.v))).flatMap((e) => e.notes.map((n) => M.noteKey(e.id, n.p)))));
   }
 
+  // --------------------------------------------------------------- symbols ---
+  /** What a symbol goes on: the selection, or else the note just before the marker. */
+  get targets(): Ev[] {
+    const s = this.score; if (!s) return [];
+    if (this.sel.size) { const ids = this.selIds; return s.events.filter((e) => ids.has(e.id)); }
+    const mine = s.events.filter((e) => (this.hands || e.v === this.voice) && e.start < this.cursor);
+    const last = Math.max(...mine.map((e) => e.start));
+    return mine.filter((e) => e.start === last);
+  }
+  private need(): Ev[] | null {
+    const t = this.targets;
+    if (!t.length) { this.say('Tap the note it belongs to first.'); return null; }
+    return t;
+  }
+  /** Change the score but keep the selection and marker where they are. */
+  private touch(s: Score) { const { cursor } = this; this.commit(s); this.cursor = cursor; this.emit(); }
+  mark(k: M.Mark) { const t = this.need(); if (t) this.touch(M.toggleMark(this.score!, new Set(t.map((e) => e.id)), k)); }
+  dynamic(d: M.Dyn) { const t = this.need(); if (t) this.touch(M.patchEvent(this.score!, t[0].id, { dyn: t[0].dyn === d ? undefined : d })); }
+  aTempo() { const t = this.need(); if (t) this.touch(M.patchEvent(this.score!, t[0].id, { aTempo: t[0].aTempo ? undefined : true })); }
+  line(kind: M.LineKind) {
+    const t = this.need(); if (!t) return;
+    const a = t[0]; let b = t.reduce((x, e) => (M.endOf(e) > M.endOf(x) ? e : x));
+    if (kind === 'slur') {
+      const own = t.filter((e) => e.v === a.v);
+      b = own[own.length - 1];
+      if (a === b) { // one note: slur on to the next
+        const next = this.score!.events.find((e) => e.v === a.v && e.start > a.start);
+        if (!next) return this.say('A slur needs two notes. Select from the first to the last.');
+        b = next;
+      }
+    } else if (M.staffOf(b.v) !== M.staffOf(a.v)) b = t.filter((e) => M.staffOf(e.v) === M.staffOf(a.v)).reduce((x, e) => (M.endOf(e) > M.endOf(x) ? e : x));
+    this.touch(M.toggleLine(this.score!, a, b, kind));
+  }
+  tie() {
+    const s = this.score; if (!s) return;
+    const t = this.need(); if (!t) return;
+    const keys = this.sel.size ? this.sel : new Set(t.flatMap((e) => e.notes.map((n) => M.noteKey(e.id, n.p))));
+    const r = M.toggleTie(s, keys, this.sel.size || this.mode !== 'step' ? undefined : { dur: this.dur, duplet: this.tup === 2 });
+    if (!r) return this.say('A tie joins two of the same note. For different notes, use a slur.');
+    const grew = r.events.length > s.events.length && !this.sel.size;
+    this.touch(r);
+    if (grew) { this.cursor = Math.max(...this.targets.map(M.endOf), ...r.events.filter((e) => !s.events.some((x) => x.id === e.id)).map(M.endOf)); this.emit(); }
+  }
+  /** First and last measure that a barline, repeat or ending would go on. */
+  get signSpan(): [number, number] {
+    const ms = this.sel.size ? this.targets.flatMap((e) => [this.here(e.start).m, this.here(M.endOf(e) - 1).m]) : [this.here().m];
+    return [Math.min(...ms), Math.max(...ms)];
+  }
+  sign(kind: M.SignKind, n = 1) {
+    const s = this.score; if (!s) return;
+    const [a, b] = this.signSpan;
+    this.touch(M.toggleSign(s, kind, kind === 'ending' || /^(repeatStart|segno|coda)$/.test(kind) ? a : b, b, n));
+  }
+  hasSign(kind: M.SignKind, n?: number) { const [a, b] = this.signSpan; return !!this.score?.signs?.some((x) => x.kind === kind && (x.to === undefined ? x.m >= a && x.m <= b : a <= x.to && b >= x.m && x.n === n)); }
+  clearSymbols() { const t = this.need(); if (t) this.touch(M.clearSymbols(this.score!, new Set(t.map((e) => e.id)))); }
+  startGrace(slash: boolean) {
+    const t = this.need(); if (!t) return;
+    const e = t[0];
+    if (this.graceFor?.id === e.id && this.graceFor.slash === slash) { this.graceFor = null; this.emit(); return; }
+    this.graceFor = { id: e.id, slash };
+    if (e.grace && e.grace.slash !== slash) this.touch(M.patchEvent(this.score!, e.id, { grace: { ...e.grace, slash } }));
+    if (this.midi !== 'on' && !this.set.piano) this.change({ piano: true }); // something to play it on
+    this.emit();
+  }
+  private addGrace(p: number) {
+    const { id, slash } = this.graceFor!, e = this.score!.events.find((x) => x.id === id);
+    if (!e) { this.graceFor = null; return; }
+    if ((e.grace?.notes.length ?? 0) >= 8) return;
+    this.touch(M.patchEvent(this.score!, id, { grace: { slash, notes: [...(e.grace?.notes ?? []), p] } }));
+  }
+
   // --------------------------------------------------------------- playing in ---
   async connect() {
     this.piano.start();
@@ -341,14 +434,15 @@ class Store {
       },
     });
   }
-  setMode(m: Mode) { this.stopClick(); this.finishTake(); this.mode = m; this.stepChord = null; this.sel = new Set(); this.emit(); }
+  setMode(m: Mode) { this.graceFor = null; this.stopClick(); this.finishTake(); this.mode = m; this.stepChord = null; this.sel = new Set(); this.emit(); }
 
   noteOn(p: number, vel: number, time: number) {
     this.piano.noteOn(p, vel);
     this.down.add(p);
     if (!this.score) { this.emit(); return; }
     if (this.playing) this.halt();
-    if (this.mode === 'step') this.stepOn(p);
+    if (this.graceFor) this.addGrace(p);
+    else if (this.mode === 'step') this.stepOn(p);
     else if (this.mode === 'play' && (!this.set.click || this.recording)) {
       clearTimeout(this.pauseTimer);
       if (this.recording && this.take!.t0! - time > 300) { this.emit(); return; } // still counting in
@@ -378,7 +472,7 @@ class Store {
     const v: VoiceId = !this.hands ? this.voice : p >= 60 ? 0 : 2;
     const c = this.stepChord, id = c?.ids.get(v);
     if (id) return this.show(M.addToChord(s, id, [{ p }])); // same chord, same undo step
-    const e: Ev = { id: M.uid(), v, start: c?.start ?? this.cursor, dur: c?.dur ?? this.dur, notes: [{ p }] };
+    const e: Ev = { id: M.uid(), v, start: c?.start ?? this.cursor, dur: c?.dur ?? this.dur, notes: [{ p }], ...(this.tup === 2 ? { duplet: true } : {}) };
     const next = M.placeEvents(s, [e]);
     if (c) { c.ids.set(v, e.id); this.show(next); return; }
     this.commit(next, new Set());

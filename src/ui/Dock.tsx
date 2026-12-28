@@ -1,13 +1,14 @@
 import { useState } from 'preact/hooks';
-import { ArrowDown, ArrowUp, ClipboardPaste, Copy, Delete, Ear, Hand, ListPlus, Mic, Piano, RotateCcw, Scissors, SkipForward, Split, Square } from 'lucide-preact';
+import { ArrowDown, ArrowUp, Music4, Delete, Ear, Hand, ListPlus, Mic, Piano, RotateCcw, Scissors, SkipForward, X, Split, Square } from 'lucide-preact';
 import { store, type Mode } from '../store';
 import { staffOf, type VoiceId } from '../model';
 import { Pick, Switch, useStore } from './parts';
+import { Symbols } from './Symbols';
 
-const GLYPH: [number, string, string][] = [[1920, '\uE1D2', 'Whole note'], [960, '\uE1D3', 'Half note'], [480, '\uE1D5', 'Quarter note'], [240, '\uE1D7', 'Eighth note'], [120, '\uE1D9', '16th note'], [60, '\uE1DB', '32nd note']];
+const GLYPH: [number, string, string][] = [[1920, '\uE1D2', 'Whole note'], [960, '\uE1D3', 'Half note'], [480, '\uE1D5', 'Quarter note'], [240, '\uE1D7', 'Eighth note'], [120, '\uE1D9', '16th note'], [60, '\uE1DB', '32nd note'], [30, '\uE1DD', '64th note']];
 export const COLORS: [string, string][] = [['#d3382c', 'Red'], ['#d97706', 'Orange'], ['#b8930a', 'Gold'], ['#1f9254', 'Green'], ['#0e8f9e', 'Teal'], ['#2f6fde', 'Blue'], ['#8b4fd6', 'Purple'], ['#d0468f', 'Pink']];
 
-export function Dock() {
+export function Dock({ openTempo }: { openTempo: () => void }) {
   const s = useStore();
   const [colors, setColors] = useState(false);
   const listening = s.take && s.take.notes.length > 0;
@@ -15,6 +16,7 @@ export function Dock() {
     <>
       <div class="context">
         {s.recording ? <Recording /> : listening ? <div class="line"><span class="pulse" /><strong>Listening…</strong><span class="soft">Pause when the phrase is done.</span><button class="btn main push" onClick={() => s.finishTake()}>Done</button></div>
+          : s.symbols ? <Symbols openTempo={openTempo} />
           : s.sel.size ? <Selected colors={colors} setColors={setColors} />
           : s.review ? <Review />
           : <Idle />}
@@ -25,19 +27,23 @@ export function Dock() {
         <Pick label="Input" value={s.mode} set={(m: Mode) => s.setMode(m)}
           options={[['play', <><Mic />Play it in</>, 'Play a phrase and Sharp writes the rhythm'], ['step', <><ListPlus />Note by note</>, 'Choose a length, then press a key'], ['listen', <><Ear />Just play</>, 'Play without writing anything']]} />
         <button class="btn push" title="Delete the last note, or whatever is selected" onClick={() => s.backspace()}><Delete />Backspace</button>
+        <button class="btn" aria-pressed={s.symbols} title="Articulation, dynamics, slurs, pedal, repeats and more" onClick={() => { s.symbols = !s.symbols; s.graceFor = null; s.emit(); }}>{s.symbols ? <X /> : <Music4 />}Symbols</button>
         <button class="icon" aria-label="On-screen piano" aria-pressed={s.set.piano} onClick={() => s.change({ piano: !s.set.piano })}><Piano /></button>
       </div>
     </>
   );
 }
 
-function Lengths() {
+export function Lengths() {
   const s = useStore(), d = s.shown;
   return (
     <div class="lengths" role="group" aria-label="Note length">
       {GLYPH.map(([v, g, name]) => <button key={v} class="note" aria-label={name} title={name} aria-pressed={d?.len === v} onClick={() => s.setLength({ len: v })}><span>{g}</span></button>)}
       <button class="note" aria-label="Dotted" title="Dotted" aria-pressed={!!d?.dot} onClick={() => s.setLength({ dot: !d?.dot })}><span class="dotted">{'\uE1D5\u2009\uE1E7'}</span></button>
-      <button class="note" aria-label="Triplet" title="Triplet" aria-pressed={!!d?.trip} onClick={() => s.setLength({ trip: !d?.trip })}><em>3</em></button>
+      <button class="note" aria-label="Triplet" title="Triplet" aria-pressed={d?.tup === 3} onClick={() => s.setLength({ tup: d?.tup === 3 ? 0 : 3 })}><em>3</em></button>
+      <button class="note" aria-label="Duplet" title="Duplet (two in the time of three)" aria-pressed={d?.tup === 2} onClick={() => s.setLength({ tup: d?.tup === 2 ? 0 : 2 })}><em>2</em></button>
+      <button class="note" aria-label="Quintuplet" title="Quintuplet" aria-pressed={d?.tup === 5} onClick={() => s.setLength({ tup: d?.tup === 5 ? 0 : 5 })}><em>5</em></button>
+      <button class="note tiebtn" aria-label="Tie" title="Tie to the next note" onClick={() => s.tie()}><svg viewBox="0 0 48 48" width="46" height="46"><g fill="currentColor"><ellipse cx="11" cy="19" rx="5" ry="3.7" transform="rotate(-20 11 19)" /><ellipse cx="37" cy="19" rx="5" ry="3.7" transform="rotate(-20 37 19)" /><path d="M11 27q13 12 26 0q-13 8-26 0z" /></g></svg></button>
     </div>
   );
 }
@@ -45,20 +51,18 @@ function Lengths() {
 function Idle() {
   const s = useStore();
   const kb = s.midi === 'on' || s.set.piano;
-  if (s.mode === 'step') return <div class="line"><Lengths /><button class="btn" onClick={() => s.skip()}><SkipForward />Leave a gap</button>{s.clip && <Paste />}</div>;
+  if (s.mode === 'step') return <div class="line"><Lengths /><button class="btn" onClick={() => s.skip()}><SkipForward />Leave a gap</button></div>;
   return (
     <div class="line">
       {s.mode === 'listen' ? <span class="hint">Try things out. Nothing is written down.</span>
         : <span class="hint">{!kb ? 'Connect your keyboard, or open the on-screen piano, then play a phrase.' : s.set.click ? 'Tap Record. You get one measure of clicks, then play.' : 'Play a phrase at any speed. It is written at the marker when you pause.'}</span>}
       <span class="push titled">
-        {s.clip && <Paste />}
         {s.mode === 'play' && <Switch on={s.set.click} set={(v) => s.change({ click: v })}>Click</Switch>}
         {s.mode === 'play' && s.set.click && <button class="btn record" onClick={() => s.startClick()}><i />Record</button>}
       </span>
     </div>
   );
 }
-const Paste = () => <button class="btn" onClick={() => store.paste()}><ClipboardPaste />Paste</button>;
 
 function Recording() {
   const s = useStore();
@@ -103,7 +107,6 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
         <button class="icon" aria-label="Color" aria-pressed={colors} onClick={() => setColors(!colors)}><i class="swatch" style={{ background: cur ?? 'currentColor' }} /></button>
       </span>
       <span class="group">
-        <button class="icon" aria-label="Copy" onClick={() => s.copy()}><Copy /></button>
         <button class="icon" aria-label="Cut" onClick={() => s.copy(true)}><Scissors /></button>
       </span>
       <span class="group">

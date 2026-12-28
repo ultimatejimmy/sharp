@@ -1,10 +1,15 @@
 // Draws the score. Each line of music is its own SVG, cached by content, so an
 // edit only redraws the line it is on - that keeps a tablet responsive.
-import { Accidental, Barline, Beam, Dot, Formatter, GhostNote, Renderer, Stave, StaveConnector, StaveNote, StaveTie, Tuplet, Voice, type StemmableNote } from 'vexflow';
-import { at, beatLen, endOf, layerOf, measureAt, measureStarts, noteKey, staffOf, type Ev, type Score, type VoiceId } from './model';
-import { notateMeasure, type Head, type Item, type MeasureView } from './notate';
+import { Accidental, Articulation, Barline, Beam, Dot, Formatter, GhostNote, GraceNote, GraceNoteGroup, Modifier, Ornament, Renderer, type RenderContext, Stave, StaveConnector, StaveNote, StaveTie, Tuplet, Voice, type StemmableNote } from 'vexflow';
+import { at, beatLen, endOf, layerOf, measureAt, measureStarts, noteKey, placedLines, staffOf, type Dyn, type Ev, type Mark, type Placed, type Score, type VoiceId } from './model';
+import { JUMPS } from './export/musicxml';
+import { OCTAVES, context, keyAlter, notateMeasure, spell, type Head, type Item, type MeasureView } from './notate';
 
-const DUR: Record<number, string> = { 1920: 'w', 960: 'h', 480: 'q', 240: '8', 120: '16', 60: '32' };
+const DUR: Record<number, string> = { 1920: 'w', 960: 'h', 480: 'q', 240: '8', 120: '16', 60: '32', 30: '64' };
+const ARTIC: Partial<Record<Mark, string[]>> = { staccato: ['a.'], staccatissimo: ['av'], tenuto: ['a-'], portato: ['a.', 'a-'], accent: ['a>'], marcato: ['a^'], fermata: ['a@a'] };
+const ORN: Partial<Record<Mark, string>> = { trill: 'tr', mordent: 'mordent', lowerMordent: 'mordentInverted', turn: 'turn' };
+/** Music-font characters, shared with the buttons. */
+export const DYN_GLYPH: Record<Dyn, string> = { ppp: '\uE52A', pp: '\uE52B', p: '\uE520', mp: '\uE52C', mf: '\uE52D', f: '\uE522', ff: '\uE52F', fff: '\uE530', sfz: '\uE539', fp: '\uE534' };
 const KEYS: Record<string, string> = { '-7': 'Cb', '-6': 'Gb', '-5': 'Db', '-4': 'Ab', '-3': 'Eb', '-2': 'Bb', '-1': 'F', '0': 'C', '1': 'G', '2': 'D', '3': 'A', '4': 'E', '5': 'B', '6': 'F#', '7': 'C#' };
 const STEP: Record<string, number> = { C: 0, D: 1, E: 2, F: 3, G: 4, A: 5, B: 6 };
 const diatonic = (h: Head) => h.octave * 7 + STEP[h.step];
@@ -17,9 +22,9 @@ interface System {
   finish: (() => void) | null; // set while the line is still a blank placeholder
 }
 interface Prepared { view: MeasureView; key: string; min: number }
-interface Remembered { evs: Ev[]; start: number; num: number; den: number; fifths: number; rests: boolean; out: Prepared }
+interface Remembered { evs: Ev[]; start: number; num: number; den: number; fifths: number; rests: boolean; sig: string; out: Prepared }
 
-const itemKey = (i: Item) => `${i.kind[0]}${i.start},${i.type},${i.dots},${i.tuplet}${i.wholeMeasure ? 'W' : ''}${i.ev?.id ?? ''}` +
+const itemKey = (i: Item) => `${i.kind[0]}${i.start},${i.type},${i.dots},${i.tuplet}${i.ratio?.[0] ?? ''}${i.first ? 'f' : ''}${i.first && (i.ev!.marks || i.ev!.dyn || i.ev!.grace || i.ev!.aTempo) ? JSON.stringify([i.ev!.marks, i.ev!.dyn, i.ev!.grace, i.ev!.aTempo]) : ''}${i.wholeMeasure ? 'W' : ''}${i.ev?.id ?? ''}` +
   i.heads.map((h) => `${h.step}${h.alter}${h.octave}${h.accidental ?? ''}${h.color ?? ''}${h.tieFrom ? '<' : ''}${h.tieTo ? '>' : ''}`).join('/');
 
 export async function loadFonts() {
@@ -28,7 +33,7 @@ export async function loadFonts() {
 
 interface Built { voices: Voice[]; notes: (StemmableNote | StaveNote)[][]; beams: Beam[]; tuplets: Tuplet[]; formatter: Formatter; heads: Head[][][] }
 
-function build(view: MeasureView, beat: number, len: number): Built {
+function build(view: MeasureView, beat: number, len: number, fifths: number): Built {
   const voices: Voice[] = [], notes: Built['notes'] = [], beams: Beam[] = [], tuplets: Tuplet[] = [], heads: Head[][][] = [];
   view.voices.forEach((items, v) => {
     notes[v] = []; heads[v] = [];
@@ -69,7 +74,9 @@ function build(view: MeasureView, beat: number, len: number): Built {
     const groups = new Map<number, number[]>();
     items.forEach((it, i) => { if (it.tuplet) groups.set(it.tuplet, [...(groups.get(it.tuplet) ?? []), i]); });
     for (const idx of groups.values()) {
-      const t = new Tuplet(idx.map((i) => notes[v][i]), { numNotes: 3, notesOccupied: 2, bracketed: idx.some((i) => items[i].type > 240 || items[i].kind !== 'note') });
+      const [actual, normal] = items[idx[0]].ratio!;
+      const six = actual === 3 && idx.length === 6 && idx.every((i) => items[i].type === 120);
+      const t = new Tuplet(idx.map((i) => notes[v][i]), { numNotes: six ? 6 : actual, notesOccupied: six ? 4 : normal, ratioed: false, bracketed: idx.some((i) => items[i].type > 240 || items[i].kind !== 'note') });
       if (two && layerOf(v)) t.setTupletLocation(-1);
       if (idx.some((i) => items[i].kind === 'note')) tuplets.push(t);
     }
@@ -86,6 +93,30 @@ function build(view: MeasureView, beat: number, len: number): Built {
       cur = u; run.push(notes[v][i]);
     });
     flush();
+    // Marks go on last, once beams have settled which way the stems point.
+    items.forEach((it, i) => {
+      if (!it.first || it.kind !== 'note') return;
+      const n = notes[v][i] as StaveNote, { marks = [], grace } = it.ev!;
+      const below = two ? layerOf(v) === 1 : n.getStemDirection() === 1;
+      const { ABOVE, BELOW } = Modifier.Position;
+      for (const mark of marks) {
+        for (const code of ARTIC[mark] ?? []) {
+          const up = mark === 'fermata' || mark === 'marcato' ? !(two && layerOf(v)) : !below;
+          n.addModifier(new Articulation(code === 'a@a' && !up ? 'a@u' : code).setPosition(up ? ABOVE : BELOW), 0);
+        }
+        if (ORN[mark]) n.addModifier(new Ornament(ORN[mark]!), 0);
+      }
+      if (grace?.notes.length) {
+        const g = new GraceNoteGroup(grace.notes.map((p) => {
+          const x = spell(p, fifths);
+          const q = new GraceNote({ keys: [`${x.step.toLowerCase()}/${x.octave}`], duration: grace.notes.length > 1 ? '16' : '8', slash: grace.slash, clef: staffOf(v) ? 'bass' : 'treble' });
+          if (x.alter !== (keyAlter(x.step, fifths))) q.addModifier(new Accidental(x.alter > 1 ? '##' : x.alter > 0 ? '#' : x.alter < -1 ? 'bb' : x.alter < 0 ? 'b' : 'n'), 0);
+          return q;
+        }), false);
+        if (grace.notes.length > 1) g.beamNotes();
+        n.addModifier(g, 0);
+      }
+    });
     const voice = new Voice({ numBeats: len / 480, beatValue: 4 }).setMode(Voice.Mode.SOFT);
     voice.addTickables(notes[v]);
     (voice as Voice & { staff: number }).staff = staffOf(v);
@@ -99,6 +130,119 @@ function build(view: MeasureView, beat: number, len: number): Built {
   return { voices, notes, beams, tuplets, formatter, heads };
 }
 
+interface Spot { x: number; top: number; bottom: number; headTop: number; headBottom: number; up: boolean; roomAbove: number; roomBelow: number; v: number; ev: Ev }
+type Row = (n: string) => number;
+interface Layout {
+  lines: Placed[]; signs: NonNullable<Score['signs']>; boxes: MeasureBox[]; spots: Map<string, Spot>;
+  rowY: { over: Row; under: Row; overB: Row; underB: Row };
+  t0: number; t1: number; from: number; to: number; xAt: (tick: number) => number;
+}
+
+/** Everything that spans notes or measures. A line cut by a line break carries on in the next. */
+function drawSymbols(ctx: RenderContext, o: Layout) {
+  const left = o.boxes[0].points[0].x - 10, right = o.boxes[o.boxes.length - 1].x1 - 6;
+  const font = (family: string, size: number, italic = false, bold = false) => ctx.setFont(family, size, bold ? 'bold' : 'normal', italic ? 'italic' : 'normal');
+  const say = (t: string, x: number, y: number, size = 11, bold = false) => { font('Academico, serif', size, !bold, bold); ctx.fillText(t, x, y); return ctx.measureText(t).width; };
+  const glyph = (g: string, x: number, y: number, size = 28) => { font('Bravura', size); ctx.fillText(g, x, y); };
+  const stroke = (pts: [number, number][], dash = false) => {
+    ctx.setLineWidth(1.2); ctx.setLineDash(dash ? [5, 4] : []);
+    ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke(); ctx.setLineDash([]);
+  };
+  ctx.save();
+  ctx.setFillStyle('currentColor'); ctx.setStrokeStyle('currentColor');
+
+  const dynAt = new Map<string, number>(), words: number[] = [];
+  for (const p of o.spots.values()) {
+    if (p.ev.dyn) { const y = p.v > 1 ? o.rowY.underB('dyn') : o.rowY.under('dyn'); glyph(DYN_GLYPH[p.ev.dyn], p.x - 8, y); dynAt.set(p.ev.id, 8 + p.ev.dyn.length * 9); }
+    if (p.ev.aTempo) { font('Academico, serif', 12, true); const x = Math.min(p.x - 6, right - ctx.measureText('a tempo').width); words.push(x); say('a tempo', x, o.rowY.over('words'), 12); }
+  }
+
+  for (const l of o.lines) {
+    const opens = l.start >= o.t0, closes = l.end <= o.t1;
+    const a = o.spots.get(l.from.id), b = o.spots.get(l.to.id);
+    const x1 = opens && a ? a.x - 6 : left;
+    const rows = l.staff ? { up: o.rowY.overB, down: o.rowY.underB } : { up: o.rowY.over, down: o.rowY.under };
+    if (l.kind === 'slur') { slur(ctx, o, l, opens ? a : undefined, b && l.to.start < o.t1 ? b : undefined, left, right); continue; }
+    // Up to where the last note stops sounding, but not into the next note.
+    let x2 = Math.max(x1 + 16, closes ? Math.max((b?.x ?? left) + 8, Math.min(right, o.xAt(l.end) - 12)) : right);
+    if (l.kind === 'cresc' || l.kind === 'dim') {
+      // Stop short of a dynamic that arrives before the line is over.
+      for (const p of o.spots.values()) if (p.ev.dyn && staffOf(p.v) === l.staff && p.ev.start > l.start && p.ev.start < l.end) x2 = Math.min(x2, p.x - 14);
+      const y = rows.down('dyn') - 4, s = x1 + (opens && a ? dynAt.get(l.from.id) ?? 0 : 0), e = Math.max(s + 14, x2);
+      // Keep opening at the same rate across a line break.
+      const f = (t: number) => Math.min(1, Math.max(0, (t - l.start) / (l.end - l.start)));
+      let h1 = f(o.t0) * 6, h2 = f(o.t1) * 6;
+      if (l.kind === 'dim') { h1 = 6 - h1; h2 = 6 - h2; }
+      stroke([[s, y - h1], [e, y - h2]]); stroke([[s, y + h1], [e, y + h2]]);
+    } else if (l.kind === 'pedal') {
+      const y = o.rowY.underB('pedal') + 4;
+      if (opens) glyph('\uE650', x1 - 4, y, 24);
+      stroke([[opens ? x1 + 34 : left, y - 1], [closes ? x2 - 12 : right, y - 1]], true);
+      if (closes) glyph('\uE655', x2 - 10, y, 24);
+    } else if (l.kind === 'rit' || l.kind === 'accel') {
+      const y = o.rowY.over('words'), w = say(opens ? l.kind + '.' : `(${l.kind}.)`, x1, y, 12);
+      const stop = Math.min(x2, ...words.filter((q) => q > x1).map((q) => q - 8));
+      if (stop > x1 + w + 14) stroke([[x1 + w + 6, y - 3], [stop, y - 3]], true);
+    } else {
+      const high = OCTAVES[l.kind] > 0, y = high ? rows.up('oct') : rows.down('octLow');
+      const w = say(opens ? l.kind : `(${l.kind})`, x1, y, 12);
+      const ly = high ? y - 8 : y - 1;
+      if (x2 > x1 + w + 6) stroke([[x1 + w + 4, ly], [x2, ly]], true);
+      if (closes) stroke([[x2, ly], [x2, ly + (high ? 9 : -9)]]);
+    }
+  }
+
+  for (const g of o.signs) {
+    const box = o.boxes.find((x) => x.m === g.m);
+    if (g.kind === 'ending') {
+      const a = o.boxes.find((x) => x.m === Math.max(g.m, o.from))!, b = o.boxes.find((x) => x.m === Math.min(g.to!, o.to - 1))!;
+      const y = o.rowY.over('ending') - 12, starts = g.m >= o.from, stops = g.to! < o.to;
+      stroke([...(starts ? [[a.x0 + 3, y + 16]] : []), [a.x0 + 3, y], [b.x1 - 3, y], ...(stops ? [[b.x1 - 3, y + 16]] : [])] as [number, number][]);
+      say(starts ? g.n + '.' : `(${g.n}.)`, a.x0 + 8, y + 14, 11, true);
+    } else if (box && g.kind === 'segno') glyph('\uE047', box.x0 + 2, o.rowY.over('nav') + 2, 21);
+    else if (box && g.kind === 'coda') glyph('\uE048', box.x0 + 2, o.rowY.over('nav') + 2, 21);
+    else if (box && JUMPS[g.kind]) { font('Academico, serif', 12, false, true); say(JUMPS[g.kind], box.x1 - 4 - ctx.measureText(JUMPS[g.kind]).width, o.rowY.over('nav'), 12, true); }
+  }
+  ctx.restore();
+}
+
+/** How much space a note's marks take on each side, so slurs can pass outside them. */
+function markRoom(e: Ev, below: boolean, low: boolean) {
+  let roomAbove = 0, roomBelow = 0;
+  for (const k of e.marks ?? []) {
+    if (ORN[k]) roomAbove += 20;
+    else if (k === 'fermata' || k === 'marcato') { if (low) roomBelow += 17; else roomAbove += 17; }
+    else if (below) roomBelow += k === 'portato' ? 16 : 9; else roomAbove += k === 'portato' ? 16 : 9;
+  }
+  return { roomAbove, roomBelow };
+}
+
+function slur(ctx: RenderContext, o: Layout, l: Placed, a: Spot | undefined, b: Spot | undefined, left: number, right: number) {
+  const inside = [...o.spots.values()].filter((p) => p.v === l.from.v && p.ev.start >= l.start && p.ev.start <= l.to.start);
+  if (!inside.length && !a && !b) return;
+  const crowded = [...o.spots.values()].some((p) => (p.v ^ 1) === l.from.v && p.ev.start < l.end && endOf(p.ev) > l.start);
+  const above = crowded ? layerOf(l.from.v) === 0 : inside.some((p) => !p.up);
+  const dir = above ? -1 : 1;
+  const edge = (p: Spot) => (above ? (p.up ? p.top + 2 : p.headTop) : p.up ? p.headBottom : p.bottom - 2) + dir * (9 + (above ? p.roomAbove : p.roomBelow));
+  const far = inside.length ? inside.map(edge).reduce((x, y) => (above ? Math.min(x, y) : Math.max(x, y))) : 0;
+  const x1 = a ? a.x + 1 : left, x2 = b ? b.x - 1 : right;
+  const y1 = a ? edge(a) : b ? (above ? Math.min(edge(b), far) : Math.max(edge(b), far)) : far, y2 = b ? edge(b) : a ? (above ? Math.min(y1, far) : Math.max(y1, far)) : far;
+  // Arch high enough to clear every note underneath.
+  let h = Math.min(30, 7 + (x2 - x1) * 0.07);
+  for (const p of inside) {
+    const f = (p.x - x1) / Math.max(1, x2 - x1);
+    if (f < 0.08 || f > 0.92) continue;
+    const beyond = (edge(p) - (y1 + (y2 - y1) * f)) * dir;
+    h = Math.max(h, beyond / (3 * f * (1 - f)));
+  }
+  h = Math.min(h, 60);
+  const c1 = x1 + (x2 - x1) * 0.28, c2 = x1 + (x2 - x1) * 0.72;
+  ctx.beginPath(); ctx.moveTo(x1, y1);
+  ctx.bezierCurveTo(c1, y1 + dir * h, c2, y2 + dir * h, x2, y2);
+  ctx.bezierCurveTo(c2, y2 + dir * (h - 2.6), c1, y1 + dir * (h - 2.6), x1, y1);
+  ctx.closePath(); ctx.fill();
+}
+
 export class ScoreView {
   private systems: System[] = [];
   private cache = new Map<string, System>();
@@ -106,6 +250,7 @@ export class ScoreView {
   private starts: number[] = [0];
   private zoom = 1;
   private memo: Remembered[] = [];
+  private lines: Placed[] = [];
   private timer = 0;
   /** onDrawn runs when lines that were waiting have been filled in. */
   constructor(readonly host: HTMLElement, private onDrawn: () => void = () => {}) {}
@@ -120,23 +265,26 @@ export class ScoreView {
     for (const e of s.events) {
       for (let m = measureAt(st, e.start); m < s.measures && st[m] < endOf(e); m++) buckets[m].push(e);
     }
-    const memo: Remembered[] = [];
+    const memo: Remembered[] = [], ctx = context(s), plain = !ctx.ties.out.size && !(s.lines ?? []).some((l) => OCTAVES[l.kind]);
+    this.lines = placedLines(s);
     const prep: Prepared[] = buckets.map((evs, m) => {
       const time = at(s.times, m), fifths = at(s.keys, m).fifths, rests = !!s.showAllRests, start = st[m];
       const old = this.memo[m];
+      // Ties and octave lines depend on notes in other measures too.
+      const sig = plain ? '' : evs.map((e) => ctx.shift(e) + e.notes.map((n) => (ctx.ties.out.has(noteKey(e.id, n.p)) ? 'o' : '') + (ctx.ties.into.has(noteKey(e.id, n.p)) ? 'i' : '')).join()).join(';');
       // Notes are never changed in place, so the same objects mean the same music.
-      if (old && old.start === start && old.num === time.num && old.den === time.den && old.fifths === fifths && old.rests === rests &&
+      if (old && old.start === start && old.num === time.num && old.den === time.den && old.fifths === fifths && old.rests === rests && old.sig === sig &&
         old.evs.length === evs.length && old.evs.every((e, i) => e === evs[i])) { memo[m] = old; return old.out; }
-      const view = notateMeasure(s, m, st[m], evs);
-      const key = view.voices.map((x) => x.map(itemKey).join(' ')).join('|') + `@${time.num}/${time.den}`;
+      const view = notateMeasure(s, m, st[m], evs, ctx);
+      const key = view.voices.map((x) => x.map(itemKey).join(' ')).join('|') + `@${time.num}/${time.den}/${fifths}`;
       let min = this.widths.get(key);
       if (min === undefined) {
-        const b = build(view, beatLen(time), st[m + 1] - st[m]);
+        const b = build(view, beatLen(time), st[m + 1] - st[m], fifths);
         min = Math.max(104, b.formatter.preCalculateMinTotalWidth(b.voices) * 1.15 + 24);
         this.widths.set(key, min);
       }
       const out = { view, key, min };
-      memo[m] = { evs, start, num: time.num, den: time.den, fifths, rests, out };
+      memo[m] = { evs, start, num: time.num, den: time.den, fifths, rests, sig, out };
       return out;
     });
     this.memo = memo;
@@ -144,7 +292,7 @@ export class ScoreView {
     const lines: { from: number; to: number }[] = [];
     const head = (m: number, first: boolean) => {
       const fifths = Math.abs(at(s.keys, m).fifths);
-      return (first ? 42 + fifths * 10 : s.keys.some((k) => k.m === m) ? 14 + fifths * 10 : 0) + (s.times.some((t) => t.m === m) ? 28 : 0);
+      return (first ? 42 + fifths * 10 : s.keys.some((k) => k.m === m) ? 14 + fifths * 10 : 0) + (s.times.some((t) => t.m === m) ? 28 : 0) + (s.signs?.some((x) => x.m === m && /^repeat/.test(x.kind)) ? 20 : 0);
     };
     const avail = width - 34;
     for (let m = 0; m < s.measures; ) {
@@ -161,6 +309,8 @@ export class ScoreView {
     this.systems = lines.map(({ from, to }) => {
       const marks = [];
       for (let m = from; m < to; m++) marks.push([s.keys.find((x) => x.m === m)?.fifths, s.times.some((x) => x.m === m), s.tempos.find((x) => x.m === m)?.bpm]);
+      const a = st[from], b = st[to];
+      marks.push(s.signs?.filter((x) => x.m < to && (x.to ?? x.m) >= from), this.lines.filter((l) => l.start < b && l.end > a).map((l) => [l.kind, l.from.id, l.to.id, l.start - a, l.end - a]));
       const key = JSON.stringify([from, Math.round(width), at(s.keys, from).fifths, to === s.measures, marks]) + prep.slice(from, to).map((p) => p.key).join('#');
       const sys = this.cache.get(key) ?? this.draw(s, prep, from, to, width, key, head);
       next.set(key, sys);
@@ -202,22 +352,47 @@ export class ScoreView {
     overlay.className = 'overlay';
     el.append(overlay, draw);
 
-    // Leave room for whatever sticks out above, between and below the staves.
-    let hiT = 0, loT = 0, hiB = 0, loB = 0;
-    for (let m = from; m < to; m++) prep[m].view.voices.forEach((x, v) => x.forEach((i) => i.heads.forEach((h) => {
-      const d = diatonic(h);
-      if (staffOf(v) === 0) { hiT = Math.max(hiT, d - 38); loT = Math.max(loT, 30 - d); }
-      else { hiB = Math.max(hiB, d - 26); loB = Math.max(loB, 18 - d); }
-    })));
-    // Upper-voice stems point up and need headroom of their own.
-    for (let m = from; m < to; m++) if (prep[m].view.voices[1].some((i) => i.kind === 'note'))
-      for (const i of prep[m].view.voices[0]) for (const h of i.heads) hiT = Math.max(hiT, diatonic(h) - 38 + 6);
-    const tempoHere = s.tempos.some((x) => x.m >= from && x.m < to);
-    const top = Math.max(tempoHere ? 42 : 26, hiT * 5 + 34 + (tempoHere ? 22 : 0));
-    const trebleY = top, bassY = trebleY + 40 + Math.max(56, loT * 5 + hiB * 5 + 48);
-    const height = bassY + 40 + Math.max(26, loB * 5 + 34);
+    const starts = this.starts, t0 = starts[from], t1 = starts[to];
+    const lines = this.lines.filter((l) => l.start < t1 && l.end > t0);
+    const signs = (s.signs ?? []).filter((x) => x.m < to && (x.to ?? x.m) >= from);
+    const line = (staff: number | null, ...kinds: string[]) => lines.some((l) => kinds.includes(l.kind) && (staff === null || l.staff === staff));
 
-    const starts = this.starts;
+    // Leave room for whatever sticks out above, between and below the staves.
+    let hiT = 0, loT = 0, hiB = 0, loB = 0, dynT = line(0, 'cresc', 'dim'), dynB = line(1, 'cresc', 'dim'), words = line(null, 'rit', 'accel');
+    for (let m = from; m < to; m++) prep[m].view.voices.forEach((x, v, all) => {
+      const split = all[v ^ 1].some((i) => i.kind === 'note');
+      for (const i of x) if (i.kind === 'note') {
+        const ds = i.heads.map(diatonic), marked = i.first && i.ev!.marks ? 3 * i.ev!.marks.length : 0;
+        for (const p of (i.first && i.ev!.grace?.notes) || []) { const q = spell(p, 0); ds.push(q.octave * 7 + STEP[q.step] + 4); }
+        // With two voices the stems point outward and need headroom of their own.
+        const hi = Math.max(...ds) + marked + (split && !layerOf(v) ? 6 : 0), lo = Math.min(...ds) - marked - (split && layerOf(v) ? 6 : 0);
+        if (staffOf(v) === 0) { hiT = Math.max(hiT, hi - 38); loT = Math.max(loT, 30 - lo); }
+        else { hiB = Math.max(hiB, hi - 26); loB = Math.max(loB, 18 - lo); }
+        if (i.first && i.ev!.dyn) { if (staffOf(v)) dynB = true; else dynT = true; }
+        if (i.first && i.ev!.aTempo) words = true;
+      }
+    });
+    if (line(0, 'slur')) { hiT = Math.max(hiT + 3, 3); loT = Math.max(loT + 3, 3); }
+    if (line(1, 'slur')) { hiB = Math.max(hiB + 3, 3); loB = Math.max(loB + 3, 3); }
+    if (dynT) loT = Math.max(loT, 3);
+    if (dynB || line(null, 'pedal')) loB = Math.max(loB, 3);
+    const stack = (...rows: [string, boolean][]) => rows.filter((r) => r[1]).map((r) => r[0]);
+    const over = stack(['oct', line(0, '8va', '15ma')], ['ending', signs.some((x) => x.kind === 'ending')], ['words', words || s.tempos.some((x) => x.m >= from && x.m < to)], ['nav', signs.some((x) => x.kind === 'segno' || x.kind === 'coda' || !!JUMPS[x.kind])]);
+    const under = stack(['octLow', line(0, '8vb', '15mb')], ['dyn', dynT]);
+    const overB = stack(['oct', line(1, '8va', '15ma')]);
+    const underB = stack(['octLow', line(1, '8vb', '15mb')], ['dyn', dynB], ['pedal', line(null, 'pedal')]);
+    const ROW = 23, clear = Math.max(12, hiT * 5 + 14);
+    const top = Math.max(26, over.length ? clear + over.length * ROW + 10 : hiT * 5 + 34);
+    const trebleY = top, bassY = trebleY + 40 + Math.max(56, loT * 5 + hiB * 5 + 48) + (under.length + overB.length) * ROW;
+    const height = bassY + 40 + Math.max(26, loB * 5 + 34) + underB.length * ROW;
+    /** Baseline for a row of symbols; rows are numbered outward from the staff. */
+    const rowY = {
+      over: (n: string) => trebleY - clear - over.indexOf(n) * ROW,
+      under: (n: string) => trebleY + 40 + loT * 5 + 20 + under.indexOf(n) * ROW,
+      overB: (n: string) => bassY - Math.max(10, hiB * 5 + 12) - overB.indexOf(n) * ROW,
+      underB: (n: string) => bassY + 40 + loB * 5 + 22 + underB.indexOf(n) * ROW,
+    };
+
     const sys: System = { key, el, overlay, width, height, heads: [], boxes: [], trebleY, bassY, finish: null };
     sys.finish = () => {
     sys.finish = null;
@@ -233,6 +408,7 @@ export class ScoreView {
     ctx.setFillStyle('currentColor'); ctx.setStrokeStyle('currentColor'); // follows light and dark
     const { heads, boxes } = sys;
     const ties: { v: number; m: number; i: number }[] = [];
+    const spots = new Map<string, Spot>();
     const builts: Built[] = [];
     let x = left;
     for (let m = from; m < to; m++) {
@@ -244,21 +420,26 @@ export class ScoreView {
         const changed = s.keys.findIndex((q) => q.m === m);
         if (i === 0 || changed >= 0) stave.addKeySignature(KEYS[fifths], changed > 0 ? KEYS[s.keys[changed - 1].fifths] : undefined);
         if (s.times.some((t) => t.m === m)) stave.addTimeSignature(`${time.num}/${time.den}`);
-        if (m === s.measures - 1) stave.setEndBarType(Barline.type.END);
+        const sign = (kind: string) => signs.some((x) => x.kind === kind && x.m === m);
+        if (sign('repeatStart')) stave.setBegBarType(Barline.type.REPEAT_BEGIN);
+        if (sign('repeatEnd')) stave.setEndBarType(Barline.type.REPEAT_END);
+        else if (sign('double')) stave.setEndBarType(Barline.type.DOUBLE);
+        else if (sign('final') || m === s.measures - 1) stave.setEndBarType(Barline.type.END);
         return stave;
       });
       const tempo = s.tempos.find((t) => t.m === m);
-      if (tempo) staves[0].setTempo({ duration: 'q', bpm: tempo.bpm }, -Math.max(12, hiT * 5 + 14));
+      if (tempo) staves[0].setTempo({ duration: 'q', bpm: tempo.bpm }, -(trebleY - rowY.over('words')));
       Stave.formatBegModifiers(staves);
       for (const stv of staves) stv.setContext(ctx).draw();
       const connect = (t: string) => new StaveConnector(staves[0], staves[1]).setType(t as never).setContext(ctx).draw();
       if (i === 0) { connect('brace'); connect('singleLeft'); }
-      connect(m === s.measures - 1 ? 'boldDoubleRight' : 'singleRight');
+      const here = (...k: string[]) => signs.some((x) => x.m === m && k.includes(x.kind));
+      connect(here('repeatEnd', 'final') ? 'boldDoubleRight' : here('double') ? 'thinDouble' : m === s.measures - 1 ? 'boldDoubleRight' : 'singleRight');
       if (i === 0 && m > 0) {
         ctx.save(); ctx.setFont('system-ui, sans-serif', 9); ctx.setFillStyle('#7b7f86'); ctx.fillText(String(m + 1), x + 2, trebleY - 8); ctx.restore();
       }
 
-      const b = build(prep[m].view, beatLen(time), starts[m + 1] - starts[m]);
+      const b = build(prep[m].view, beatLen(time), starts[m + 1] - starts[m], fifths);
       builts.push(b);
       const nx = staves[0].getNoteStartX();
       b.formatter.format(b.voices, Math.max(30, x + w - nx - 14));
@@ -274,6 +455,10 @@ export class ScoreView {
         points.set(it.start, Math.min(points.get(it.start) ?? Infinity, nxAbs));
         if (it.kind !== 'note') return;
         const ys = n.getYs(), hs = b.heads[v][k];
+        if (it.first) {
+          const stem = it.type < 1920 ? n.getStemExtents() : null, tips = stem ? [stem.topY, stem.baseY] : [];
+          spots.set(it.ev!.id, { x: nxAbs + 6, top: Math.min(...ys, ...tips), bottom: Math.max(...ys, ...tips), headTop: Math.min(...ys), headBottom: Math.max(...ys), up: !!stem && n.getStemDirection() === 1, ...markRoom(it.ev!, prep[m].view.voices[v ^ 1].some((q) => q.kind === 'note') ? layerOf(v) === 1 : n.getStemDirection() === 1, layerOf(v) === 1), v, ev: it.ev! });
+        }
         hs.forEach((h, j) => heads.push({ key: noteKey(it.ev!.id, h.p), id: it.ev!.id, p: h.p, v: v as VoiceId, m, tick: it.start, x: nxAbs + 6, y: ys[j] }));
         if (hs.some((h) => h.tieTo || h.tieFrom)) ties.push({ v, m, i: k });
       }));
@@ -285,20 +470,26 @@ export class ScoreView {
     for (const t of ties) {
       const items = prep[t.m].view.voices[t.v], b = builts[t.m - from];
       const hs = b.heads[t.v][t.i], note = b.notes[t.v][t.i] as StaveNote;
-      const color = hs.every((h) => h.color === hs[0].color) ? hs[0].color : undefined;
-      const all = hs.map((_, k) => k);
-      const tie = (firstNote: StaveNote | null, lastNote: StaveNote | null, idx: number[]) => {
-        const q = new StaveTie({ firstNote, lastNote, firstIndexes: idx, lastIndexes: idx } as never);
-        if (color) q.setStyle({ fillStyle: color, strokeStyle: color });
+      const tie = (firstNote: StaveNote | null, lastNote: StaveNote | null, pairs: [number, number][], color?: string) => {
+        if (!pairs.length) return;
+        const q = new StaveTie({ firstNote, lastNote, firstIndexes: pairs.map((x) => x[0]), lastIndexes: pairs.map((x) => x[1]) } as never);
+        q.setStyle({ fillStyle: color ?? 'currentColor', strokeStyle: color ?? 'currentColor' });
         q.setContext(ctx).draw();
       };
-      if (hs[0].tieTo) {
-        const same = t.i + 1 < items.length;
-        const nb = same ? b : builts[t.m + 1 - from];
-        tie(note, nb ? (nb.notes[t.v][same ? t.i + 1 : 0] as StaveNote) : null, all);
-      }
-      if (hs[0].tieFrom && t.i === 0 && t.m === from) tie(null, note, all);
+      const same = t.i + 1 < items.length, nb = same ? b : builts[t.m + 1 - from], j = same ? t.i + 1 : 0;
+      hs.forEach((h, k) => {
+        if (h.tieTo) {
+          const to = nb ? nb.heads[t.v][j]?.findIndex((x) => x.p === h.p) ?? -1 : -1;
+          tie(note, nb && to >= 0 ? (nb.notes[t.v][j] as StaveNote) : null, [[k, to >= 0 ? to : k]], h.color);
+        }
+        if (h.tieFrom && t.i === 0 && t.m === from) tie(null, note, [[k, k]], h.color);
+      });
     }
+
+    drawSymbols(ctx, { lines, signs, boxes, spots, rowY, t0, t1, from, to, xAt: (tick) => {
+      const box = boxes[Math.min(boxes.length - 1, Math.max(0, measureAt(starts, tick) - from))];
+      return this.tickX(this.curve(box), tick - starts[box.m]);
+    } });
 
     const svg = draw.querySelector('svg')!;
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);

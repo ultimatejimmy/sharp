@@ -6,7 +6,7 @@
 // guarantees that editing one note cannot alter the rhythm of another.
 
 export const PPQ = 480;
-export const SMALLEST = 60; // 32nd note
+export const SMALLEST = 30; // 64th note
 
 /** 0 = right hand voice 1, 1 = right hand voice 2, 2 = left 1, 3 = left 2 */
 export type VoiceId = 0 | 1 | 2 | 3;
@@ -18,6 +18,7 @@ export interface Note {
   p: number; // MIDI pitch
   color?: string;
   flip?: boolean; // use the other enharmonic spelling
+  tie?: boolean; // held into the same pitch right after it
 }
 export interface Ev {
   id: string;
@@ -25,7 +26,26 @@ export interface Ev {
   start: number;
   dur: number;
   notes: Note[]; // sorted low to high
+  duplet?: boolean; // two in the time of three (6/8 and friends)
+  marks?: Mark[];
+  dyn?: Dyn;
+  grace?: { notes: number[]; slash: boolean };
+  aTempo?: boolean;
 }
+export const MARKS = ['staccato', 'staccatissimo', 'tenuto', 'portato', 'accent', 'marcato', 'fermata', 'trill', 'mordent', 'lowerMordent', 'turn'] as const;
+export type Mark = (typeof MARKS)[number];
+/** Marks that cannot sit on the same note. */
+const RIVALS: Mark[][] = [['staccato', 'staccatissimo', 'tenuto', 'portato'], ['accent', 'marcato'], ['trill', 'mordent', 'lowerMordent', 'turn']];
+export const DYNS = ['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'sfz', 'fp'] as const;
+export type Dyn = (typeof DYNS)[number];
+export const LINES = ['slur', 'cresc', 'dim', 'pedal', '8va', '15ma', '8vb', '15mb', 'rit', 'accel'] as const;
+export type LineKind = (typeof LINES)[number];
+/** A line hangs on its first and last notes, so it follows them through any edit. */
+export interface Line { id: string; kind: LineKind; a: string; b: string }
+export const SIGNS = ['repeatStart', 'repeatEnd', 'double', 'final', 'segno', 'coda', 'toCoda', 'fine', 'dc', 'ds', 'dcFine', 'dsFine', 'dcCoda', 'dsCoda', 'ending'] as const;
+export type SignKind = (typeof SIGNS)[number];
+/** Belongs to a measure. An ending also has a number and a last measure. */
+export interface Sign { m: number; kind: SignKind; n?: number; to?: number }
 export interface TimeSig { m: number; num: number; den: number }
 export interface KeySig { m: number; fifths: number }
 export interface Tempo { m: number; bpm: number } // quarter notes per minute
@@ -39,6 +59,8 @@ export interface Score {
   keys: KeySig[];
   tempos: Tempo[];
   events: Ev[];
+  lines?: Line[];
+  signs?: Sign[];
   showAllRests?: boolean;
   created: number;
   updated: number;
@@ -96,9 +118,53 @@ export const endOf = (e: Ev) => e.start + e.dur;
 
 function withEvents(s: Score, events: Ev[]): Score {
   events = events.filter((e) => e.notes.length > 0 && e.dur > 0).sort(byTime);
-  const out = { ...s, events };
+  const out: Score = { ...s, events };
+  if (s.lines?.length) out.lines = rehang(s, events);
   return growToFit(out);
 }
+/** Keep every line attached when the note at one end of it goes away. */
+function rehang(old: Score, events: Ev[]): Line[] {
+  const now = new Set(events.map((e) => e.id));
+  if (old.lines!.every((l) => now.has(l.a) && now.has(l.b))) return old.lines!;
+  const was = new Map(old.events.map((e) => [e.id, e]));
+  const out: Line[] = [];
+  for (const l of old.lines!) {
+    if (now.has(l.a) && now.has(l.b)) { out.push(l); continue; }
+    const a = was.get(l.a), b = was.get(l.b);
+    if (!a || !b) continue;
+    const left = old.events.filter((e) => now.has(e.id) && e.start >= a.start && e.start <= b.start && staffOf(e.v) === staffOf(a.v));
+    if (!left.length || (l.kind === 'slur' && left.length < 2)) continue;
+    out.push({ ...l, a: now.has(l.a) ? l.a : left[0].id, b: now.has(l.b) ? l.b : left[left.length - 1].id });
+  }
+  return out;
+}
+
+export interface Placed extends Line { from: Ev; to: Ev; start: number; end: number; staff: number }
+/** Lines with their notes looked up, in playing order. */
+export function placedLines(s: Score): Placed[] {
+  if (!s.lines?.length) return [];
+  const by = new Map(s.events.map((e) => [e.id, e]));
+  return s.lines.flatMap((l) => {
+    let a = by.get(l.a), b = by.get(l.b);
+    if (!a || !b) return [];
+    if (b.start < a.start) [a, b] = [b, a];
+    return [{ ...l, from: a, to: b, start: a.start, end: endOf(b), staff: staffOf(a.v) }];
+  }).sort((x, y) => x.start - y.start);
+}
+
+export interface Ties { out: Set<string>; into: Set<string> }
+/** Ties that really join: the same pitch must follow directly in the same voice. */
+export function findTies(events: Ev[]): Ties {
+  const out = new Set<string>(), into = new Set<string>();
+  if (!events.some((e) => e.notes.some((n) => n.tie))) return { out, into };
+  const at = new Map(events.map((e) => [e.v + '/' + e.start, e]));
+  for (const e of events) for (const n of e.notes) if (n.tie) {
+    const next = at.get(e.v + '/' + endOf(e));
+    if (next?.notes.some((x) => x.p === n.p)) { out.add(noteKey(e.id, n.p)); into.add(noteKey(next.id, n.p)); }
+  }
+  return { out, into };
+}
+
 function growToFit(s: Score): Score {
   const end = s.events.reduce((x, e) => Math.max(x, endOf(e)), 0);
   let { measures } = s;
@@ -162,11 +228,12 @@ function retime(s: Score, v: VoiceId, changes: Map<string, { start: number; dur:
     if (!shift) return null;
     // Push only as far as needed: the first gap soaks it up.
     let edge = newEnd;
-    const triplets = later.some((e) => offGrid(e.start) || offGrid(e.dur));
+    const triplets = later.some((e) => offGrid(e.start) || offGrid(e.dur) || e.duplet);
+    const whole = later.some((e) => e.duplet) ? 720 : PPQ;
     for (const e of later) {
       if (e.start >= edge) break;
       let d = edge - e.start;
-      if (triplets) d = Math.ceil(d / PPQ) * PPQ; // keep triplets intact
+      if (triplets) d = Math.ceil(d / whole) * whole; // keep triplets intact
       moved.set(e.id, d);
       edge = e.start + d + e.dur;
     }
@@ -187,8 +254,10 @@ function retime(s: Score, v: VoiceId, changes: Map<string, { start: number; dur:
   }));
 }
 
-export function setDuration(s: Score, ids: Set<string>, dur: number, shift: boolean): Score | null {
+export function setDuration(s: Score, ids: Set<string>, dur: number, shift: boolean, duplet = false): Score | null {
   let out: Score | null = s;
+  if (s.events.some((e) => ids.has(e.id) && !!e.duplet !== duplet))
+    out = { ...s, events: s.events.map((e) => { if (!ids.has(e.id)) return e; const { duplet: _, ...r } = e; return duplet ? { ...r, duplet } : r; }) };
   // Later notes may move as we go, so look each one up afresh.
   for (const id of s.events.filter((e) => ids.has(e.id)).map((e) => e.id)) {
     const e: Ev = out!.events.find((x) => x.id === id)!;
@@ -203,7 +272,7 @@ export function scaleTime(s: Score, ids: Set<string>, factor: number, shift: boo
   let out: Score | null = s;
   const picked = s.events.filter((e) => ids.has(e.id));
   if (!picked.length) return s;
-  if (factor < 1 && picked.some((e) => e.dur * factor < SMALLEST || (e.dur * factor) % 20 !== 0)) return null;
+  if (factor < 1 && picked.some((e) => e.dur * factor < SMALLEST || !Number.isInteger(e.dur * factor))) return null;
   const s0 = Math.min(...picked.map((e) => e.start));
   for (const v of VOICES) {
     const mine = picked.filter((e) => e.v === v);
@@ -244,13 +313,16 @@ export function moveToVoice(s: Score, sel: Sel, v: VoiceId): { score: Score; sel
   const lifted: Ev[] = [];
   for (const e of s.events) {
     const notes = e.notes.filter((n) => sel.has(noteKey(e.id, n.p)));
-    if (notes.length && e.v !== v) lifted.push({ ...e, id: uid(), v, notes });
+    // A note that moves whole keeps its identity, and so its slurs and other lines.
+    if (notes.length && e.v !== v) lifted.push({ ...e, id: notes.length === e.notes.length ? e.id : uid(), v, notes });
   }
   if (!lifted.length) return { score: s, sel };
-  let out = mapNotes(s, new Set([...sel].filter((k) => {
-    const e = s.events.find((x) => x.id === k.slice(0, k.lastIndexOf(':')));
-    return e && e.v !== v;
-  })), () => null).score;
+  const rest = s.events.flatMap((e) => {
+    if (e.v === v) return [e];
+    const notes = e.notes.filter((n) => !sel.has(noteKey(e.id, n.p)));
+    return notes.length ? [notes.length === e.notes.length ? e : { ...e, notes }] : [];
+  });
+  let out: Score = { ...s, events: rest, lines: undefined };
   const next: Sel = new Set([...sel].filter((k) => s.events.some((e) => e.v === v && k.startsWith(e.id + ':'))));
   for (const e of lifted) {
     const clash = out.events.filter((x) => x.v === v && x.start < endOf(e) && endOf(x) > e.start);
@@ -261,7 +333,7 @@ export function moveToVoice(s: Score, sel: Sel, v: VoiceId): { score: Score; sel
     } else return null;
     for (const n of e.notes) next.add(noteKey(e.id, n.p));
   }
-  return { score: out, sel: next };
+  return { score: withEvents(s, out.events), sel: next };
 }
 
 /** Move the selected notes to the other clef, using its free voice if one is taken. */
@@ -289,6 +361,17 @@ export function moveToStaff(s: Score, sel: Sel, staff: 0 | 1): { score: Score; s
 const shiftMarks = <T extends { m: number }>(list: T[], fromM: number, d: number): T[] =>
   list.map((x) => (x.m >= fromM && x.m > 0 ? { ...x, m: x.m + d } : x));
 
+const moveSigns = (s: Score, fn: (m: number) => number | null): { signs?: Sign[] } => (!s.signs ? {} : {
+  signs: s.signs.flatMap((x) => {
+    const m = fn(x.m), to = x.to === undefined ? undefined : fn(x.to);
+    if (x.to !== undefined) { // an ending shrinks rather than vanishing
+      const a = m ?? x.m, b = to ?? x.to - 1;
+      return b >= a ? [{ ...x, m: a, to: b }] : [];
+    }
+    return m === null ? [] : [{ ...x, m }];
+  }),
+});
+
 export function insertMeasure(s: Score, m: number): Score {
   const start = measureStarts(s)[m];
   const len = measureLen(at(s.times, m));
@@ -296,7 +379,7 @@ export function insertMeasure(s: Score, m: number): Score {
     e.start >= start ? { ...e, start: e.start + len } : endOf(e) > start ? { ...e, dur: start - e.start } : e);
   const next = m + 1; // marks on the measure itself stay on the new one
   return withEvents({
-    ...s, measures: s.measures + 1,
+    ...s, measures: s.measures + 1, ...moveSigns(s, (x) => (x >= m ? x + 1 : x)),
     times: shiftMarks(s.times, next, 1), keys: shiftMarks(s.keys, next, 1), tempos: shiftMarks(s.tempos, next, 1),
   }, events);
 }
@@ -319,7 +402,7 @@ export function deleteMeasure(s: Score, m: number): Score {
     }
     return [...byM.values()].sort((x, y) => x.m - y.m);
   };
-  return withEvents({ ...s, measures: s.measures - 1, times: drop(s.times), keys: drop(s.keys), tempos: drop(s.tempos) }, events);
+  return withEvents({ ...s, ...moveSigns(s, (x) => (x === m ? null : x > m ? x - 1 : x)), measures: s.measures - 1, times: drop(s.times), keys: drop(s.keys), tempos: drop(s.tempos) }, events);
 }
 
 export function setMark<T extends { m: number }>(list: T[], mark: T, same: (a: T, b: T) => boolean): T[] {
@@ -359,4 +442,89 @@ export function secToTick(s: Score, sec: number): number {
     sec -= len;
   }
   return st[s.measures];
+}
+
+// ----------------------------------------------------------------- symbols ---
+
+/** Put a mark on every chosen note, or take it off if they all have it. */
+export function toggleMark(s: Score, ids: Set<string>, mark: Mark): Score {
+  const all = s.events.every((e) => !ids.has(e.id) || e.marks?.includes(mark));
+  const rivals = RIVALS.find((g) => g.includes(mark)) ?? [mark];
+  return { ...s, events: s.events.map((e) => {
+    if (!ids.has(e.id)) return e;
+    const marks = (e.marks ?? []).filter((x) => !rivals.includes(x));
+    if (!all) marks.push(mark);
+    const { marks: _, ...r } = e;
+    return marks.length ? { ...r, marks } : r;
+  }) };
+}
+export const patchEvent = (s: Score, id: string, p: Partial<Ev>): Score => ({ ...s, events: s.events.map((e) => {
+  if (e.id !== id) return e;
+  const n = { ...e, ...p };
+  for (const k of Object.keys(p) as (keyof Ev)[]) if (p[k] === undefined) delete n[k];
+  return n;
+}) });
+
+const FAMILY: LineKind[][] = [['slur'], ['cresc', 'dim'], ['pedal'], ['8va', '15ma', '8vb', '15mb'], ['rit', 'accel']];
+/** Draw a line over these notes. Repeating the same line removes it. */
+export function toggleLine(s: Score, a: Ev, b: Ev, kind: LineKind): Score {
+  const family = FAMILY.find((f) => f.includes(kind))!;
+  const placed = placedLines(s), end = endOf(b);
+  const anywhere = family[0] === 'pedal' || family[0] === 'rit'; // these belong to the whole piano
+  const hits = placed.filter((l) => family.includes(l.kind) && (anywhere || l.staff === staffOf(a.v)) && l.start < end && l.end > a.start);
+  const same = hits.find((l) => l.kind === kind && l.start === a.start && l.end === end && (kind !== 'slur' || l.from.v === a.v));
+  if (same) return { ...s, lines: s.lines!.filter((l) => l.id !== same.id) };
+  // Slurs may nest and overlap; the others replace what was there.
+  const gone = new Set(kind === 'slur' ? [] : hits.map((l) => l.id));
+  return { ...s, lines: [...(s.lines ?? []).filter((l) => !gone.has(l.id)), { id: uid(), kind, a: a.id, b: b.id }] };
+}
+
+/** as: the length for a new note, when the tie runs into empty space. */
+export function toggleTie(s: Score, ids: Sel, as?: { dur: number; duplet: boolean }): Score | null {
+  const sorted = [...s.events].sort(byTime), at = new Map(sorted.map((e) => [e.v + '/' + e.start, e]));
+  const can: string[] = [];
+  let made: Ev | null = null;
+  for (const e of sorted) for (const n of e.notes) {
+    const k = noteKey(e.id, n.p); if (!ids.has(k)) continue;
+    const next = at.get(e.v + '/' + endOf(e));
+    if (next?.notes.some((x) => x.p === n.p)) can.push(k);
+  }
+  if (!can.length) {
+    // One chord with nothing after it: hold it on into a new note of the same length.
+    const picked = sorted.filter((e) => e.notes.some((n) => ids.has(noteKey(e.id, n.p))));
+    const e = picked[0];
+    if (picked.length !== 1 || s.events.some((x) => x.v === e.v && x.start < endOf(e) + (as?.dur ?? e.dur) && endOf(x) > endOf(e))) return null;
+    const notes = e.notes.filter((n) => ids.has(noteKey(e.id, n.p)));
+    made = { id: uid(), v: e.v, start: endOf(e), dur: as?.dur ?? e.dur, notes: notes.map(({ tie: _, ...n }) => n), ...((as ? as.duplet : e.duplet) ? { duplet: true } : {}) };
+    for (const n of notes) can.push(noteKey(e.id, n.p));
+  }
+  const tied = findTies(s.events).out, on = !can.every((k) => tied.has(k)), set = new Set(can);
+  const events = s.events.map((e) => (e.notes.some((n) => set.has(noteKey(e.id, n.p)))
+    ? { ...e, notes: e.notes.map((n) => { if (!set.has(noteKey(e.id, n.p))) return n; const { tie: _, ...r } = n; return on ? { ...r, tie: true } : r; }) } : e));
+  return withEvents(s, made ? [...events, made] : events);
+}
+
+/** Signs come and go per measure; ones that contradict each other replace each other. */
+export function toggleSign(s: Score, kind: SignKind, m: number, to = m, n = 1): Score {
+  const list = s.signs ?? [];
+  const jumps: SignKind[] = ['dc', 'ds', 'dcFine', 'dsFine', 'dcCoda', 'dsCoda', 'fine', 'toCoda'], bars: SignKind[] = ['repeatEnd', 'double', 'final'];
+  const has = list.some((x) => x.kind === kind && x.m === m && (kind !== 'ending' || (x.n === n && x.to === to)));
+  const kept = list.filter((x) => {
+    if (kind === 'ending') return x.kind !== 'ending' || x.to! < m || x.m > to;
+    if (x.m !== m) return !((kind === 'segno' || kind === 'coda') && x.kind === kind); // only one of each
+    const g = [jumps, bars].find((q) => q.includes(kind));
+    return g ? !g.includes(x.kind) : x.kind !== kind;
+  });
+  return { ...s, signs: has ? kept : [...kept, kind === 'ending' ? { m, kind, n, to } : { m, kind }].sort((a, b) => a.m - b.m) };
+}
+export function clearSymbols(s: Score, ids: Set<string>): Score {
+  return {
+    ...s,
+    events: s.events.map((e) => {
+      if (!ids.has(e.id)) return e;
+      const { marks: _m, dyn: _d, grace: _g, aTempo: _a, ...r } = e;
+      return { ...r, notes: r.notes.map(({ tie: _, ...n }) => n) };
+    }),
+    lines: s.lines?.filter((l) => !ids.has(l.a) && !ids.has(l.b)),
+  };
 }
