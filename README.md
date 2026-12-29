@@ -28,7 +28,7 @@ Import is in `src/import`: `pdf.ts` pulls shapes and characters out of the file,
 
 Instruments are listed in `src/instruments.ts`. A score has a list of parts, and `layout()` in `src/model.ts` turns that into staves. `src/tab.ts` picks strings and frets. Sounds in `public/sounds` are small files of looped recordings, fetched the first time an instrument is used and kept for offline use.
 
-`src/export/pdf.ts` writes PDF files itself from the drawn page. On paper `render.ts` spaces the music closer than on screen, breaks the piece into evenly filled lines, and draws each line twice so the staves end up only as far apart as the notes need; `pdf.ts` then fits the lines onto pages. The letter and music shapes it uses are in `src/export/outlines.json`, made by `scripts/outlines.py` from Bravura and Academico (SIL Open Font License).
+`src/export/pdf.ts` writes PDF files itself from the drawn page. On paper `render.ts` spaces the music closer than on screen, breaks the piece into evenly filled lines, and draws each line twice so the staves end up only as far apart as the notes need; `pdf.ts` then fits the lines onto pages. The letter and music shapes it uses are in `src/export/outlines.json`, made by `scripts/outlines.py` from Leland and Edwin, the fonts MuseScore uses.
 
 ## Development
 
@@ -42,4 +42,4 @@ GitHub Pages serves the `docs/` folder, so commit it after building.
 
 ## Credits
 
-Piano: Salamander Grand Piano V3 by Alexander Holm, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Other instruments: MuseScore_General by S. Christian Collins, FluidR3Mono by Michael Cowgill and FluidR3 by Frank Wen (MIT; full notice in [`public/sounds/LICENSE.txt`](public/sounds/LICENSE.txt)). Notation: [VexFlow](https://github.com/vexflow/vexflow) (MIT).
+Piano: Salamander Grand Piano V3 by Alexander Holm, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Other instruments: MuseScore_General by S. Christian Collins, FluidR3Mono by Michael Cowgill and FluidR3 by Frank Wen (MIT; full notice in [`public/sounds/LICENSE.txt`](public/sounds/LICENSE.txt)). Notation: [VexFlow](https://github.com/vexflow/vexflow) (MIT). Music and text on the page: Leland and Edwin by MuseScore (SIL Open Font License; full notice in [`public/fonts/LICENSE.txt`](public/fonts/LICENSE.txt)).

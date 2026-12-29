@@ -3,9 +3,10 @@ import { bylines, type Score } from '../model';
 import { ScoreView } from '../render';
 import outlines from './outlines.json';
 
-type Face = 'music' | 'text' | 'bold';
+type Face = 'music' | 'text' | 'bold' | 'italic';
 const SHAPES = outlines as unknown as Record<Face, Record<string, [number, string]>>;
 const MARGIN = 42, SCALE = 0.48; // in points. A staff comes out 19 points tall, the usual size for piano music.
+const EDGE = 7.5; // how far inside the margins the staff itself starts and ends
 const GAP = 21, LOOSE = 1.9; // the least space between two lines of music, and how far a full page may stretch it
 const n = (x: number) => String(+x.toFixed(2));
 
@@ -24,8 +25,8 @@ class Fonts {
     return at;
   }
 }
-const faceOf = (c: string, music: boolean, bold: boolean): Face | null => {
-  const words: Face[] = bold ? ['bold', 'text'] : ['text'];
+const faceOf = (c: string, music: boolean, bold: boolean, italic = false): Face | null => {
+  const words: Face[] = bold ? ['bold', 'text'] : italic ? ['italic', 'text'] : ['text'];
   return (music ? (['music', ...words] as Face[]) : ([...words, 'music'] as Face[])).find((f) => c in SHAPES[f]) ?? null;
 };
 const width = (s: string, size: number, bold: boolean) => [...s].reduce((w, c) => { const f = faceOf(c, false, bold); return w + (f ? SHAPES[f][c][0] : 600); }, 0) * size / 1000;
@@ -33,9 +34,9 @@ const width = (s: string, size: number, bold: boolean) => [...s].reduce((w, c) =
 /** Text at a baseline. In the page's own upside-down units, like everything else. */
 function write(fonts: Fonts, s: string, x: number, y: number, size: number, o: { music?: boolean; bold?: boolean; italic?: boolean } = {}): string {
   const out: string[] = []; let font = -1, run = '', start = x, px = x;
-  const flush = () => { if (run) out.push(`/F${font} ${n(size)} Tf 1 0 ${o.italic ? '0.21' : '0'} -1 ${n(start)} ${n(y)} Tm <${run}> Tj`); run = ''; };
+  const flush = () => { if (run) out.push(`/F${font} ${n(size)} Tf 1 0 ${o.italic && o.bold ? '0.21' : '0'} -1 ${n(start)} ${n(y)} Tm <${run}> Tj`); run = ''; };
   for (const c of s) {
-    const face = faceOf(c, !!o.music, !!o.bold); if (!face) continue;
+    const face = faceOf(c, !!o.music, !!o.bold, !!o.italic); if (!face) continue;
     const [f, code] = fonts.code(face, c);
     if (f !== font) { flush(); font = f; start = px; }
     run += code.toString(16).padStart(2, '0'); px += (SHAPES[face][c][0] * size) / 1000;
@@ -94,17 +95,18 @@ function drawing(svg: SVGSVGElement, fonts: Fonts, ink: Ink): string {
     if (f && f.rgb !== fill) out.push((fill = f.rgb) + ' rg');
     if (text) {
       let x = num('x'); const z = parseFloat(c.fontSize) / 1000, y = num('y');
-      for (const q of el.textContent ?? '') { const face = faceOf(q, /^"?Bravura/.test(c.fontFamily), false); if (!face) continue; const [adv, d] = SHAPES[face][q], v = numbers(d), ys = v.filter((_, i) => i % 2); if (f && v.length) ink.add(x, x + adv * z, y - Math.max(...ys) * z, y - Math.min(...ys) * z); x += adv * z; }
-      if (f) out.push(write(fonts, el.textContent ?? '', num('x'), num('y'), parseFloat(c.fontSize), { music: /^"?Bravura/.test(c.fontFamily), bold: +c.fontWeight > 500, italic: c.fontStyle === 'italic' })); continue; }
+      for (const q of el.textContent ?? '') { const face = faceOf(q, /^"?Leland/.test(c.fontFamily), false); if (!face) continue; const [adv, d] = SHAPES[face][q], v = numbers(d), ys = v.filter((_, i) => i % 2); if (f && v.length) ink.add(x, x + adv * z, y - Math.max(...ys) * z, y - Math.min(...ys) * z); x += adv * z; }
+      if (f) out.push(write(fonts, el.textContent ?? '', num('x'), num('y'), parseFloat(c.fontSize), { music: /^"?Leland/.test(c.fontFamily), bold: +c.fontWeight > 500, italic: c.fontStyle === 'italic' })); continue; }
     if (!f && !s) continue;
     if (s) {
       if (s.rgb !== stroke) out.push((stroke = s.rgb) + ' RG');
-      if (parseFloat(c.strokeWidth) !== w) out.push(n((w = parseFloat(c.strokeWidth))) + ' w');
+      const thick = parseFloat(c.strokeWidth) === 1 ? 1.12 : parseFloat(c.strokeWidth); // staff lines and stems, a hair stronger than on a screen
+      if (thick !== w) out.push(n((w = thick)) + ' w');
       const d = c.strokeDasharray === 'none' ? '' : c.strokeDasharray.replace(/px|,/g, '');
       if (d !== dash) out.push(`[${(dash = d)}] 0 d`);
     }
     // Bar lines are drawn a little heavier than the staff, as in print.
-    const bar = el.tagName === 'rect' && num('width') === 1 && num('height') >= 39 ? 0.15 : 0;
+    const bar = el.tagName === 'rect' && num('width') === 1 && num('height') >= 39 ? 0.4 : 0;
     if (el.tagName === 'rect') ink.add(num('x'), num('x') + num('width'), num('y'), num('y') + num('height'));
     else { const v = curve(el.getAttribute('d') ?? '').match(/-?[\d.]+/g)?.map(Number) ?? [], xs = v.filter((_, i) => !(i % 2)), ys = v.filter((_, i) => i % 2); if (v.length) ink.add(Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)); }
     const shape = el.tagName === 'rect' ? `${n(num('x') - bar)} ${n(num('y'))} ${n(num('width') + bar * 2)} ${n(num('height'))} re` : curve(el.getAttribute('d') ?? '');
@@ -175,7 +177,7 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
     const images: { id: number; data: ReturnType<typeof picture> }[] = [], pages: string[][] = [[]];
     let y = MARGIN;
     const words = (t: string, size: number, bold: boolean, side = 'middle', most = side === 'middle' ? inner : inner * 0.48) => {
-      const x = (w: number) => (side === 'left' ? MARGIN + 13 : side === 'right' ? pw - MARGIN - w : (pw - w) / 2);
+      const x = (w: number) => (side === 'left' ? MARGIN + EDGE : side === 'right' ? pw - MARGIN - EDGE - w : (pw - w) / 2);
       if (!t) return;
       if ([...t].some((c) => !faceOf(c, false, bold))) {
         const p = picture(t, size, bold), k = Math.min(1, most / p.wide), id = file.id(); images.push({ id, data: p });
@@ -186,10 +188,13 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
       const rows: string[] = []; for (const w of t.split(/\s+/)) { const last = rows[rows.length - 1]; if (last !== undefined && width(last + ' ' + w, size, bold) <= most) rows[rows.length - 1] = last + ' ' + w; else rows.push(w); }
       for (const r of rows) { const z = Math.min(size, (size * most) / width(r, size, bold)); pages[0].push('0 0 0 rg ' + write(fonts, r, x(width(r, z, bold)), y + size, z, { bold })); y += size * 1.25; }
     };
-    words(s.title, 24, false); y += 3; if (part) words(part, 13, true); words(s.head?.subtitle ?? '', 14, false); y += 6;
+    words(s.title, 23, false); y += 3; if (part) words(part, 13, true);
+    // The names share a line with the subtitle when there is room beside it.
+    const sub = s.head?.subtitle ?? '', by = bylines(s), wide = Math.max(0, ...[...by.left, ...by.right].map((t) => width(t, 10.5, false))), beside = !!sub && width(sub, 14, false) / 2 + wide + 24 < inner / 2, y0 = y;
+    words(sub, 14, false); const under = y; y = beside ? y0 + 3 : y + 6;
     // Names at the sides, notes for the player under them.
-    const { left, right } = bylines(s), top = y;
-    for (const t of left) words(t, 10.5, false, 'left'); const a = y; y = top; for (const t of right) words(t, 10.5, false, 'right'); y = Math.max(a, y);
+    const { left, right } = by, top = y;
+    for (const t of left) words(t, 10.5, false, 'left'); const a = y; y = top; for (const t of right) words(t, 10.5, false, 'right'); y = Math.max(a, y, under);
     if (s.head?.notes) { y += 3; for (const t of s.head.notes.split('\n')) words(t, 10, false, 'left', inner); }
     const rows = [...host.querySelectorAll<SVGSVGElement>('.ink svg')].map((svg) => {
       const ink = new Ink(), body = drawing(svg, fonts, ink), { width: w } = svg.viewBox.baseVal;
@@ -213,7 +218,8 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
     });
     const { copyright } = s.head ?? {};
     if (copyright) { const at = y; y = ph - 38; words(copyright, 8.5, false); y = at; }
-    if (pages.length > 1) pages.forEach((p, i) => { const t = String(i + 1); p.push('0 0 0 rg ' + write(fonts, t, pw - MARGIN - width(t, 11, false), 34, 11)); });
+    // Page numbers go in the outer corners, from the second page on.
+    pages.forEach((p, i) => { const t = String(i + 1); if (i) p.push('0 0 0 rg ' + write(fonts, t, i % 2 ? MARGIN + EDGE : pw - MARGIN - EDGE - width(t, 11, true), 34, 11, { bold: true })); });
     const kids: number[] = [];
     for (const p of pages) {
       const body = file.id(), page = file.id(); kids.push(page);

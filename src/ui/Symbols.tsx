@@ -20,8 +20,14 @@ const SIGN: [SignKind, ComponentChildren, string, boolean?, number?][] = [
   ['dc', 'D.C.', 'Da capo'], ['dcFine', 'D.C.', 'al Fine'], ['dcCoda', 'D.C.', 'al Coda'], ['ds', 'D.S.', 'Dal segno'], ['dsFine', 'D.S.', 'al Fine'], ['dsCoda', 'D.S.', 'al Coda'],
 ];
 
+/** The bar lines, which the music font has no signs for: thin and thick lines, and dots. */
+const BARS: Record<string, [number, number][]> = { '\uE040': [[2, 4], [9, 1.5], [15, 0]], '\uE041': [[3, 0], [8, 1.5], [12, 4]], '\uE031': [[6, 1.5], [11, 1.5]], '\uE032': [[5, 1.5], [10, 4]] };
+const Bars = ({ of }: { of: string }) => (
+  <svg viewBox="0 0 18 28" width="20" height="30" fill="currentColor">{BARS[of].map(([x, w]) => (w ? <rect key={x} x={x} y="1" width={w} height="26" /> : <g key={x}><circle cx={x} cy="10.5" r="1.8" /><circle cx={x} cy="17.5" r="1.8" /></g>))}</svg>
+);
+
 const Sym = ({ on, go, name, music, children, label }: { on?: boolean; go: () => void; name: string; music?: boolean; children: ComponentChildren; label?: string }) => (
-  <button class="sym" aria-label={label ?? name} title={label ?? name} aria-pressed={!!on} onClick={go}><b class={music ? 'm' + (typeof children === 'string' && children >= '\uE030' && children <= '\uE041' ? ' barline' : children === '\uE050' ? ' gclef' : children === '\uE047' || children === '\uE048' ? ' low' : ' big') : ''}>{children}</b><small>{name}</small></button>
+  <button class="sym" aria-label={label ?? name} title={label ?? name} aria-pressed={!!on} onClick={go}><b class={music ? 'm' + (children === '\uE050' ? ' gclef' : children === '\uE047' || children === '\uE048' ? ' low' : ' big') : ''}>{typeof children === 'string' && children in BARS ? <Bars of={children} /> : children}</b><small>{name}</small></button>
 );
 
 export function Symbols({ openTempo }: { openTempo: () => void }) {
@@ -59,7 +65,7 @@ export function Symbols({ openTempo }: { openTempo: () => void }) {
       </div>}
       {tab === 'lines' && <div class="syms">
         {line('slur', 'Slur', <Arc />)}
-        {line('pedal', 'Pedal', <span style={{ font: '400 24px/0 Bravura' }}>{'\uE650'}</span>)}
+        {line('pedal', 'Pedal', <span style={{ font: '400 24px/0 Leland' }}>{'\uE650'}</span>)}
         {line('8va', '8va', '8va', '8va, sounds an octave higher than written')}
         {line('15ma', '15ma', '15ma', '15ma, sounds two octaves higher than written')}
         {line('8vb', '8vb', '8vb', '8vb, sounds an octave lower than written')}

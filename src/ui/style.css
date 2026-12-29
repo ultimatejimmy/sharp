@@ -1,3 +1,7 @@
+@font-face{font-family:Leland;font-display:block;src:url(@vexflow-fonts/leland/leland.woff2) format('woff2')}
+@font-face{font-family:Edwin;font-display:swap;src:url(@vexflow-fonts/edwin/edwin-roman.woff2) format('woff2')}
+@font-face{font-family:Edwin;font-weight:700;font-display:swap;src:url(@vexflow-fonts/edwin/edwin-bold.woff2) format('woff2')}
+@font-face{font-family:Edwin;font-style:italic;font-display:swap;src:url(@vexflow-fonts/edwin/edwin-italic.woff2) format('woff2')}
 /* Shares its palette, shapes and type with Wren. */
 :root{color-scheme:light dark;--bg:light-dark(#f1f2ee,#131413);--sf:light-dark(#fff,#222322);--ink:light-dark(#26241f,#f3eee4);--mu:light-dark(#625c51,#b8b2a7);--bd:light-dark(#dfe1da,#464845);--edge:light-dark(#7d7a70,#8b887f);--ac:light-dark(#176238,#31aa64);--on:light-dark(#fff,#07170d);--tint:light-dark(#e3ece7,#243a2d);--mark:light-dark(#c77700,#e0a516);--pick:light-dark(#1769e0,#74b3ff);--red:#b3261e;--white:light-dark(#fff,#d9d8d2);--black:light-dark(#26241f,#131413)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -85,13 +89,13 @@ html{touch-action:pan-x pan-y;-webkit-tap-highlight-color:transparent}
 .frets{flex:1;display:grid;touch-action:none;user-select:none;-webkit-user-select:none;border-radius:6px;overflow:hidden;background:light-dark(#e9d9bd,#4a3b28);color:light-dark(#3d2f1c,#f0e3cc)}.frets>div{height:28px;position:relative;display:grid;place-items:center;border-right:2px solid light-dark(#a8987c,#8d7a5c);font-size:13px}.frets>div::before{content:'';position:absolute;left:0;right:0;top:50%;height:var(--th,1px);background:light-dark(#6b5a40,#c9b795)}.frets>div.nut{border-right:6px solid light-dark(#3d2f1c,#f0e3cc);background:var(--bg);color:var(--ink);font-weight:600}.frets>div span{position:relative;pointer-events:none}.frets>div.nut span{background:var(--bg);padding:0 6px}.frets>div.dot::after{content:'';position:absolute;width:11px;height:11px;border-radius:50%;background:light-dark(#b9a47c,#77633f);bottom:-6px}.frets>div.on{background:var(--mark)}.frets .num{height:18px;border:0;background:var(--sf);color:var(--mu)}.frets .num::before{display:none}.keys .turn{flex-direction:column;width:auto;padding:4px 10px;align-self:stretch}
 .hint{font-size:17px}.group{display:inline-flex;gap:6px}
 .lengths{display:inline-flex;gap:4px;flex-wrap:wrap}.note{width:48px;height:48px;border:1px solid var(--edge);border-radius:8px;background:var(--sf);cursor:pointer;padding:0;overflow:hidden;position:relative}
-.note span{font:27px/1 Bravura;position:absolute;left:0;right:0;bottom:8px;line-height:0;text-align:center}.note em{font-size:21px;font-weight:700}
+.note span{font:27px/1 Leland;position:absolute;left:0;right:0;bottom:8px;line-height:0;text-align:center}.note em{font-size:21px;font-weight:700}
 .note[aria-pressed=true]{background:var(--ac);border-color:var(--ac);color:var(--on)}
-.glyph{font:20px/0 Bravura;transform:translateY(5px)}
+.glyph{font:20px/0 Leland;transform:translateY(5px)}
 .btn[aria-pressed=true]{background:var(--ac);border-color:var(--ac);color:var(--on)}
 .symbols{display:flex;flex-direction:column;gap:8px}.syms{display:flex;gap:5px;flex-wrap:wrap}
 .sym{border:1px solid var(--edge);border-radius:8px;background:var(--sf);min-width:62px;height:62px;padding:0 7px 4px;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:1px}.sym small{font-size:12.5px;line-height:1.1;color:var(--mu);white-space:nowrap}
-.sym b{height:38px;display:grid;place-items:center;font:italic 600 18px/1 Academico,serif}.sym b.m{font:400 27px/1 Bravura;line-height:0}.sym b.big{font-size:33px}.sym b.gclef{font-size:21px;transform:translateY(5px)}.sym b.low{transform:translateY(7px)}.sym b.barline{font-size:23px;transform:translateY(11px)}.sym svg{display:block}
+.sym b{height:38px;display:grid;place-items:center;font:italic 600 18px/1 Edwin,serif}.sym b.m{font:400 27px/1 Leland;line-height:0}.sym b.big{font-size:33px}.sym b.gclef{font-size:21px;transform:translateY(5px)}.sym b.low{transform:translateY(7px)}.sym b.barline{font-size:23px;transform:translateY(11px)}.sym svg{display:block}
 .sym[aria-pressed=true]{background:var(--ac);border-color:var(--ac);color:var(--on)}.sym[aria-pressed=true] small{color:inherit}
 /* Music-font characters have enormous invisible boxes that would swallow taps meant for their neighbours. */
 .sym{overflow:hidden}.sym *,.glyph,.note *{pointer-events:none}

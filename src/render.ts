@@ -1,6 +1,6 @@
 // Draws the score. Each line of music is its own SVG, cached by content, so an
 // edit only redraws the line it is on - that keeps a tablet responsive.
-import { Accidental, Articulation, Barline, Beam, ClefNote, Dot, Formatter, GhostNote, GraceNote, GraceNoteGroup, Modifier, NoteSubGroup, Ornament, Renderer, type RenderContext, Stave, StaveConnector, StaveNote, StaveTie, Tuplet, Voice, type StemmableNote } from 'vexflow';
+import { VexFlow, Accidental, Articulation, Barline, Beam, ClefNote, Dot, Formatter, GhostNote, GraceNote, GraceNoteGroup, Modifier, NoteSubGroup, Ornament, Renderer, type RenderContext, Stave, StaveConnector, StaveNote, StaveTie, Tuplet, Voice, type StemmableNote } from 'vexflow/core';
 import { fingering, type Place } from './tab';
 import { at, beatLen, clefAt, endOf, layerOf, layout, measureAt, measureStarts, noteKey, partName, partsOf, placedLines, staffOf, stringsOf, type Staff, type Clef, type Dyn, type Ev, type Mark, type Placed, type Score, type VoiceId } from './model';
 import { JUMPS } from './export/musicxml';
@@ -82,13 +82,14 @@ function wrapName(t: string): string[] {
   return [t.slice(0, at), t.slice(at + 1)];
 }
 /** Space on the left for the names of the instruments, once there is more than one. */
-function nameRoom(s: Score, first: boolean): number {
-  const n = partsOf(s).length; if (n < 2) return 0;
+function nameRoom(s: Score, first: boolean, page = false): number {
+  const n = partsOf(s).length; if (n < 2) return page && first && s.measures > 4 ? 44 : 0; // a piece starts a little way in
   return Math.min(136, 22 + (first ? 6.8 : 5.8) * Math.max(...Array.from({ length: n }, (_, i) => Math.max(...wrapName(partName(s, i, !first)).map((x) => x.length)))));
 }
 
 export async function loadFonts() {
-  await Promise.all(['Bravura', 'Academico'].map((f) => document.fonts.load(`30px ${f}`).catch(() => [])));
+  VexFlow.setFonts('Leland', 'Edwin');
+  await Promise.all(['30px Leland', '30px Edwin', 'bold 30px Edwin', 'italic 30px Edwin'].map((f) => document.fonts.load(f, f.includes('Leland') ? '\uE050' : 'a').catch(() => [])));
 }
 
 /** A clef change inside a measure, with a little air on its left. */
@@ -122,7 +123,7 @@ function build(view: MeasureView, beat: number, len: number, fifths: number, oct
       if (it.kind === 'hidden') n = new GhostNote({ duration, dots: it.dots });
       else if (it.kind === 'rest') {
         const shift = two ? (layerOf(v) ? -4 : 4) : 0;
-        const pos = 4 * 7 + 6 + shift; // middle line, or nudged clear of the other voice
+        const pos = 4 * 7 + 6 + shift + (it.type >= 1920 ? 2 : 0); // middle line, or nudged clear of the other voice. A whole rest hangs from the line above.
         const key = `${'cdefgab'[pos % 7]}/${Math.floor(pos / 7)}`;
         n = new StaveNote({ keys: [key], duration: duration + 'r', dots: it.dots, clef: 'treble', alignCenter: !!it.wholeMeasure } as never);
       } else {
@@ -163,6 +164,7 @@ function build(view: MeasureView, beat: number, len: number, fifths: number, oct
       if (run.length > 1) {
         const b = new Beam(run, !two);
         // Either side of a new clef the notes sit at unrelated heights; a level beam reads better than a steep one.
+        b.renderOptions.maxSlope = 0.13; b.renderOptions.minSlope = -0.13;
         if (turned) b.renderOptions.flatBeams = true;
         beams.push(b);
       }
@@ -187,7 +189,9 @@ function build(view: MeasureView, beat: number, len: number, fifths: number, oct
       for (const mark of marks) {
         for (const code of ARTIC[mark] ?? []) {
           const up = mark === 'fermata' || mark === 'marcato' ? !(two && layerOf(v)) : !below;
-          n.addModifier(new Articulation(code === 'a@a' && !up ? 'a@u' : code).setPosition(up ? ABOVE : BELOW), 0);
+          const a = new Articulation(code === 'a@a' && !up ? 'a@u' : code).setPosition(up ? ABOVE : BELOW);
+          if (code === 'a>') a.setBetweenLines(false); // wide signs stay out of the staff
+          n.addModifier(a, 0);
         }
         if (ORN[mark]) n.addModifier(new Ornament(ORN[mark]!), 0);
       }
@@ -225,8 +229,8 @@ interface Layout {
 function drawSymbols(ctx: RenderContext, o: Layout) {
   const left = o.boxes[0].points[0].x - 10, right = o.boxes[o.boxes.length - 1].x1 - 6;
   const font = (family: string, size: number, italic = false, bold = false) => ctx.setFont(family, size, bold ? 'bold' : 'normal', italic ? 'italic' : 'normal');
-  const say = (t: string, x: number, y: number, size = 11, bold = false) => { font('Academico, serif', size, !bold, bold); ctx.fillText(t, x, y); return ctx.measureText(t).width; };
-  const glyph = (g: string, x: number, y: number, size = 28) => { font('Bravura', size); ctx.fillText(g, x, y); };
+  const say = (t: string, x: number, y: number, size = 11, bold = false) => { font('Edwin, serif', size, !bold, bold); ctx.fillText(t, x, y); return ctx.measureText(t).width; };
+  const glyph = (g: string, x: number, y: number, size = 28) => { font('Leland', size); ctx.fillText(g, x, y); };
   const stroke = (pts: [number, number][], dash = false) => {
     ctx.setLineWidth(1.2); ctx.setLineDash(dash ? [5, 4] : []);
     ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke(); ctx.setLineDash([]);
@@ -237,7 +241,7 @@ function drawSymbols(ctx: RenderContext, o: Layout) {
   const dynAt = new Map<string, number>(), words: number[] = [];
   for (const p of o.spots.values()) {
     if (p.ev.dyn) { const y = o.down(staffOf(p.v), 'dyn'); glyph(DYN_GLYPH[p.ev.dyn], p.x - 8, y); dynAt.set(p.ev.id, 8 + p.ev.dyn.length * 9); }
-    if (p.ev.aTempo) { font('Academico, serif', 12, true); const x = Math.min(p.x - 6, right - ctx.measureText('a tempo').width); words.push(x); say('a tempo', x, o.up(0, 'words'), 12); }
+    if (p.ev.aTempo) { font('Edwin, serif', 12, true); const x = Math.min(p.x - 6, right - ctx.measureText('a tempo').width); words.push(x); say('a tempo', x, o.up(0, 'words'), 12); }
   }
 
   for (const l of o.lines) {
@@ -283,7 +287,7 @@ function drawSymbols(ctx: RenderContext, o: Layout) {
       say(starts ? g.n + '.' : `(${g.n}.)`, a.x0 + 8, y + 14, 11, true);
     } else if (box && g.kind === 'segno') glyph('\uE047', box.x0 + 2, o.up(0, 'nav') + 2, 21);
     else if (box && g.kind === 'coda') glyph('\uE048', box.x0 + 2, o.up(0, 'nav') + 2, 21);
-    else if (box && JUMPS[g.kind]) { font('Academico, serif', 12, false, true); say(JUMPS[g.kind], box.x1 - 4 - ctx.measureText(JUMPS[g.kind]).width, o.up(0, 'nav'), 12, true); }
+    else if (box && JUMPS[g.kind]) { font('Edwin, serif', 12, false, true); say(JUMPS[g.kind], box.x1 - 4 - ctx.measureText(JUMPS[g.kind]).width, o.up(0, 'nav'), 12, true); }
   }
   ctx.restore();
 }
@@ -321,7 +325,7 @@ function slur(ctx: RenderContext, o: Layout, l: Placed, a: Spot | undefined, b: 
   const c1 = x1 + (x2 - x1) * 0.28, c2 = x1 + (x2 - x1) * 0.72;
   ctx.beginPath(); ctx.moveTo(x1, y1);
   ctx.bezierCurveTo(c1, y1 + dir * h, c2, y2 + dir * h, x2, y2);
-  ctx.bezierCurveTo(c2, y2 + dir * (h - 2.6), c1, y1 + dir * (h - 2.6), x1, y1);
+  ctx.bezierCurveTo(c2, y2 + dir * (h - 3.2), c1, y1 + dir * (h - 3.2), x1, y1);
   ctx.closePath(); ctx.fill();
 }
 
@@ -374,7 +378,7 @@ export class ScoreView {
         const b = build(view, beatLen(time), st[m + 1] - st[m], fifths, octaves);
         min = Math.max(104, b.formatter.preCalculateMinTotalWidth(b.voices) * 1.15 + 24);
         // That is roomy. A measure that fills a line on its own can go closer before it has to shrink.
-        if (page) { b.formatter.format(b.voices, min); min = Math.max(view.voices.some((x) => x.some((i) => i.kind === 'note')) ? 112 : 84, Math.min(b.formatter.getMinTotalWidth() * 1.45 + 26, b.formatter.getMinTotalWidth() * 1.13 + 90)); }
+        if (page) { b.formatter.format(b.voices, min); min = Math.max(view.voices.some((x) => x.some((i) => i.kind === 'note')) ? 124 : 96, Math.min(b.formatter.getMinTotalWidth() * 1.55 + 30, b.formatter.getMinTotalWidth() * 1.13 + 96)); }
         else if (min > 500) { b.formatter.format(b.voices, min); this.tights.set(key, b.formatter.getMinTotalWidth() * 1.25 + 24); }
         this.widths.set(key, min);
       }
@@ -389,7 +393,7 @@ export class ScoreView {
       const fifths = Math.abs(at(s.keys, m).fifths);
       return (first ? 42 + fifths * 10 : s.keys.some((k) => k.m === m) ? 14 + fifths * 10 : 0) + (s.times.some((t) => t.m === m) ? 28 : 0) + (s.signs?.some((x) => x.m === m && /^repeat/.test(x.kind)) ? 20 : 0) + (staves.some((x) => endClef(prep, m, x.i)) ? 24 : 0);
     };
-    const room = (m: number) => width - 34 - nameRoom(s, m === 0);
+    const room = (m: number) => width - 34 - nameRoom(s, m === 0, page);
     if (page) lines.push(...evenLines(s.measures, (m, first) => prep[m].min + head(m, first), room));
     else for (let m = 0; m < s.measures; ) {
       let w = 0, to = m;
@@ -504,8 +508,8 @@ export class ScoreView {
     }));
     if (page) staves.forEach(({ i }) => { if (under[i].length) lo[i] = Math.max(line(i, 'slur') ? 5 : 3, ...marked[i].map((x, q) => (x ? (deep[q]?.[i] ?? 0) + 0.8 : 0))); });
     // On paper a tempo mark only has to clear the notes under it, not the highest one on the line.
-    const plainTempo = page && over[0].join() === 'words' && !words, under0 = plainTempo ? Math.max(0, ...s.tempos.filter((x) => x.m >= from && x.m < to).map((x) => tall[x.m - from]?.[0] ?? 0)) : hi[0];
-    const clear = Math.max(12, under0 * 5 + (page ? 11 : 14));
+    const plainTempo = page && over[0].join() === 'words' && !words && !line(0, 'slur'), under0 = plainTempo ? Math.max(0, ...s.tempos.filter((x) => x.m >= from && x.m < to).map((x) => tall[x.m - from]?.[0] ?? 0)) : hi[0];
+    const clear = Math.max(12, under0 * 5 + (page ? 11 : 14) + (line(0, 'slur') ? 8 : 0));
     /** How far the staff above hangs down plus how far this one reaches up. */
     const between = (i: number) => {
       const tabbed = !!tabTop[i - 1], n = tabbed ? 0 : under[i - 1].length;
@@ -531,7 +535,7 @@ export class ScoreView {
     /** Baseline for a row of symbols; rows are numbered outward from the staff. */
     const up = (i: number, n: string) => rows[i].y - (i ? Math.max(10, hi[i] * 5 + 12) : clear) - over[i].indexOf(n) * ROW;
     const down = (i: number, n: string) => rows[i].y + 40 + lo[i] * 5 + (i === end && !tabTop[i] ? 22 : 20) + under[i].indexOf(n) * ROW;
-    const indent = nameRoom(s, from === 0);
+    const indent = nameRoom(s, from === 0, page);
 
     const alone = to - from === 1, mins = prep.slice(from, to).map((p, i) => ((alone && this.tights.get(p.key)) || p.min) + head(from + i, i === 0)), total = mins.reduce((a, b) => a + b, 0);
     // A measure too full for the page is drawn wider and then shrunk to fit.
@@ -571,9 +575,14 @@ export class ScoreView {
         return stave;
       });
       const tempo = s.tempos.find((t) => t.m === m);
-      if (tempo) staffs[0].setTempo({ duration: 'q', bpm: tempo.bpm }, -(rows[0].y - up(0, 'words')));
       Stave.formatBegModifiers(staffs);
       for (const stv of staffs) stv.setContext(ctx).draw();
+      if (tempo) {
+        // Over the time signature when there is one, else over the first beat.
+        const tx = i === 0 && !s.times.some((q) => q.m === m) ? staffs[0].getNoteStartX() - 4 : i === 0 ? staffs[0].getNoteStartX() - 26 : x + 4, ty = up(0, 'words');
+        ctx.save(); ctx.setFillStyle('currentColor'); ctx.setFont('Leland', 22); ctx.fillText('\uECA5', tx, ty); const w = ctx.measureText('\uECA5').width;
+        ctx.setFont('Edwin, serif', 16.5, 'bold'); ctx.fillText(`= ${tempo.bpm}`, tx + w + 5, ty); ctx.restore();
+      }
       const here = (...k: string[]) => signs.some((x) => x.m === m && k.includes(x.kind));
       const last = here('repeatEnd', 'final') || (m === s.measures - 1 && !here('double')) ? 'boldDoubleRight' : here('double') ? 'thinDouble' : 'singleRight';
       if (i === 0 && staves.length > 1) new StaveConnector(staffs[0], staffs[staffs.length - 1]).setType('singleLeft').setContext(ctx).draw();
@@ -585,11 +594,11 @@ export class ScoreView {
       }
       if (i === 0 && partsOf(s).length > 1) for (const g of groups) {
         const words = partName(s, g[0].pi, from > 0), mid = (rows[g[0].i].y + rows[g[g.length - 1].i].end) / 2;
-        ctx.save(); ctx.setFont('Academico, serif', from ? 11 : 13); ctx.setFillStyle('currentColor');
+        ctx.save(); ctx.setFont('Edwin, serif', from ? 11 : 13); ctx.setFillStyle('currentColor');
         const two = wrapName(words); two.forEach((t, n) => ctx.fillText(t, left - (g.length > 1 ? 21 : 14) - ctx.measureText(t).width, mid + 4 + (n - (two.length - 1) / 2) * 14)); ctx.restore();
       }
       if (i === 0 && m > 0) {
-        ctx.save(); if (page) { ctx.setFont('Academico, serif', 14); ctx.setFillStyle('currentColor'); } else { ctx.setFont('system-ui, sans-serif', 11); ctx.setFillStyle('#7b7f86'); }
+        ctx.save(); if (page) { ctx.setFont('Edwin, serif', 12.5, 'normal', 'italic'); ctx.setFillStyle('currentColor'); } else { ctx.setFont('system-ui, sans-serif', 11); ctx.setFillStyle('#7b7f86'); }
         ctx.fillText(String(m + 1), page ? x : x + 2, rows[0].y - 17); ctx.restore();
       }
 
@@ -619,7 +628,7 @@ export class ScoreView {
         if (ty && it.first) hs.forEach((h) => {
           const f = tab.get(noteKey(it.ev!.id, h.p)); if (!f || h.tieFrom) return;
           const t = f.string < 0 ? '?' : String(f.fret), q = staves[staffOf(v)], open = stringsOf(q.part)!, string = f.string >= 0 ? f.string : h.p < Math.min(...open) ? open.length - 1 : 0, y = ty + string * TAB_GAP;
-          ctx.save(); ctx.setFont('Academico, serif', 12.5, 'bold');
+          ctx.save(); ctx.setFont('Edwin, serif', 12.5, 'bold');
           const tw = ctx.measureText(t).width;
           gaps.push({ k: staffOf(v), string, a: nxAbs + 6 - tw / 2 - 1.5, b: nxAbs + 6 + tw / 2 + 1.5 });
           ctx.setFillStyle(h.color ?? 'currentColor'); ctx.fillText(t, nxAbs + 6 - tw / 2, y + 4.4); ctx.restore();
@@ -639,6 +648,7 @@ export class ScoreView {
       const tie = (firstNote: StaveNote | null, lastNote: StaveNote | null, pairs: [number, number][], color?: string) => {
         if (!pairs.length) return;
         const q = new StaveTie({ firstNote, lastNote, firstIndexes: pairs.map((x) => x[0]), lastIndexes: pairs.map((x) => x[1]) } as never);
+        Object.assign(q.renderOptions, { cp1: 9, cp2: 14 }); // a little fuller in the middle
         q.setStyle({ fillStyle: color ?? 'currentColor', strokeStyle: color ?? 'currentColor' });
         q.setContext(ctx).draw();
       };
@@ -687,7 +697,7 @@ export class ScoreView {
       for (const g of gaps.filter((q) => q.string === k).sort((p, q) => p.a - q.a)) { run(g.a); from = Math.max(from, g.b); }
       run(x + w);
     }
-    if (first) { bar(x); ctx.setFont('Bravura', n > 4 ? 32 : 30); ctx.fillText(n > 4 ? '\uE06D' : '\uE06E', x + 6, (top + foot) / 2); }
+    if (first) { bar(x); ctx.setFont('Leland', n > 4 ? 32 : 30); ctx.fillText(n > 4 ? '\uE06D' : '\uE06E', x + 6, (top + foot) / 2); }
     if (end) { bar(x + w - 3, 3); bar(x + w - 7); } else bar(x + w - 0.5);
     ctx.restore();
   }

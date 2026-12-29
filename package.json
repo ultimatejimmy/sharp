@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "@fontsource/fredoka": "^6.0.0",
+    "@vexflow-fonts/edwin": "^1.0.1",
+    "@vexflow-fonts/leland": "^1.0.1",
     "lucide-preact": "^1.96.0",
     "preact": "^11.3.0",
     "vexflow": "^5.12.0"
