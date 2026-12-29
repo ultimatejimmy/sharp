@@ -114,7 +114,7 @@ class Store {
     }
     this.emit();
   }
-  create(p: { title: string; composer: string; num: number; den: number; fifths: number; bpm: number; parts?: Part[] }) {
+  create(p: { title: string; composer: string; head?: M.Head; num: number; den: number; fifths: number; bpm: number; parts?: Part[] }) {
     const s = M.newScore(p);
     this.scores = [s, ...this.scores];
     this.open(s); this.write(s);
@@ -185,6 +185,11 @@ class Store {
     this.show(s);
   }
   /** Header text changes are saved but do not fill up undo. */
+  heading(p: Partial<M.Head>) {
+    if (!this.score) return;
+    const { head: _, ...s } = this.score, head = M.tidyHead({ ...this.score.head, ...p });
+    this.show(head ? { ...s, head } : s);
+  }
   retitle(p: { title?: string; composer?: string }) { if (this.score) this.show({ ...this.score, ...p }); }
   get canUndo() { return this.undoStack.length > 0; }
   get canRedo() { return this.redoStack.length > 0; }
@@ -197,7 +202,8 @@ class Store {
     this.review = null; this.stepChord = null;
     const ids = new Map(s.events.map((e) => [e.id, e]));
     this.sel = new Set([...this.sel].filter((k) => { const i = k.lastIndexOf(':'); return ids.get(k.slice(0, i))?.notes.some((n) => n.p === +k.slice(i + 1)); }));
-    this.show({ ...s, title: this.score.title, composer: this.score.composer });
+    const { head: _, ...rest } = s, { title, composer, head } = this.score;
+    this.show({ ...rest, title, composer, ...(head ? { head } : {}) });
     this.steady();
     this.cursor = Math.min(this.cursor, M.measureStarts(s)[s.measures]);
     this.emit();

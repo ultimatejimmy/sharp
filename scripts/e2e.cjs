@@ -41,7 +41,7 @@ function fakeMidi() {
     r.writeHead(200, { 'content-type': TYPES[extname(f)] ?? 'application/octet-stream' }); r.end(readFileSync(f));
   }).listen(0);
   const url = `http://localhost:${server.address().port}/`;
-  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'], env: { ...process.env, LC_ALL: 'C.UTF-8' } });
 
   async function start(opts = {}, title = 'Test piece', inst = '') {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: true, ...opts });
@@ -322,7 +322,7 @@ function fakeMidi() {
       const over = await page.evaluate(() => [...document.querySelectorAll('.system')].map((q) => { const r = q.getBoundingClientRect(); return Math.max(...[...q.querySelectorAll('svg text, svg path')].map((t) => t.getBoundingClientRect().right)) - r.right; }));
       assert.ok(over.every((x) => x < 1), 'music runs off the page: ' + over);
       await page.evaluate(() => { window.print = () => { window.printed = true; }; });
-      await page.getByRole('button', { name: 'Print or export' }).click(); await page.getByRole('button', { name: 'Print or save as PDF' }).click();
+      await page.getByRole('button', { name: 'Print or export' }).click(); await page.getByRole('button', { name: 'Print', exact: true }).click();
       await page.waitForFunction(() => window.printed); const pdf = await page.pdf({ preferCSSPageSize: true });
       await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
       await page.getByRole('button', { name: 'All arrangements' }).click(); await shot(page, 'library');
@@ -337,6 +337,40 @@ function fakeMidi() {
       await anyFile.setInputFiles({ name: 'song.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('ID3 not really music') });
       await page.getByText(/sound recording/).waitFor(); await page.waitForTimeout(250); await shot(page, 'import-refused');
       await page.getByRole('button', { name: 'OK' }).click();
+      return errors;
+    },
+    async heading() {
+      const { page, errors } = await start({}, 'Main theme');
+      await page.getByRole('button', { name: /^Edit title/ }).click(); const box = page.getByRole('dialog');
+      for (const [k, v] of [['Subtitle', 'From the movie'], ['Composer', 'C. Major'], ['Arranged by', 'A. Player'], ['Words by', 'W. Riter'], ['Notes for the player', 'Play it slowly, with plenty of pedal.\nRepeat if you like.'], ['Copyright, at the foot of the page', '© A. Player']]) await box.getByLabel(k, { exact: true }).fill(v);
+      await shot(page, 'heading-sheet'); await box.getByRole('button', { name: 'Done' }).click();
+      let s = await saved(page); assert.equal(s.composer, 'C. Major'); assert.deepEqual(s.head, { subtitle: 'From the movie', arranger: 'A. Player', lyricist: 'W. Riter', notes: 'Play it slowly, with plenty of pedal.\nRepeat if you like.', copyright: '© A. Player' });
+      for (const t of ['From the movie', 'C. Major', 'Arranged by A. Player', 'Words by W. Riter', '© A. Player']) await page.locator('.paper').getByText(t, { exact: true }).waitFor();
+      await page.evaluate(() => playPhrase([[72, 1], [74, 1], [76, 2]], 120)); await written(page); await page.getByRole('button', { name: 'Undo' }).click(); s = await saved(page); assert.equal(s.head.arranger, 'A. Player');
+      await page.getByRole('button', { name: 'Redo' }).click(); await shot(page, 'heading');
+      await page.getByRole('button', { name: 'Print or export' }).click(); const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save as PDF' }).click()]); if (shots) require('node:fs').copyFileSync(await d.path(), join(shots, 'heading.pdf'));
+      await page.getByRole('button', { name: 'All arrangements' }).click(); await page.setInputFiles('input[type=file]', { name: 'b.pdf', mimeType: 'application/pdf', buffer: readFileSync(await d.path()) }); await page.getByRole('button', { name: 'Show the score' }).click();
+      const b = await saved(page); assert.equal(b.title, 'Main theme'); assert.equal(b.composer, 'C. Major'); assert.equal(b.head.subtitle, 'From the movie'); assert.equal(b.head.arranger, 'A. Player');
+      return errors;
+    },
+    async pdf() {
+      const { page, errors } = await start({}, 'Étude for a very long evening with far too many words in its title to fit on one line');
+      await page.evaluate(() => playPhrase([[72, 1], [74, .5], [76, .5], [79, 1], [76, 1], [77, 2], [72, 2]], 120)); await written(page);
+      await page.getByRole('button', { name: 'Add 4 measures' }).click();
+      const open = () => page.getByRole('button', { name: 'Print or export' }).click();
+      const save = async () => { await open(); const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save as PDF' }).click()]); await page.getByText('PDF saved').waitFor(); return { name: d.suggestedFilename(), path: await d.path() }; };
+      const a = await save(), raw = readFileSync(a.path, 'latin1'), was = await saved(page);
+      assert.match(a.name, /^Étude .*\.pdf$/); assert.ok(raw.startsWith('%PDF-1.5') && raw.trimEnd().endsWith('%%EOF')); assert.match(raw, /\/Count 1\b/);
+      // Every object is where the index says it is.
+      const at = +raw.match(/startxref\n(\d+)/)[1]; assert.equal(raw.slice(at, at + 4), 'xref');
+      [...raw.slice(at).matchAll(/^(\d{10}) 00000 n/gm)].forEach((m, i) => assert.ok(raw.slice(+m[1]).startsWith(`${i + 1} 0 obj`), 'object ' + (i + 1)));
+      // Letters the built-in shapes lack must not stop it.
+      await page.getByLabel('Title', { exact: true }).fill('千と千尋の神隠し'); await page.getByLabel('Title', { exact: true }).blur(); const jp = await save(); assert.match(readFileSync(jp.path, 'latin1'), /Subtype\/Image/);
+      if (shots) for (const [n, f] of [['own', a], ['own-jp', jp]]) require('node:fs').copyFileSync(f.path, join(shots, n + '.pdf'));
+      // It opens again with the same music in it.
+      await page.getByRole('button', { name: 'All arrangements' }).click(); await page.setInputFiles('input[type=file]', { name: 'back.pdf', mimeType: 'application/pdf', buffer: readFileSync(a.path) });
+      await page.getByRole('button', { name: 'Show the score' }).click(); const back = await saved(page);
+      assert.deepEqual(lane(back, 0), lane(was, 0)); assert.deepEqual(back.events.map((e) => e.notes[0].p), was.events.map((e) => e.notes[0].p)); assert.equal(back.measures, was.measures);
       return errors;
     },
     async sizes() {
@@ -431,9 +465,9 @@ function fakeMidi() {
       const h = await page.evaluate(() => heard); assert.ok(h.some((x) => x.loop) && h.some((x) => x.loop === false) && !h.some((x) => x.tone), 'flute and piano together: ' + JSON.stringify(h));
       await page.getByRole('button', { name: 'Stop' }).click();
       await reachable(page, 'band'); await shot(page, 'band');
-      await page.getByRole('button', { name: 'Print or export' }).click(); await page.getByLabel('Print', { exact: true }).selectOption({ label: 'Only Flute' });
+      await page.getByRole('button', { name: 'Print or export' }).click(); await page.getByLabel('Include', { exact: true }).selectOption({ label: 'Only Flute' });
       await page.evaluate(() => { window.print = () => { window.rows = document.querySelector('.ink').querySelectorAll('.vf-clef').length; }; });
-      await page.getByRole('button', { name: 'Print or save as PDF' }).click(); await page.waitForFunction(() => window.rows !== undefined); assert.equal(await page.evaluate(() => window.rows), 1);
+      await page.getByRole('button', { name: 'Print', exact: true }).click(); await page.waitForFunction(() => window.rows !== undefined); assert.equal(await page.evaluate(() => window.rows), 1);
       return errors;
     },
     async offline() {

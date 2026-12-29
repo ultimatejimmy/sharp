@@ -53,7 +53,8 @@ header{display:flex;align-items:center;gap:8px;min-height:60px;padding:max(6px,e
 .btn.midi svg{color:var(--mu)}.btn.midi.on svg{color:var(--ac)}.btn.midi.off,.btn.midi.none,.btn.midi.denied{border-color:var(--mark)}
 .scroller{flex:1;overflow:auto;padding:12px;min-height:0}
 .paper{background:var(--sf);border:1px solid var(--bd);border-radius:16px;padding:22px 12px 40px;max-width:1500px;margin:auto;min-height:100%}
-.heading{text-align:center;margin-bottom:6px}.heading p{color:var(--mu)}
+.heading{text-align:center;margin-bottom:6px}.heading p{color:var(--mu)}.heading{cursor:pointer;position:relative}.heading .sub{font-size:19px}.heading .edit{margin:6px 0 2px;color:var(--mu);font-size:15px}.heading .edit svg{width:17px}.names{display:flex;justify-content:space-between;gap:20px;padding:4px 24px 0}.names p{display:flex;flex-direction:column}.names p+p{text-align:right}.heading .notes{text-align:left;white-space:pre-line;padding:4px 24px 0;overflow-wrap:anywhere}.rights{text-align:center;color:var(--mu);font-size:14px;padding:4px 0 10px}
+.stack textarea{font:inherit;font-weight:400;color:inherit;background:var(--bg);border:1px solid var(--edge);border-radius:8px;padding:10px 12px;resize:vertical}
 /* Pinching the page itself could leave it stuck, blown up. In the music a pinch changes the size of the music instead. */
 html{touch-action:pan-x pan-y;-webkit-tap-highlight-color:transparent}
 .more{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;padding:6px 0 14px}
@@ -91,5 +92,5 @@ html{touch-action:pan-x pan-y;-webkit-tap-highlight-color:transparent}
 @media(max-height:620px){.board{height:96px}.paper{padding-top:10px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 @page{margin:12mm}
-@media print{:root{color-scheme:light!important}html,body,#root,.editor{height:auto;display:block;background:#fff}.editor header,.dock,.zoom,.more,.toast,.overlay,dialog{display:none!important}.scroller{overflow:visible;padding:0}.paper{border:0;padding:0;border-radius:0;background:#fff}.system{content-visibility:visible;break-inside:avoid;height:auto!important}.ink{height:auto}.ink svg{height:auto!important}}
+@media print{:root{color-scheme:light!important}html,body,#root,.editor{height:auto;display:block;background:#fff}.editor header,.dock,.zoom,.more,.heading .edit,.toast,.overlay,dialog{display:none!important}.scroller{overflow:visible;padding:0}.paper{border:0;padding:0;border-radius:0;background:#fff}.system{content-visibility:visible;break-inside:avoid;height:auto!important}.ink{height:auto}.ink svg{height:auto!important}}
 .import{width:100%}.notes{margin:0;padding-left:20px;display:grid;gap:8px}

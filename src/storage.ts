@@ -1,5 +1,5 @@
 import { INSTRUMENTS } from './instruments';
-import { DYNS, LINES, MARKS, MAX_STAVES, SIGNS, layout, staffOf, tidyClefs, type Part, type Score } from './model';
+import { DYNS, LINES, MARKS, MAX_STAVES, SIGNS, layout, staffOf, tidyClefs, tidyHead, type Part, type Score } from './model';
 
 const open = () => new Promise<IDBDatabase>((ok, no) => {
   const r = indexedDB.open('sharp', 1);
@@ -38,6 +38,8 @@ export function parseBackup(text: string): Score[] {
   });
   // Symbols from a damaged or newer file are dropped rather than trusted.
   for (const s of ok) {
+    if (typeof s.composer !== 'string') s.composer = '';
+    if (s.head) { s.head = tidyHead(s.head); if (!s.head) delete s.head; }
     for (const e of s.events) {
       if (e.marks) e.marks = Array.isArray(e.marks) ? e.marks.filter((m) => MARKS.includes(m)) : undefined;
       if (e.dyn && !DYNS.includes(e.dyn)) delete e.dyn;

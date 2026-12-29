@@ -1,5 +1,5 @@
 // The last step for every importer: put notes in voices, hang symbols on them.
-import { layout, newScore, staffOf, tidyClefs, uid, type ClefChange, type Dyn, type Ev, type KeySig, type Line, type LineKind, type Note, type Part, type Score, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
+import { layout, newScore, staffOf, tidyClefs, tidyHead, uid, type ClefChange, type Dyn, type Ev, type Head, type KeySig, type Line, type LineKind, type Note, type Part, type Score, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
 import { spell } from '../notate';
 import { joinTies, seat, settle, type Loose } from './tidy';
 
@@ -8,14 +8,14 @@ export interface Imported { score: Score; notes: string[] }
 export interface Mark0 { t: number; staff: number; any?: boolean }
 export interface Span0 extends Mark0 { kind: LineKind; end?: number }
 export interface Parts {
-  title: string; composer: string; measures: number; parts?: Part[];
+  title: string; composer: string; head?: Head; measures: number; parts?: Part[];
   times: TimeSig[]; keys: KeySig[]; tempos: Tempo[]; signs: Sign[]; clefs: ClefChange[];
   raws: Loose[]; dyns: (Mark0 & { dyn: Dyn })[]; spans: Span0[]; aTempos: Mark0[]; slurs: { a: string; b: string }[];
 }
 
 export function assemble(x: Parts): { score: Score; lost: number; odd: number[] } {
   const { events, lost, as } = seat(x.raws), { times, keys, tempos, signs } = x;
-  const score = newScore({ title: x.title, composer: x.composer, measures: x.measures, parts: x.parts });
+  const score = newScore({ title: x.title, composer: x.composer, head: tidyHead(x.head), measures: x.measures, parts: x.parts });
   score.times = times.length ? times : score.times;
   score.keys = keys[0]?.m === 0 ? keys : [{ m: 0, fifths: 0 }, ...keys];
   score.tempos = tempos[0]?.m === 0 ? tempos : [{ m: 0, bpm: 100 }, ...tempos];

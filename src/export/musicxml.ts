@@ -48,9 +48,12 @@ export function toMusicXML(s: Score): string {
   }).join('');
   // Which instruments show tab, and their tuning, for when the file comes back here.
   const tabs = parts.flatMap((p, i) => (p.tab || p.tuning ? [`P${i + 1}:${p.tab ? 1 : 0}:${esc(p.tuning ?? '')}`] : [])).join(' ');
+  const h = s.head ?? {}, made = ([['composer', s.composer], ['arranger', h.arranger], ['lyricist', h.lyricist]] as [string, string | undefined][]).filter((x): x is [string, string] => !!x[1]);
+  // Apps read a subtitle from here, and then expect to find everything else here as well.
+  const credits = h.subtitle ? ([['title', s.title], ['subtitle', h.subtitle], ...made, ['rights', h.copyright]] as [string, string | undefined][]).filter((x) => x[1]).map(([k, v]) => `<credit page="1"><credit-type>${k}</credit-type><credit-words${k === 'title' || k === 'subtitle' || k === 'rights' ? ' justify="center"' : k === 'lyricist' ? '' : ' justify="right"'}>${esc(v!)}</credit-words></credit>`).join('') : '';
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
-<score-partwise version="4.0"><work><work-title>${esc(s.title)}</work-title></work><identification>${s.composer ? `<creator type="composer">${esc(s.composer)}</creator>` : ''}<encoding><software>Sharp</software></encoding>${tabs ? `<miscellaneous><miscellaneous-field name="tab">${tabs}</miscellaneous-field></miscellaneous>` : ''}</identification><part-list>${list}</part-list>
+<score-partwise version="4.0"><work><work-title>${esc(s.title)}</work-title></work><identification>${made.map(([k, v]) => `<creator type="${k}">${esc(v)}</creator>`).join('')}${h.copyright ? `<rights>${esc(h.copyright)}</rights>` : ''}<encoding><software>Sharp</software></encoding>${tabs || h.notes ? `<miscellaneous>${tabs ? `<miscellaneous-field name="tab">${tabs}</miscellaneous-field>` : ''}${h.notes ? `<miscellaneous-field name="notes">${esc(h.notes)}</miscellaneous-field>` : ''}</miscellaneous>` : ''}</identification>${credits}<part-list>${list}</part-list>
 ${parts.map((_, i) => `<part id="P${i + 1}">\n${partXml(s, st, views, staves.filter((x) => x.pi === i), dirs, tab)}\n</part>`).join('\n')}</score-partwise>
 `;
 }

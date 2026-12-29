@@ -2,7 +2,7 @@
 // notation apps), as opposed to a scan. It goes from positions on the page to music:
 // staves, measures, chords, lengths, and then who starts when.
 import { guessInstrument, instrument } from '../instruments';
-import { DYNS, PPQ, layout, measureLen, partName, uid, type ClefChange, type Dyn, type KeySig, type LineKind, type Mark, type Part, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
+import { DYNS, PPQ, layout, measureLen, partName, uid, whoIsWho, type ClefChange, type Head as Top, type Dyn, type KeySig, type LineKind, type Mark, type Part, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
 import { keyAlter } from '../notate';
 import { assemble, isATempo, jumpFrom, lineFrom, written, type Imported, type Mark0, type Span0 } from './assemble';
 import { BY_CODE, recognise } from './glyphs';
@@ -81,7 +81,7 @@ function findStaves(shapes: Shape[]): { staves: Staff[]; sp: number } {
 /** few: the lines do not all have the same staves, so only follow the piano (or the top ones). */
 export function fromPages(pages: Page[], name = '', few = false): Imported {
   const systems: Sys[] = [], odd = new Set<number>(), strange = new Set<number>(), notes: string[] = [];
-  let forOrgan = false, title = '', composer = '', sp = 0, time = { num: 4, den: 4 }, fifths = 0, clef: number[] = [], m = 0, base = 0, dropped = 0, uses: number[] | null = null, extra = false, shown: number | null = null;
+  let forOrgan = false, title = '', composer = '', head: Top = {}, sp = 0, time = { num: 4, den: 4 }, fifths = 0, clef: number[] = [], m = 0, base = 0, dropped = 0, uses: number[] | null = null, extra = false, shown: number | null = null;
   const miscount: number[] = [];
   const clefAt: number[] = [];
   const times: TimeSig[] = [], keys: KeySig[] = [], tempos: Tempo[] = [], signs: Sign[] = [], own: number[] = [], clefs: ClefChange[] = [];
@@ -138,7 +138,12 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
       const big = [...above].sort((a, b) => b.size - a.size)[0];
       if (big && big.size > sp * 2.4) {
         title = above.filter((t) => Math.abs(t.size - big.size) < 0.2).map((t) => t.s).join(' ');
-        composer = above.filter((t) => t.size < big.size * 0.8 && t.x1 > stafs[0].x1 - sp * 2 && t.x0 > page.width * 0.4 && !/[=♩]/.test(t.s)).sort((a, b) => a.y - b.y).map((t) => t.s).join(', ');
+        // Printed music puts names at the right, a subtitle in the middle and notes for the player at the left.
+        const small = above.filter((t) => t.size < big.size * 0.8 && !/[=♩]/.test(t.s)).sort((a, b) => a.y - b.y), names = small.filter((t) => t.x1 > stafs[0].x1 - sp * 2 && t.x0 > page.width * 0.4);
+        const mid = small.filter((t) => !names.includes(t) && /[^\W\d_]{2}/u.test(t.s) && Math.abs((t.x0 + t.x1) / 2 - page.width / 2) < page.width * 0.03 && t.y > big.y - big.size), low = Math.max(0, ...names.map((t) => t.y));
+        const notes = small.filter((t) => !names.includes(t) && !mid.includes(t) && t.x0 < stafs[0].x0 + sp * 6 && t.s.length > 11 && t.y <= low + 1 && t.y > big.y);
+        const who = whoIsWho(names.map((t) => t.s)); composer = who.composer;
+        head = { arranger: who.arranger, lyricist: who.lyricist, subtitle: mid.map((t) => t.s).join(' '), notes: notes.map((t) => t.s).join('\n') };
       }
     }
     // Where a note sits decides its staff, but far from any only the little extra lines tell.
@@ -557,7 +562,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
       raws.push({ id: c.id, staff: row, rank: c.voice, start, dur, notes: ns, ...(c.tuplet === 2 || c.tuplet === 4 ? { duplet: true } : {}), ...(marksOf(c.marks)), ...(grace.length ? { grace: { notes: grace.slice(0, 8), slash } } : {}) });
     }
   }
-  const { score, lost, odd: near } = assemble({ title: title || name || 'Untitled', composer, measures: m, parts, times, keys, tempos, signs, clefs, raws, dyns, spans, aTempos, slurs });
+  const { score, lost, odd: near } = assemble({ title: title || name || 'Untitled', composer, head, measures: m, parts, times, keys, tempos, signs, clefs, raws, dyns, spans, aTempos, slurs });
 
   const pages1 = (l: number[], text: string) => { if (l.length) notes.push(text.replace('#', list(l))); };
   pages1([...odd].sort((a, b) => a - b), 'Please check #. The rhythm on the page didn\'t quite add up there.');

@@ -12,7 +12,8 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 - **Clef changes** (treble, bass, alto) on any staff, for a few notes or from a point onward.
 - **Tempo, key and time signature** anywhere, note colors, copy and paste, undo.
 - **Import** PDFs exported from flat.io, MuseScore and similar apps (real notation, not scans), plus MusicXML and MIDI, with all their instruments. It tells you which measures to double-check.
-- **Export** to PDF (through Print), MusicXML and MIDI.
+- **Top of the page:** title, subtitle, composer, arranger, words, notes for the player and copyright.
+- **Export** to PDF, MusicXML and MIDI, or print.
 
 Not there yet: drums and other unpitched percussion, chord symbols, guitar bends and slides. Clarinet, saxophone, trumpet and other transposing instruments are written at the pitch they sound.
 
@@ -25,6 +26,8 @@ Notes live on a plain timeline (`src/model.ts`). Written notation is worked out 
 Import is in `src/import`: `pdf.ts` pulls shapes and characters out of the file, `glyphs.ts` names the music symbols, `page.ts` works out staves, chords and symbols from their positions, `timing.ts` finds the rhythm that makes each measure add up, and `assemble.ts` builds the score.
 
 Instruments are listed in `src/instruments.ts`. A score has a list of parts, and `layout()` in `src/model.ts` turns that into staves. `src/tab.ts` picks strings and frets. Sounds in `public/sounds` are small files of looped recordings, fetched the first time an instrument is used and kept for offline use.
+
+`src/export/pdf.ts` writes PDF files itself from the drawn page. The letter and music shapes it uses are in `src/export/outlines.json`, made by `scripts/outlines.py` from Bravura and Academico (SIL Open Font License).
 
 ## Development
 

@@ -56,11 +56,36 @@ export interface Tempo { m: number; bpm: number } // quarter notes per minute
 export interface ClefChange { t: number; staff: number; clef: Clef }
 /** One instrument in the score. staves: when it has more or fewer than usual, like an organ without pedals. */
 export interface Part { inst: string; name?: string; staves?: number; tab?: boolean; tuning?: string; level?: number }
+/** What else is written at the top of the page, and the copyright line at its foot. */
+export interface Head { subtitle?: string; arranger?: string; lyricist?: string; notes?: string; copyright?: string }
+export const HEAD = ['subtitle', 'arranger', 'lyricist', 'notes', 'copyright'] as const;
+/** The names to the left and right above the music. "Arranged by" is added unless it was typed. */
+export function bylines(s: { composer: string; head?: Head }): { left: string[]; right: string[] } {
+  const { arranger: a, lyricist: l } = s.head ?? {};
+  return { left: l ? [/^(words|lyrics|text)\b/i.test(l) ? l : 'Words by ' + l] : [], right: [s.composer, a ? (/^arr(\.|anged|angement)/i.test(a) ? a : 'Arranged by ' + a) : ''].filter(Boolean) };
+}
+/** Sorts names found in someone else's file: "Arranged by" and "Words by" go to their own places. */
+export function whoIsWho(lines: string[]): { composer: string; arranger?: string; lyricist?: string } {
+  const out = { composer: [] as string[], arranger: [] as string[], lyricist: [] as string[] };
+  for (const t of lines.flatMap((x) => x.split(/,\s*(?=arr(?:\.|anged)\s)/i))) {
+    const a = t.match(/^arr(?:\.|anged)\s*(?:by\s+)?:?\s*(.+)/i), w = t.match(/^(?:words|lyrics|text)\s*(?:by\s+|:\s*)(.+)/i), c = t.match(/^(?:music|composed)\s*(?:by\s+|:\s*)(.+)/i);
+    if (a) out.arranger.push(a[1]); else if (w) out.lyricist.push(w[1]); else out.composer.push(c ? c[1] : t);
+  }
+  const one = (l: string[]) => l.map((x) => x.trim()).filter(Boolean).join(', ').slice(0, 200) || undefined;
+  return { composer: one(out.composer) ?? '', arranger: one(out.arranger), lyricist: one(out.lyricist) };
+}
+/** Only what has something in it, or nothing at all. */
+export function tidyHead(h?: Head): Head | undefined {
+  const out: Head = {}; for (const k of HEAD) { const v = h?.[k]; if (typeof v === 'string' && v.trim()) out[k] = v.trim().slice(0, k === 'notes' ? 1000 : 200); }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export interface Score {
   format: 1;
   id: string;
   title: string;
   composer: string;
+  head?: Head;
   measures: number;
   times: TimeSig[];
   keys: KeySig[];
@@ -172,6 +197,7 @@ export function newScore(p: Partial<Score> & { num?: number; den?: number; fifth
     keys: [{ m: 0, fifths: p.fifths ?? 0 }],
     tempos: [{ m: 0, bpm: p.bpm ?? 100 }],
     events: [],
+    ...(tidyHead(p.head) ? { head: tidyHead(p.head) } : {}),
     ...(p.parts && plainParts(p.parts) ? { parts: p.parts } : {}),
     created: now,
     updated: now,

@@ -1,6 +1,6 @@
 // Reads MusicXML, the format flat.io, MuseScore and the rest use to swap scores.
 import { INSTRUMENTS, TUNINGS, guessInstrument, instrument, type Instrument } from '../instruments';
-import { DYNS, MAX_STAVES, PPQ, measureLen, partName, type Part, uid, type ClefChange, type Dyn, type KeySig, type Mark, type Note, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
+import { DYNS, MAX_STAVES, PPQ, measureLen, partName, whoIsWho, type Part, uid, type ClefChange, type Dyn, type KeySig, type Mark, type Note, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
 import { assemble, isATempo, jumpFrom, lineFrom, written, type Imported, type Mark0, type Span0 } from './assemble';
 import { list, timeFor, type Loose } from './tidy';
 import { all, numOf, one, parseXml, textOf, type El } from './xml';
@@ -221,7 +221,10 @@ export function fromMusicXML(text: string, name = ''): Imported {
   }
   // When every part says "rit." it still only slows down once.
   const once = new Set<string>(), heard = spans.filter((q) => { if (q.kind !== 'rit' && q.kind !== 'accel') return true; const k = q.kind + q.t; return !once.has(k) && !!once.add(k); });
-  const { score, lost, odd } = assemble({ parts: score0, title: title(root, name), composer: textOf(all(one(root, 'identification'), 'creator').find((c) => c.attr.type === 'composer')), measures: count, times, keys, tempos, signs, clefs, raws: raws.map(({ voice: _, src: _2, ...r }) => r), dyns, spans: heard, aTempos, slurs });
+  const ident = one(root, 'identification'), made = (k: string) => all(ident, 'creator').filter((c) => c.attr.type === k).map((c) => c.text.trim()).join(', ');
+  const who = whoIsWho([made('composer')]), words = (k: string) => all(root, 'credit').filter((c) => textOf(c, 'credit-type') === k).map((c) => textOf(c, 'credit-words')).join(' ');
+  const head = { subtitle: words('subtitle'), arranger: made('arranger') || who.arranger, lyricist: made('lyricist') || made('poet') || who.lyricist, copyright: textOf(ident, 'rights'), notes: all(one(ident, 'miscellaneous'), 'miscellaneous-field').find((x) => x.attr.name === 'notes')?.text };
+  const { score, lost, odd } = assemble({ parts: score0, title: title(root, name), composer: who.composer, head, measures: count, times, keys, tempos, signs, clefs, raws: raws.map(({ voice: _, src: _2, ...r }) => r), dyns, spans: heard, aTempos, slurs });
   const drums = seats.filter((x) => !x.pitched), late = seats.filter((x) => x.pitched && !x.fits), said = (l: typeof seats) => l.map((x) => `“${label(x.p)}”`).join(', ');
   if (drums.length) notes.push(`Sharp doesn't have drums, so ${drums.length === 1 ? 'this part was' : 'these parts were'} left out: ${said(drums)}.`);
   if (late.length) notes.push(`There were too many instruments for one score. Left out: ${said(late)}.`);

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { ArrowLeft, Cable, ClipboardPaste, Copy, FileMusic, Pause, Play, Plus, Redo2, Settings, Share, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
+import { ArrowLeft, Cable, ClipboardPaste, Copy, FileMusic, Pause, Printer, Play, Plus, Redo2, Settings, Share, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
 import { store } from '../store';
 import { ScoreView } from '../render';
 import { noteKey, onlyPart, partName, partsOf } from '../model';
@@ -7,6 +7,7 @@ import { toMidi } from '../export/midi';
 import { toMusicXML } from '../export/musicxml';
 import { Sheet, Switch, KeySelect, TempoField, TimeSelect, useStore } from './parts';
 import { Dock } from './Dock';
+import { Heading } from './Heading';
 import { Instruments } from './Instruments';
 import { Keys } from './Keys';
 import { SettingsSheet } from './SettingsSheet';
@@ -64,6 +65,16 @@ export function Editor() {
     const old = document.title; document.title = safeName(score.title + (part >= 0 ? ` (${partName(score, part)})` : ''));
     setTimeout(() => { window.print(); document.title = old; }, 250);
   };
+  const [making, setMaking] = useState(false);
+  const pdf = async () => {
+    setMaking(true); s.halt();
+    try {
+      const { toPdf } = await import('../export/pdf'), name = part >= 0 ? partName(score, part) : '';
+      download(safeName(score.title + (name && ` (${name})`)) + '.pdf', (await toPdf(name ? onlyPart(score, part) : score, name)) as BlobPart, 'application/pdf');
+      setPanel(null); s.say('PDF saved. Look in your downloads.');
+    } catch { s.say('Sharp couldn’t make the PDF. You can use Print instead and choose “Save as PDF”.'); }
+    setMaking(false);
+  };
   const pct = Math.round(s.speed * 100);
   return (
     <div class="editor">
@@ -92,10 +103,10 @@ export function Editor() {
       {panel === 'parts' && <Instruments onClose={() => setPanel(null)} />}
       {panel === 'measure' && <MeasureSheet m={m} onClose={() => setPanel(null)} />}
       {panel === 'share' && <Sheet title="Print or export" onClose={() => setPanel(null)}>
-        <label class="stack">Composer or movie<input value={score.composer} onChange={(e) => s.retitle({ composer: e.currentTarget.value })} /></label>
-        {partsOf(score).length > 1 && <label class="field">Print<select aria-label="Print" value={part} onChange={(e) => setOnly(+e.currentTarget.value)}><option value={-1}>All instruments</option>{partsOf(score).map((_, i) => <option key={i} value={i}>Only {partName(score, i)}</option>)}</select></label>}
+        {partsOf(score).length > 1 && <label class="field">Include<select aria-label="Include" value={part} onChange={(e) => setOnly(+e.currentTarget.value)}><option value={-1}>All instruments</option>{partsOf(score).map((_, i) => <option key={i} value={i}>Only {partName(score, i)}</option>)}</select></label>}
         <div class="choicebtns">
-          <button class="btn" onClick={print}><FileMusic />Print or save as PDF</button>
+          <button class="btn main" disabled={making} onClick={pdf}><FileMusic />{making ? 'Making the PDF…' : 'Save as PDF'}</button>
+          <button class="btn" onClick={print}><Printer />Print</button>
           <button class="btn" onClick={() => download(safeName(score.title) + '.musicxml', toMusicXML(score), 'application/vnd.recordare.musicxml+xml')}><FileMusic />MusicXML<small>Opens in MuseScore, flat.io and others</small></button>
           <button class="btn" onClick={() => download(safeName(score.title) + '.mid', toMidi(score) as BlobPart, 'audio/midi')}><FileMusic />MIDI<small>For music software and keyboards</small></button>
         </div>
@@ -230,8 +241,9 @@ function Page({ printing, only }: { printing: boolean; only: number }) {
   return (
     <div class={'scroller' + (printing ? ' printing' : '')} ref={scroller}>
       <div class="paper">
-        <div class="heading"><h1>{score.title}</h1>{single && <p><strong>{partName(score, only)}</strong></p>}{score.composer && <p>{score.composer}</p>}</div>
+        <Heading part={single ? partName(score, only) : ''} />
         <div class="music" ref={host} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { if (press.current) clearTimeout(press.current.timer); press.current = null; }} onContextMenu={(e) => e.preventDefault()} />
+        {score.head?.copyright && <p class="rights">{score.head.copyright}</p>}
         {!printing && <div class="more">{[1, 4].map((n) => <button key={n} class="btn" onClick={() => s.measure('append', 0, n)}><Plus />{n === 1 ? 'Add a measure' : `Add ${n} measures`}</button>)}</div>}
       </div>
     </div>

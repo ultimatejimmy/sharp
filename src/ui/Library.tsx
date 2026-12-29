@@ -1,6 +1,6 @@
 import { useRef, useState } from 'preact/hooks';
 import { Copy, Download, FileInput, FolderOpen, Plus, Settings, Trash2 } from 'lucide-preact';
-import { partName, partsOf, type Score } from '../model';
+import { partName, partsOf, tidyHead, type Score } from '../model';
 import { InstrumentOptions } from './Instruments';
 import { instrument } from '../instruments';
 import { store } from '../store';
@@ -49,19 +49,20 @@ export function Library() {
 }
 
 function NewScore({ onClose }: { onClose: () => void }) {
-  const [title, setTitle] = useState(''), [composer, setComposer] = useState('');
+  const [title, setTitle] = useState(''), [composer, setComposer] = useState(''), [arranger, setArranger] = useState('');
   const [time, setTime] = useState('4/4'), [fifths, setFifths] = useState(0), [bpm, setBpm] = useState(100), [inst, setInst] = useState('piano');
   const go = (e: Event) => {
     e.preventDefault();
     const [num, den] = time.split('/').map(Number);
     void store.connect();
-    store.create({ title: title.trim() || 'Untitled', composer: composer.trim(), num, den, fifths, bpm, parts: [{ inst, ...(instrument(inst).strings ? { tab: true } : {}) }] });
+    store.create({ title: title.trim() || 'Untitled', composer: composer.trim(), head: tidyHead({ arranger }), num, den, fifths, bpm, parts: [{ inst, ...(instrument(inst).strings ? { tab: true } : {}) }] });
   };
   return (
     <Sheet title="New arrangement" onClose={onClose}>
       <form onSubmit={go}>
         <label class="stack">Title<input autofocus value={title} onInput={(e) => setTitle(e.currentTarget.value)} placeholder="Untitled" /></label>
-        <label class="stack">Composer or movie<input value={composer} onInput={(e) => setComposer(e.currentTarget.value)} /></label>
+        <label class="stack">Composer<input value={composer} onInput={(e) => setComposer(e.currentTarget.value)} /></label>
+        <label class="stack">Arranged by<input value={arranger} onInput={(e) => setArranger(e.currentTarget.value)} /></label>
         <label class="field">Instrument<select aria-label="Instrument" value={inst} onChange={(e) => setInst(e.currentTarget.value)}><InstrumentOptions /></select></label>
         <TempoField value={bpm} set={setBpm} />
         <TimeSelect value={time} set={setTime} />
