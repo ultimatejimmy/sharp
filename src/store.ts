@@ -28,6 +28,9 @@ const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true,
 interface Take { notes: Played[]; open: Map<number, Played>; t0: number | null }
 export interface Review { base: Score; played: Played[]; guess: Guess; at: number; voice: VoiceId; hands: boolean; click: boolean; bpm: number; sure: number; length?: number; ids: Set<string> }
 
+/** The panel's tabs. The first four are about measures, the others go on notes. */
+export type Tab = 'key' | 'time' | 'tempo' | 'measure' | 'marks' | 'dynamics' | 'lines' | 'repeats' | 'clefs';
+export const ofMeasure = (t: Tab | null) => t === 'key' || t === 'time' || t === 'tempo' || t === 'measure';
 class Store implements Host {
   cloud = new Cloud(this, undefined, () => this.emit());
   scores: Score[] = [];
@@ -44,7 +47,11 @@ class Store implements Host {
   hands = false; // sort what is played onto both staves of the instrument
   mode: Mode = 'play';
   len = 480; dot = false; tup: Tup = 0;
-  symbols = false; // the symbols panel is open
+  /** Which tab of the panel over the music is open. */
+  panel: Tab | null = null;
+  private lastSymbols: Tab = 'marks';
+  /** How much of the bottom of the music is covered, in pixels. */
+  cover = 0;
   graceFor: { id: string; slash: boolean } | null = null;
   multi = false;
   clip: { span: number; evs: Ev[]; lines: M.Line[] } | null = null;
@@ -187,7 +194,7 @@ class Store implements Host {
     this.queue = queue;
     if (this.set.last !== s.id) this.change({ last: s.id });
     this.score = s; this.undoStack = []; this.redoStack = []; this.sel = new Set();
-    this.cursor = 0; this.voice = 0; this.hands &&= this.staff.n > 1; this.review = null;
+    this.cursor = 0; this.voice = 0; this.hands &&= this.staff.n > 1; this.review = null; this.panel = null;
     this.piano.want(M.partsOf(s).map((p) => p.inst)); this.learned = null; this.take = null;
     // Pick up where the music stops.
     if (s.events.length) {
@@ -619,6 +626,8 @@ class Store implements Host {
   }
 
   // --------------------------------------------------------------- symbols ---
+  openTab(tab: Tab | null) { if (tab && !ofMeasure(tab)) this.lastSymbols = tab; this.panel = tab; this.graceFor = null; this.emit(); }
+  openSymbols() { this.openTab(this.panel && !ofMeasure(this.panel) ? null : this.lastSymbols); }
   /** What a symbol goes on: the selection, or else the note just before the marker. */
   get targets(): Ev[] {
     const s = this.score; if (!s) return [];
@@ -841,6 +850,7 @@ class Store implements Host {
     this.cursor = r.at + r.guess.length;
     this.show(s);
   }
+  accept() { this.settle(); this.emit(); }
   /** Moving on means the guess was right: remember the speed for next time. */
   private settle() {
     if (this.review && !this.review.click && this.review.played.length > 2) this.learned = { bpm: this.review.guess.bpm, sure: 0.25 };
@@ -878,7 +888,13 @@ class Store implements Host {
   }
   tempo(m: number, bpm: number) { if (this.score) { this.commit(M.setTempo(this.score, m, bpm)); this.learned = null; } }
   key(m: number, f: number) { if (this.score) this.commit(M.setKey(this.score, m, f)); }
-  time(m: number, num: number, den: number) { if (this.score) this.commit(M.setTime(this.score, m, num, den)); }
+  time(m: number, num: number, den: number) {
+    if (!this.score) return;
+    const s = M.setTime(this.score, m, num, den);
+    // On a beat this measure no longer has, the marker would slip into the next one, and so would the next change.
+    if (this.cursor >= M.measureStarts(s)[m + 1]) this.cursor = M.measureStarts(s)[m];
+    this.commit(s);
+  }
   toggleRests() { if (this.score) this.commit({ ...this.score, showAllRests: !this.score.showAllRests }); }
 }
 export const store = new Store();

@@ -1,11 +1,10 @@
 import type { ComponentChildren } from 'preact';
-import { useState } from 'preact/hooks';
+import { X } from 'lucide-preact';
 import { DYNS, partName, partsOf, staffInfo, type Dyn, type LineKind, type Mark, type SignKind } from '../model';
 import { DYN_GLYPH } from '../render';
-import { Lengths } from './Dock';
-import { Pick, useStore } from './parts';
+import { ofMeasure, type Tab } from '../store';
+import { keysFor, Pick, Switch, TempoField, timesFor, useStore } from './parts';
 
-type Tab = 'clefs' | 'marks' | 'dynamics' | 'lines' | 'tempo' | 'repeats';
 const MARK: [Mark, string, string][] = [
   ['staccato', '\uE4A2', 'Staccato'], ['staccatissimo', '\uE4A6', 'Staccatissimo'], ['tenuto', '\uE4A4', 'Tenuto'], ['portato', '\uE4B2', 'Portato'], ['accent', '\uE4A0', 'Accent'], ['marcato', '\uE4AC', 'Marcato'], ['fermata', '\uE4C0', 'Fermata'],
   ['trill', '\uE566', 'Trill'], ['mordent', '\uE56C', 'Mordent'], ['lowerMordent', '\uE56D', 'Lower mordent'], ['turn', '\uE567', 'Turn'],
@@ -30,9 +29,12 @@ const Sym = ({ on, go, name, music, children, label }: { on?: boolean; go: () =>
   <button class="sym" aria-label={label ?? name} title={label ?? name} aria-pressed={!!on} onClick={go}><b class={music ? 'm' + (children === '\uE050' ? ' gclef' : children === '\uE047' || children === '\uE048' ? ' low' : ' big') : ''}>{typeof children === 'string' && children in BARS ? <Bars of={children} /> : children}</b><small>{name}</small></button>
 );
 
-export function Symbols({ openTempo }: { openTempo: () => void }) {
-  const s = useStore();
-  const [tab, setTab] = useState<Tab>('marks');
+const MEASURE: [Tab, string][] = [['key', 'Key'], ['time', 'Time'], ['tempo', 'Tempo'], ['measure', 'Measure']];
+const SYMBOLS: [Tab, string][] = [['marks', 'Marks'], ['dynamics', 'Dynamics'], ['lines', 'Lines'], ['repeats', 'Repeats'], ['clefs', 'Clefs']];
+
+/** Everything that goes on the page besides notes. It lies over the bottom of the music. */
+export function Panel({ tab }: { tab: Tab }) {
+  const s = useStore(), h = s.here(), { m } = h, time = `${h.time.num}/${h.time.den}`;
   const t = s.targets, ids = new Set(t.map((e) => e.id)), [from, to] = s.signSpan, grace = s.graceFor;
   const lit = new Set((s.score!.lines ?? []).filter((l) => ids.has(l.a) || ids.has(l.b)).map((l) => l.kind));
   const line = (k: LineKind, name: string, icon: ComponentChildren, label?: string) => <Sym key={k} on={lit.has(k)} go={() => s.line(k)} name={name} label={label}>{icon}</Sym>;
@@ -45,19 +47,31 @@ export function Symbols({ openTempo }: { openTempo: () => void }) {
   }
   return (
     <div class="symbols">
-      <div class="line">
-        <Pick label="Kind of symbol" value={tab} set={setTab} options={[['marks', 'Notes & marks'], ['dynamics', 'Dynamics'], ['lines', 'Slurs & lines'], ['tempo', 'Tempo'], ['repeats', 'Repeats'], ['clefs', 'Clefs']]} />
-        <span class="soft">{tab === 'clefs' ? clefHint : tab === 'repeats' ? `Goes on ${from === to ? `measure ${from + 1}` : `measures ${from + 1} to ${to + 1}`}. Tap the music to choose another.` : s.sel.size ? 'Goes on the selected notes. Tap again to remove.' : 'Goes on the last note. Tap a note to choose another.'}</span>
-        {tab !== 'clefs' && <button class="btn push" onClick={() => s.clearSymbols()}>Clear symbols</button>}
+      <div class="line tabs">
+        <Pick label="Key, time, tempo and measures" value={tab} set={(t) => s.openTab(t)} options={MEASURE} />
+        <Pick label="Kind of symbol" value={tab} set={(t) => s.openTab(t)} options={SYMBOLS} />
+        <span class="soft">{tab === 'measure' ? 'Tap the music to choose another measure.' : ofMeasure(tab) ? (m ? `From measure ${m + 1} on. Tap the music to choose another.` : 'From the start. Tap the music to choose another measure.') : tab === 'clefs' ? clefHint : tab === 'repeats' ? `Goes on ${from === to ? `measure ${from + 1}` : `measures ${from + 1} to ${to + 1}`}. Tap the music to choose another.` : s.sel.size ? 'Goes on the selected notes. Tap again to remove.' : 'Goes on the last note. Tap a note to choose another.'}</span>
+        {!ofMeasure(tab) && tab !== 'clefs' && <button class="btn" onClick={() => s.clearSymbols()}>Clear symbols</button>}
+        <button class="icon plain shut" aria-label="Close" onClick={() => s.openTab(null)}><X /></button>
       </div>
-      {tab === 'marks' && <>
-        <div class="syms">
-          {MARK.map(([k, g, n]) => <Sym key={k} music on={t.length > 0 && t.every((e) => e.marks?.includes(k))} go={() => s.mark(k)} name={n}>{g}</Sym>)}
-          <Sym music on={!!t[0]?.grace?.slash} go={() => s.startGrace(true)} name="Grace" label="Grace note, slashed">{'\uE560'}</Sym>
-          <Sym music on={!!t[0]?.grace && !t[0].grace.slash} go={() => s.startGrace(false)} name="Long grace" label="Grace note, unslashed">{'\uE562'}</Sym>
-        </div>
-        <Lengths />
-      </>}
+      {tab === 'key' && <div class="options wide" role="group" aria-label="Key">
+        {keysFor(h.fifths).map(([k, name]) => { const [major, minor] = name.split(' / '); return <button key={k} class="btn" aria-pressed={k === h.fifths} onClick={() => s.key(m, k)}>{major}<small>{minor}</small></button>; })}
+      </div>}
+      {tab === 'time' && <div class="options" role="group" aria-label="Time signature">
+        {timesFor(time).map((t) => <button key={t} class="btn" aria-pressed={t === time} onClick={() => { const [a, b] = t.split('/').map(Number); s.time(m, a, b); }}>{t}</button>)}
+      </div>}
+      {tab === 'measure' && <div class="line">
+        <button class="btn" onClick={() => s.measure('insert', m)}>Insert a measure here</button>
+        <button class="btn" onClick={() => s.measure('append', m, 4)}>Add 4 at the end</button>
+        <button class="btn danger" onClick={() => s.measure('delete', m)}>Delete measure {m + 1}</button>
+        <button class="btn" onClick={() => { s.panel = null; s.selectAll(); }}>Select every note</button>
+        <Switch on={!!s.score!.showAllRests} set={() => s.toggleRests()}>Show rests in silent voices</Switch>
+      </div>}
+      {tab === 'marks' && <div class="syms">
+        {MARK.map(([k, g, n]) => <Sym key={k} music on={t.length > 0 && t.every((e) => e.marks?.includes(k))} go={() => s.mark(k)} name={n}>{g}</Sym>)}
+        <Sym music on={!!t[0]?.grace?.slash} go={() => s.startGrace(true)} name="Grace" label="Grace note, slashed">{'\uE560'}</Sym>
+        <Sym music on={!!t[0]?.grace && !t[0].grace.slash} go={() => s.startGrace(false)} name="Long grace" label="Grace note, unslashed">{'\uE562'}</Sym>
+      </div>}
       {tab === 'dynamics' && <div class="syms">
         {DYNS.map((d: Dyn) => <Sym key={d} music on={t[0]?.dyn === d} go={() => s.dynamic(d)} name={d} label={`Dynamic ${d}`}>{DYN_GLYPH[d]}</Sym>)}
         {line('cresc', 'Crescendo', <Pin d="M39 4L3 12L39 20" />)}
@@ -65,6 +79,7 @@ export function Symbols({ openTempo }: { openTempo: () => void }) {
       </div>}
       {tab === 'lines' && <div class="syms">
         {line('slur', 'Slur', <Arc />)}
+        <Sym go={() => s.tie()} name="Tie" label="Tie to the next note"><svg width="42" height="24" viewBox="0 0 42 24" fill="currentColor"><ellipse cx="7" cy="7" rx="5" ry="3.7" transform="rotate(-20 7 7)" /><ellipse cx="35" cy="7" rx="5" ry="3.7" transform="rotate(-20 35 7)" /><path d="M7 14q14 12 28 0q-14 8-28 0z" /></svg></Sym>
         {line('pedal', 'Pedal', <span style={{ font: '400 24px/0 Leland' }}>{'\uE650'}</span>)}
         {line('8va', '8va', '8va', '8va, sounds an octave higher than written')}
         {line('15ma', '15ma', '15ma', '15ma, sounds two octaves higher than written')}
@@ -74,11 +89,10 @@ export function Symbols({ openTempo }: { openTempo: () => void }) {
         {line('dim', 'Diminuendo', <Pin d="M3 4L39 12L3 20" />)}
       </div>}
       {tab === 'tempo' && <div class="syms">
-        <Sym go={openTempo} name="Set tempo">♩=</Sym>
+        <TempoField value={h.bpm} set={(n) => s.tempo(m, n)} />
         {line('rit', 'Ritardando', 'rit.')}
         {line('accel', 'Accelerando', 'accel.')}
         <Sym on={!!t[0]?.aTempo} go={() => s.aTempo()} name="A tempo">a tempo</Sym>
-        <Sym music on={t.length > 0 && t.every((e) => e.marks?.includes('fermata'))} go={() => s.mark('fermata')} name="Fermata">{'\uE4C0'}</Sym>
       </div>}
       {tab === 'clefs' && <div class="syms">
         <Sym music on={s.hasClef('treble')} go={() => s.clef('treble')} name="Treble clef">{'\uE050'}</Sym>

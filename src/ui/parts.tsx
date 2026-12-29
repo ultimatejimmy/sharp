@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useLayoutEffect, useReducer, useRef } from 'preact/hooks';
-import { X } from 'lucide-preact';
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'preact/hooks';
+import { ChevronDown, X } from 'lucide-preact';
 import { store } from '../store';
 
 export function useStore() {
@@ -43,19 +43,49 @@ export function Pick<T extends string | number>({ label, value, options, set, wi
     </div>
   );
 }
+/** A choice folded up into one button. Its options open upward. extra: more to set below them. */
+export function Menu<T extends string | number>({ label, value, options, set, children, extra }: { label: string; value: T; options: [T, string, string?][]; set: (v: T) => void; children: ComponentChildren; extra?: ComponentChildren }) {
+  const [open, setOpen] = useState(false), ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    ref.current!.querySelector<HTMLElement>('[aria-checked=true]')?.focus({ preventScroll: true });
+    const away = (e: Event) => { if (!ref.current!.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => {
+      const all = [...ref.current!.querySelectorAll<HTMLElement>('.menu [role=radio]')], by = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+      if (e.key !== 'Escape' && !by) return;
+      e.preventDefault(); e.stopPropagation();
+      if (by) all[(all.indexOf(document.activeElement as HTMLElement) + by + all.length) % all.length].focus();
+      else { setOpen(false); ref.current!.querySelector('button')!.focus(); }
+    };
+    document.addEventListener('pointerdown', away, true); document.addEventListener('keydown', key, true);
+    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', key, true); };
+  }, [open]);
+  return (
+    <div class="menubox" ref={ref}>
+      <button type="button" class="btn" aria-label={`${label}: ${options.find(([v]) => v === value)?.[1] ?? ''}`} title={label} aria-expanded={open} onClick={() => setOpen(!open)}>{children}<ChevronDown class="chev" /></button>
+      {open && <div class="menu">
+        <div role="radiogroup" aria-label={label}>{options.map(([v, text, more]) => <button type="button" key={String(v)} role="radio" aria-checked={v === value} onClick={() => { set(v); setOpen(false); }}>{text}{more && <small>{more}</small>}</button>)}</div>
+        {extra}
+      </div>}
+    </div>
+  );
+}
 export const KEY_NAMES: [number, string][] = [
   [0, 'C major / A minor'], [1, 'G major / E minor'], [2, 'D major / B minor'], [3, 'A major / F♯ minor'], [4, 'E major / C♯ minor'], [5, 'B major / G♯ minor'], [6, 'F♯ major / D♯ minor'],
   [-1, 'F major / D minor'], [-2, 'B♭ major / G minor'], [-3, 'E♭ major / C minor'], [-4, 'A♭ major / F minor'], [-5, 'D♭ major / B♭ minor'], [-6, 'G♭ major / E♭ minor'],
 ];
+/** All the keys to choose from, and the one in use if it is a rare one: number, major name, minor name. */
+export const keysFor = (now: number) => (KEY_NAMES.some(([k]) => k === now) ? KEY_NAMES : [...KEY_NAMES, [now, now > 0 ? 'C♯ major / A♯ minor' : 'C♭ major / A♭ minor'] as [number, string]]);
+export const timesFor = (now: string) => (TIMES.includes(now) ? TIMES : [...TIMES, now]);
 export const TIMES = ['4/4', '3/4', '2/4', '6/8', '9/8', '12/8', '3/8', '2/2', '5/4', '5/8', '7/8'];
 export const KeySelect = ({ value, set }: { value: number; set: (n: number) => void }) => (
   <label class="field">Key<select value={value} onChange={(e) => set(+e.currentTarget.value)}>
-    {(KEY_NAMES.some(([k]) => k === value) ? KEY_NAMES : [...KEY_NAMES, [value, value > 0 ? 'C♯ major / A♯ minor' : 'C♭ major / A♭ minor'] as [number, string]]).map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+    {keysFor(value).map(([k, n]) => <option key={k} value={k}>{n}</option>)}
   </select></label>
 );
 export const TimeSelect = ({ value, set }: { value: string; set: (n: string) => void }) => (
   <label class="field">Time signature<select value={value} onChange={(e) => set(e.currentTarget.value)}>
-    {(TIMES.includes(value) ? TIMES : [...TIMES, value]).map((t) => <option key={t}>{t}</option>)}
+    {timesFor(value).map((t) => <option key={t}>{t}</option>)}
   </select></label>
 );
 /** Tempo box with a tap-along button. */

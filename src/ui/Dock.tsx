@@ -1,10 +1,10 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Cable, Undo2, ChevronsUpDown, ArrowDown, ArrowUp, Music4, Delete, Ear, Hand, ListPlus, Mic, Piano, Scissors, SkipForward, X, Split, Square } from 'lucide-preact';
-import { store, type Mode } from '../store';
+import { ofMeasure, store, type Mode, type Tab } from '../store';
 import { fingering, FRETS } from '../tab';
 import { layerOf, layout, noteKey, partName, partsOf, staffInfo, staffOf, stringsOf, type Staff, type VoiceId } from '../model';
-import { Pick, Switch, useStore } from './parts';
-import { Symbols } from './Symbols';
+import { keysFor, Menu, Pick, Switch, useStore } from './parts';
+import { Panel } from './Symbols';
 
 const GLYPH: [number, string, string][] = [[1920, '\uE1D2', 'Whole note'], [960, '\uE1D3', 'Half note'], [480, '\uE1D5', 'Quarter note'], [240, '\uE1D7', 'Eighth note'], [120, '\uE1D9', '16th note'], [60, '\uE1DB', '32nd note'], [30, '\uE1DD', '64th note']];
 export const COLORS: [string, string][] = [['#d3382c', 'Red'], ['#d97706', 'Orange'], ['#b8930a', 'Gold'], ['#1f9254', 'Green'], ['#0e8f9e', 'Teal'], ['#2f6fde', 'Blue'], ['#8b4fd6', 'Purple'], ['#d0468f', 'Pink']];
@@ -13,37 +13,72 @@ export const COLORS: [string, string][] = [['#d3382c', 'Red'], ['#d97706', 'Oran
 const brief = (x: Staff) => x.label.replace(/^(Right|Left|High|Low)\b.*/, '$1') || 'Voice';
 const voiceName = (v: VoiceId, x: Staff) => `${x.label ? x.label + ', voice' : 'Voice'} ${layerOf(v) + 1}`;
 
-export function Dock({ openTempo, openParts }: { openTempo: () => void; openParts: () => void }) {
-  const s = useStore();
-  const here = s.staff, own = layout(s.score!).filter((x) => x.pi === here.pi);
+/** What floats over the bottom of the music: the open panel, or whatever the moment calls for. The music keeps its height, so the page never jumps. */
+export function Tray() {
+  const s = useStore(), hold = useRef<HTMLDivElement>(null), since = useRef(0), was = useRef('');
+  const [colors, setColors] = useState(false);
+  const listening = s.take && s.take.notes.length > 0;
+  const [kind, body] = s.recording ? ['recording', <Recording />]
+    : listening ? ['listening', <div class="line"><span class="pulse" /><strong>Listening…</strong><span class="soft">Pause when the phrase is done.</span><button class="btn main push" onClick={() => s.finishTake()}>Done</button></div>]
+    : s.panel ? ['panel', <Panel tab={s.panel} />]
+    : s.playing ? ['', null]
+    : s.sel.size ? ['selected', <Selected colors={colors} setColors={setColors} />]
+    : s.review ? ['fix', <Review />]
+    : s.mode === 'step' ? ['step', <div class="line"><Lengths /><button class="btn" onClick={() => s.skip()}><SkipForward />Leave a gap</button></div>]
+    : !s.score!.events.length ? ['start', <Start />] : ['', null];
+  if (kind !== was.current) { was.current = kind; since.current = performance.now(); }
+  // The page scrolls that much further, and keeps the current line out from under it.
+  useLayoutEffect(() => {
+    const el = hold.current!, see = () => { const h = el.offsetHeight; if (h === s.cover) return; s.cover = h; el.closest<HTMLElement>('.editor')!.style.setProperty('--cover', h + 'px'); s.emit(); };
+    const o = new ResizeObserver(see); o.observe(el);
+    return () => { o.disconnect(); s.cover = 0; };
+  }, []);
+  // The second half of a double tap on a note must not press a button that has only just appeared there.
+  const early = (e: MouseEvent) => { if ((e as PointerEvent).pointerType === 'touch' && performance.now() - since.current < 350) { e.preventDefault(); e.stopPropagation(); } };
+  return <div class="over"><div class="hold" ref={hold}>{body && <div key={kind} class={'tray ' + kind} onClickCapture={early}>{body}</div>}</div></div>;
+}
+
+/** Room for only one row of tools: lying down, and not very wide. */
+function useLow() {
+  const low = () => innerWidth >= 900 && innerWidth < 1400 && innerWidth > innerHeight;
+  const [is, set] = useState(low);
+  useEffect(() => { const f = () => set(low()); addEventListener('resize', f); return () => removeEventListener('resize', f); }, []);
+  return is;
+}
+
+const MODES: [Mode, string, string][] = [['play', 'Play it in', 'Play a phrase and Sharp writes the rhythm'], ['step', 'Note by note', 'Choose a length, then press a key'], ['listen', 'Just play', 'Nothing is written down']];
+
+export function Dock({ openParts }: { openParts: () => void }) {
+  const s = useStore(), low = useLow(), many = partsOf(s.score!).length;
+  const here = s.staff, own = layout(s.score!).filter((x) => x.pi === here.pi), h = s.here();
   // Pedals are one line of music nearly always, so they get one button; a second voice is still in the Voice menu.
   const voices = own.flatMap((x): [string, preact.ComponentChildren, string][] => (x.label === 'Pedals' ? [[String(x.i * 2 + (s.voice === x.i * 2 + 1 ? 1 : 0)), 'Pedals', 'Pedals']]
     // With three staves there is only room for the voice numbers of the one in use.
-    : own.length > 2 && x.i !== here.i ? [[String(x.i * 2), brief(x), voiceName(x.i * 2, x)]]
+    : !low && own.length > 2 && x.i !== here.i ? [[String(x.i * 2), brief(x), voiceName(x.i * 2, x)]]
     : [0, 1].map((l) => [String(x.i * 2 + l), <>{brief(x)} <b>{l + 1}</b></>, voiceName(x.i * 2 + l, x)])));
   if (here.n > 1) voices.push(['both', 'Both', here.label === 'High strings' || !/hand/.test(own[0].label) ? 'Both staves, sorted high and low' : 'Both hands, sorted onto both staves']);
-  const [colors, setColors] = useState(false);
-  const listening = s.take && s.take.notes.length > 0;
+  const hand = s.hands ? 'both' : String(s.voice), setHand = (v: string) => { if (v === 'both') { s.hands = true; s.emit(); } else s.setVoice(+v as VoiceId); };
+  const chip = (tab: Tab, name: string, text: string) => <button class="btn fact" aria-label={`${name}: ${text}`} aria-pressed={s.panel === tab} onClick={() => s.openTab(s.panel === tab ? null : tab)}><small>{name}</small><b>{text}</b></button>;
+  const click = s.mode === 'play' && s.set.click, tight = low && (innerWidth < 1250 || many > 1 || click);
+  const Icon = { play: Mic, step: ListPlus, listen: Ear }[s.mode];
   return (
-    <>
-      <div class="context">
-        {s.recording ? <Recording /> : listening ? <div class="line"><span class="pulse" /><strong>Listening…</strong><span class="soft">Pause when the phrase is done.</span><button class="btn main push" onClick={() => s.finishTake()}>Done</button></div>
-          : s.symbols ? <Symbols openTempo={openTempo} />
-          : s.sel.size ? <Selected colors={colors} setColors={setColors} />
-          : s.review ? <Review />
-          : <Idle />}
-      </div>
-      <div class="line tools">
-        <button class="btn who" title="Instruments: choose, add or change" onClick={openParts}><span>{partName(s.score!, here.pi)}</span>{partsOf(s.score!).length > 1 && <span class="soft">{here.pi + 1} of {partsOf(s.score!).length}</span>}<ChevronsUpDown /></button>
-        <Pick label="Which hand" value={s.hands ? 'both' : String(s.voice)} set={(v) => { if (v === 'both') { s.hands = true; s.emit(); } else s.setVoice(+v as VoiceId); }}
-          options={voices} />
-        <Pick label="Input" value={s.mode} set={(m: Mode) => s.setMode(m)}
-          options={[['play', <><Mic />Play it in</>, 'Play a phrase and Sharp writes the rhythm'], ['step', <><ListPlus />Note by note</>, 'Choose a length, then press a key'], ['listen', <><Ear />Just play</>, 'Play without writing anything']]} />
-        <button class={(own.length > 2 ? 'icon' : 'btn') + ' push'} aria-label="Backspace" title="Delete the last note, or whatever is selected" onClick={() => s.backspace()}><Delete />{own.length < 3 && 'Backspace'}</button>
-        <button class="btn" aria-pressed={s.symbols} title="Articulation, dynamics, slurs, pedal, repeats and more" onClick={() => { s.symbols = !s.symbols; s.graceFor = null; s.emit(); }}>{s.symbols ? <X /> : <Music4 />}Symbols</button>
-        <button class="icon" aria-label="On-screen piano" aria-pressed={s.set.piano} onClick={() => s.change({ piano: !s.set.piano })}><Piano /></button>
-      </div>
-    </>
+    <div class="line tools">
+      <button class="btn who" title="Instruments: choose, add or change" onClick={openParts}><span>{partName(s.score!, here.pi)}</span>{many > 1 && <span class="soft">{here.pi + 1} of {many}</span>}<ChevronsUpDown /></button>
+      {low ? <Menu label="Which hand" value={hand} set={setHand} options={voices.map(([v, , name]) => [v, name])}><span>{voices.find(([v]) => v === hand)?.[1]}</span></Menu>
+        : <Pick label="Which hand" value={hand} set={setHand} options={voices} />}
+      <Menu label="Input" value={s.mode} set={(m: Mode) => s.setMode(m)} options={MODES}
+        extra={s.mode === 'play' && <Switch on={s.set.click} set={(v) => s.change({ click: v })}>Metronome</Switch>}><Icon />{MODES.find(([k]) => k === s.mode)![1]}</Menu>
+      {click && <button class="btn record" disabled={s.recording} onClick={() => s.startClick()}><i />Record</button>}
+      <span class="facts" role="group" aria-label="Key, time, tempo and measures">
+        {chip('key', 'Key', keysFor(h.fifths).find(([k]) => k === h.fifths)![1].split(' / ')[0])}
+        {chip('time', 'Time', `${h.time.num}/${h.time.den}`)}
+        {chip('tempo', 'Tempo', `♩ = ${h.bpm}`)}
+        {chip('measure', 'Measure', `${h.m + 1} of ${s.score!.measures}`)}
+      </span>
+      <button class={(tight ? 'icon' : 'btn') + ' push'} aria-label="Backspace" title="Delete the last note, or whatever is selected" onClick={() => s.backspace()}><Delete />{!tight && 'Backspace'}</button>
+      <button class="btn" aria-pressed={!!s.panel && !ofMeasure(s.panel)} title="Articulation, dynamics, slurs, pedal, repeats and more" onClick={() => s.openSymbols()}><Music4 />Symbols</button>
+      <button class="icon" aria-label="On-screen piano" aria-pressed={s.set.piano} onClick={() => s.change({ piano: !s.set.piano })}><Piano /></button>
+    </div>
   );
 }
 
@@ -61,21 +96,10 @@ export function Lengths() {
   );
 }
 
-function Idle() {
+/** How to begin, for as long as the page is empty. */
+function Start() {
   const s = useStore();
-  const kb = s.midi === 'on' || s.set.piano;
-  if (s.mode === 'step') return <div class="line"><Lengths /><button class="btn" onClick={() => s.skip()}><SkipForward />Leave a gap</button></div>;
-  return (
-    <div class="line">
-      {s.mode === 'listen' ? <span class="hint">Try things out. Nothing is written down.</span>
-        : <span class="hint">{!kb ? 'Connect your keyboard, or open the on-screen piano, then play a phrase.' : s.set.click ? 'Tap Record. You hear one measure of clicks, then play along.' : 'Play a phrase at any speed. It is written at the marker when you pause.'}</span>}
-      <span class="push titled">
-        {s.midi !== 'on' && s.midi !== 'unsupported' && <Keyboard words />}
-        {s.mode === 'play' && <Switch on={s.set.click} set={(v) => s.change({ click: v })}>Metronome</Switch>}
-        {s.mode === 'play' && s.set.click && <button class="btn record" onClick={() => s.startClick()}><i />Record</button>}
-      </span>
-    </div>
-  );
+  return <span class="hint">{s.mode === 'listen' ? 'Try things out. Nothing is written down.' : s.midi !== 'on' && !s.set.piano ? 'Connect your keyboard, or open the on-screen piano, then play a phrase.' : s.set.click ? 'Tap Record. You hear one measure of clicks, then play along.' : 'Play a phrase at any speed. It is written at the marker when you pause.'}</span>;
 }
 
 function Recording() {
@@ -96,6 +120,7 @@ function Review() {
       <span class="titled">It was<Pick label="How many measures was it" value={r.length ? Math.round(r.length / barLen()) : null} options={[[1, '1'], [2, '2'], [4, '4']]} set={(b) => s.again({ bars: b })} />measures</span>
       <Switch on={s.set.triplets} set={(v) => s.again({ set: { triplets: v } })}>Triplets</Switch>
       <Switch on={s.set.splitHeld} set={(v) => s.again({ set: { splitHeld: v } })}>Split held notes</Switch>
+      <button class="icon plain push" aria-label="Close" title="The phrase is right" onClick={() => s.accept()}><X /></button>
     </div>
   );
 }
@@ -145,9 +170,9 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
 }
 
 const MIDI_TEXT = { on: 'Connected', none: 'Plug in keyboard', off: 'Connect keyboard', denied: 'Keyboard blocked', unsupported: 'No keyboard support' };
-/** The keyboard's plug: an icon in the top bar, spelled out beside the hint while nothing is connected. */
-export function Keyboard({ words }: { words?: boolean }) {
-  const s = useStore();
+/** The keyboard's plug: an icon in the top bar, spelled out while nothing is connected. */
+export function Keyboard() {
+  const s = useStore(), words = s.midi !== 'on' && s.midi !== 'unsupported';
   const tap = () => { if (s.midi === 'on') s.say(`${s.midiName || 'Keyboard'} is connected.`); else { void s.connect().then(() => { if (s.midi === 'denied') s.say('Keyboard access is blocked. Allow MIDI in this site’s settings in Chrome.'); if (s.midi === 'unsupported') s.say('This browser cannot read keyboards. Use Chrome or Edge.'); }); } };
-  return <button class={(words ? 'btn midi ' : 'icon midi ') + s.midi} aria-label={MIDI_TEXT[s.midi]} title={MIDI_TEXT[s.midi]} onClick={tap}><Cable />{words && MIDI_TEXT[s.midi]}</button>;
+  return <button class={(words ? 'btn midi ' : 'icon midi ') + s.midi} aria-label={MIDI_TEXT[s.midi]} title={MIDI_TEXT[s.midi]} onClick={tap}><Cable />{words && <span>{MIDI_TEXT[s.midi]}</span>}</button>;
 }

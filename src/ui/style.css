@@ -56,8 +56,8 @@ header{display:flex;align-items:center;gap:8px;min-height:60px;padding:max(6px,e
 .here{background:color-mix(in srgb,var(--mark) 11%,transparent);border-radius:6px}.scores li.last{box-shadow:inset 5px 0 var(--ac);border-radius:4px}.scores em{font-weight:600;line-height:1;font-style:normal;vertical-align:2px;font-size:13px;color:var(--ac);background:var(--tint);border-radius:6px;padding:3px 8px;margin-left:10px;white-space:nowrap}
 .speed{width:150px;padding:4px 8px;background:var(--sf);border-radius:10px;font-weight:600}
 .midi svg{color:var(--mu)}.midi.on svg{color:var(--ac)}.midi.off,.midi.none,.midi.denied{border-color:var(--mark)}
-.scroller{flex:1;overflow:auto;padding:12px;min-height:0}
-.paper{background:var(--sf);border:1px solid var(--bd);border-radius:16px;padding:22px 12px 40px;max-width:1500px;margin:auto;min-height:100%}
+.scroller{flex:1;overflow:auto;padding:12px 12px calc(12px + var(--cover,0px));min-height:0}
+.paper{background:var(--sf);border:1px solid var(--bd);border-radius:16px;padding:22px 12px 40px;max-width:1500px;margin:auto;min-height:calc(100% + var(--cover,0px))}
 .heading{text-align:center;margin-bottom:6px}.heading p{color:var(--mu)}.heading{cursor:pointer;position:relative}.heading .sub{font-size:19px}.heading .edit{margin:6px 0 2px;color:var(--mu);font-size:15px}.heading .edit svg{width:17px}.names{display:flex;justify-content:space-between;gap:20px;padding:4px 24px 0}.names p{display:flex;flex-direction:column}.names p+p{text-align:right}.heading .notes{text-align:left;white-space:pre-line;padding:4px 24px 0;overflow-wrap:anywhere}.rights{text-align:center;color:var(--mu);font-size:14px;padding:4px 0 10px}
 .stack textarea{font:inherit;font-weight:400;color:inherit;background:var(--bg);border:1px solid var(--edge);border-radius:8px;padding:10px 12px;resize:vertical}
 /* The drawing library has blacks and greys of its own; everything must follow the theme instead. */
@@ -80,7 +80,18 @@ html{touch-action:pan-x pan-y;-webkit-tap-highlight-color:transparent}
 .halo.fresh{background:color-mix(in srgb,var(--ac) 22%,transparent)}
 .editor header{position:relative;z-index:2}.zoom{position:absolute;right:22px;top:calc(100% + 15px);display:flex;gap:6px}.zoom .icon{width:44px;min-height:44px}.zoom .btn{min-height:44px;padding:0 12px}
 .dock select{background:var(--sf);border-radius:10px}.dock{background:var(--sf);border-top:1px solid var(--bd);padding:8px 12px max(8px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px}
-.line{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}.review{gap:8px 9px}.review .btn{padding:4px 11px}.review .switch{font-size:15px}.context{min-height:48px;display:grid;align-items:center}
+.line{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}.review{gap:8px 9px}.review .btn{padding:4px 11px}.review .switch{font-size:15px}
+.dock{position:relative;z-index:3}
+.over{position:relative;z-index:2;height:0}.hold{position:absolute;left:0;right:0;bottom:0;display:flex;justify-content:center;pointer-events:none}
+.tray{pointer-events:auto;margin:0 10px 8px;max-width:calc(100% - 20px);background:var(--sf);border:1px solid var(--edge);border-radius:14px;box-shadow:0 6px 24px rgb(0 0 0/.22);padding:8px 10px}.tray.panel{width:100%}.tray.start{padding:12px 16px}
+.editor:has(.music.dragging) .tray{visibility:hidden}
+.tabs{gap:8px;flex-wrap:nowrap}.tabs .soft{flex:1;min-width:0;line-height:1.25}.tabs .pick button{min-height:42px;padding:2px 13px}.tabs .btn,.tabs .icon{min-height:42px}.tabs .btn{flex-shrink:0;padding-inline:12px}
+.options{display:grid;grid-template-columns:repeat(auto-fit,minmax(74px,1fr));gap:6px}.options.wide{grid-template-columns:repeat(auto-fit,minmax(80px,1fr))}.options .btn{min-height:56px;padding:4px 2px;flex-direction:column;justify-content:center;gap:0;line-height:1.2;white-space:nowrap}.options.wide .btn{font-size:15px}.options small{font-weight:400;font-size:13px}
+.facts{display:inline-flex;gap:6px}.tools .fact{flex-direction:column;align-items:flex-start;justify-content:center;gap:0;line-height:1.15;padding:3px 11px;white-space:nowrap}.fact small{font-size:12.5px;font-weight:500;color:var(--mu)}.fact b{font-weight:650}.fact[aria-pressed=true] small{color:inherit}
+.menubox{position:relative}.menubox .chev{width:17px}.menubox [aria-expanded=true]{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
+.menu{position:absolute;left:0;bottom:calc(100% + 8px);min-width:230px;background:var(--sf);border:1px solid var(--edge);border-radius:14px;box-shadow:0 8px 30px rgb(0 0 0/.25);padding:7px}.menu [role=radio]{display:flex;flex-direction:column;justify-content:center;width:100%;min-height:48px;padding:5px 13px;border:0;border-radius:9px;background:none;text-align:left;font-weight:600;white-space:nowrap;cursor:pointer}.menu small{font-weight:400;font-size:14px;color:var(--mu)}.menu [aria-checked=true][role=radio]{background:var(--ac);color:var(--on)}.menu [aria-checked=true] small{color:inherit}.menu .switch{margin:6px 0 0;padding:4px 13px 0;border-top:1px solid var(--bd);width:100%}
+.syms .field{margin-right:8px}.tray .syms{gap:4px}.tray .sym{padding-inline:3px;min-width:56px}
+
 .tools{gap:8px}.tools .pick button{padding-inline:10px}.tools .btn{padding-inline:12px}
 .who{max-width:230px}.who span{overflow:hidden;text-overflow:ellipsis}.who .soft{flex-shrink:0}
 .partlist{list-style:none;margin:0;padding:0;border:1px solid var(--bd);border-radius:12px}.partlist li{display:flex;flex-direction:column;gap:10px;padding:4px 6px 4px 14px;border-left:5px solid transparent}.partlist li+li{border-top:1px solid var(--bd)}.partlist li.on{border-left-color:var(--ac);padding-bottom:14px}.partlist li.on>:not(:first-child){margin-right:8px}
@@ -107,11 +118,14 @@ html{touch-action:pan-x pan-y;-webkit-tap-highlight-color:transparent}
 @media(max-width:980px){.editor header{flex-wrap:wrap;padding-left:12px}.editor header>.icon:first-child{margin-left:-8px}.title{flex-basis:50%}.btn.play span,header .undo span{display:none}}
 /* When the bar takes two rows, the size buttons have a place at the end of the second. */
 @media(min-width:701px) and (max-width:980px){.zoom{position:static;margin-left:auto}.zoom .icon{width:48px;min-height:48px}.zoom .btn{min-height:48px}}
-@media(max-width:1180px){.editor header .soft,.btn.play span{display:none}}
+@media(max-width:1180px){.btn.play span{display:none}}
+@media(min-width:900px) and (max-width:1399px){.who{max-width:170px}}
+@media(max-width:980px){.tabs{flex-wrap:wrap}.tabs .pick button{padding-inline:10px}.tabs .soft{order:1;flex-basis:55%}.tabs .btn{order:1}.shut{margin-left:auto}}
+@media(max-width:700px){.midi span{display:none}.facts{flex-wrap:wrap}.tabs .pick{max-width:100%;overflow-x:auto}.tabs .pick button{padding-inline:9px}.shut{order:2}.options .btn{min-height:48px}.tray{max-height:46dvh;overflow:auto}}
 @media(max-height:620px){.board{height:96px}.paper{padding-top:10px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 @page{margin:12mm}
-@media print{:root{color-scheme:light!important}html,body,#root,.editor{height:auto;display:block;background:#fff}.editor header,.dock,.zoom,.more,.heading .edit,.toast,.overlay,.floatbar,dialog{display:none!important}.scroller{overflow:visible;padding:0}.heading{font-family:Edwin,serif}.heading *{color:#000!important}.heading h1{font-weight:400}.paper{border:0;padding:0;border-radius:0;background:#fff}.system{content-visibility:visible;break-inside:avoid;height:auto!important}.ink{height:auto}.ink svg{height:auto!important}}
+@media print{:root{color-scheme:light!important}html,body,#root,.editor{height:auto;display:block;background:#fff}.editor header,.dock,.over,.zoom,.more,.heading .edit,.toast,.overlay,.floatbar,dialog{display:none!important}.scroller{overflow:visible;padding:0}.heading{font-family:Edwin,serif}.heading *{color:#000!important}.heading h1{font-weight:400}.paper{border:0;padding:0;border-radius:0;background:#fff}.system{content-visibility:visible;break-inside:avoid;height:auto!important}.ink{height:auto}.ink svg{height:auto!important}}
 .import{width:100%}.notes{margin:0;padding-left:20px;display:grid;gap:8px}
 .minis{display:grid;grid-template-columns:1fr 1fr;gap:12px}.minis figure{margin:0;min-width:0}.minis figcaption{text-align:center;color:var(--mu);font-size:14px;padding-top:4px}
 .mini{color-scheme:light;background:#fff;color:#1c1c1a;border:1px solid var(--edge);border-radius:4px;height:150px;display:flex;flex-direction:column;font-family:Edwin,serif}

@@ -11,6 +11,7 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 - **Notation:** down to 64ths, ties, triplets, duplets, quintuplets, grace notes, articulations, ornaments, dynamics, slurs, hairpins, pedal, 8va and 15ma, rit. and accel., repeats, endings, D.C., D.S. and codas. All of it plays back and exports.
 - **Clef changes** (treble, bass, alto) on any staff, for a few notes or from a point onward.
 - **Tempo, key and time signature** anywhere, note colors, copy and paste, undo.
+- **Change** the key, time signature, tempo and measures from the bar under the music, which always shows what they are. Panels open over the music, so the page never jumps.
 - **Select** by dragging along the notes, over as many measures as you like, and pull the ring at either end to change it. One staff at a time, or several if you turn that on in Settings.
 - **Import** PDFs exported from flat.io, MuseScore and similar apps (real notation, not scans), plus MusicXML and MIDI, with all their instruments. It tells you which measures to double-check.
 - **Top of the page:** title, subtitle, composer, arranger, words, notes for the player and copyright.

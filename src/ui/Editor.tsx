@@ -6,8 +6,8 @@ import { noteKey, onlyPart, partName, partsOf } from '../model';
 import { infoOf, mentions, printCss, USUAL } from '../running';
 import { toMidi } from '../export/midi';
 import { toMusicXML } from '../export/musicxml';
-import { Sheet, Switch, KeySelect, TempoField, TimeSelect, useStore } from './parts';
-import { Dock, Keyboard } from './Dock';
+import { Sheet, Switch, useStore } from './parts';
+import { Dock, Keyboard, Tray } from './Dock';
 import { Heading } from './Heading';
 import { Instruments } from './Instruments';
 import { Keys } from './Keys';
@@ -15,12 +15,11 @@ import { RunningSheet } from './Running';
 import { SettingsSheet } from './SettingsSheet';
 import { download, safeName } from './files';
 
-type Panel = 'measure' | 'share' | 'settings' | 'parts' | 'running' | null;
+type Panel = 'share' | 'settings' | 'parts' | 'running' | null;
 
 export function Editor() {
   const s = useStore(), score = s.score!;
   const [panel, setPanel] = useState<Panel>(null), [printing, setPrinting] = useState(false), [only, setOnly] = useState(-1);
-  const { m, bpm } = s.here();
 
   useLayoutEffect(() => {
     const back = () => s.close();
@@ -45,7 +44,7 @@ export function Editor() {
       if (k === ' ') run(() => s.togglePlay());
       else if (k === 'backspace') run(() => s.backspace());
       else if (k === 'delete') run(() => s.erase());
-      else if (k === 'escape') { s.finishTake(); s.select(new Set()); }
+      else if (k === 'escape') { s.finishTake(); if (s.sel.size || s.graceFor || !s.panel) s.select(new Set()); else s.openTab(null); }
       else if (k === 'arrowup') run(() => s.transpose(e.shiftKey ? 12 : 1));
       else if (k === 'arrowdown') run(() => s.transpose(e.shiftKey ? -12 : -1));
       else if (k === 'arrowright') run(() => s.moveCursor(s.cursor + s.dur));
@@ -89,7 +88,6 @@ export function Editor() {
         <button class="icon" aria-label="Paste" title="Paste at the marker" onClick={() => s.paste()}><ClipboardPaste /></button>
         <button class="btn play" onClick={() => s.togglePlay()}>{s.playing ? <Pause /> : <Play />}<span>{s.playing ? 'Stop' : 'Play'}</span></button>
         <select class="speed" aria-label="Playback speed" value={pct} onChange={(e) => { s.speed = +e.currentTarget.value / 100; if (s.playing) s.halt(); s.emit(); }}>{[50, 60, 75, 90, 100, 125].map((x) => <option key={x} value={x}>Speed {x}%</option>)}</select>
-        <button class="btn" aria-label={`Tempo ${bpm}, measure ${m + 1}`} title="Tempo, time signature, key and measures" onClick={() => setPanel('measure')}>♩ = {bpm}<span class="soft">measure {m + 1}</span></button>
         <Keyboard />
         <button class="icon" aria-label="Print or export" onClick={() => setPanel('share')}><Share /></button>
         <button class="icon" aria-label="Settings" onClick={() => setPanel('settings')}><Settings /></button>
@@ -100,12 +98,12 @@ export function Editor() {
         </div>
       </header>
       <Page printing={printing} only={part} more={() => setPanel('running')} />
+      <Tray />
       {s.queue && <Queue />}
-      <div class="dock"><Dock openTempo={() => setPanel('measure')} openParts={() => setPanel('parts')} />{s.set.piano && <Keys />}</div>
+      <div class="dock"><Dock openParts={() => setPanel('parts')} />{s.set.piano && <Keys />}</div>
       {panel === 'settings' && <SettingsSheet onClose={() => setPanel(null)} />}
       {panel === 'running' && <RunningSheet part={part >= 0 ? partName(score, part) : ''} onClose={() => setPanel(null)} />}
       {panel === 'parts' && <Instruments onClose={() => setPanel(null)} />}
-      {panel === 'measure' && <MeasureSheet m={m} onClose={() => setPanel(null)} />}
       {panel === 'share' && <Sheet title="Print or export" onClose={() => setPanel(null)}>
         {partsOf(score).length > 1 && <label class="field">Include<select aria-label="Include" value={part} onChange={(e) => setOnly(+e.currentTarget.value)}><option value={-1}>All instruments</option>{partsOf(score).map((_, i) => <option key={i} value={i}>Only {partName(score, i)}</option>)}</select></label>}
         <button class="btn" onClick={() => setPanel('running')}><PanelsTopLeft />Header and footer…</button>
@@ -134,25 +132,6 @@ function Queue() {
     </div>
   );
 }
-function MeasureSheet({ m, onClose }: { m: number; onClose: () => void }) {
-  const s = useStore(), h = s.here();
-  return (
-    <Sheet title={`Measure ${m + 1}`} onClose={onClose}>
-      <p class="soft">{m === 0 ? 'These apply from the start.' : `Changes here apply from measure ${m + 1} onward.`} Tap the music first to choose a different measure.</p>
-      <TempoField value={h.bpm} set={(n) => s.tempo(m, n)} />
-      <TimeSelect value={`${h.time.num}/${h.time.den}`} set={(t) => { const [a, b] = t.split('/').map(Number); s.time(m, a, b); }} />
-      <KeySelect value={h.fifths} set={(f) => s.key(m, f)} />
-      <div class="links">
-        <button class="btn" onClick={() => s.measure('insert', m)}>Insert a measure here</button>
-        <button class="btn danger" onClick={() => s.measure('delete', m)}>Delete measure {m + 1}</button>
-        <button class="btn" onClick={() => s.measure('append', m, 4)}>Add 4 measures at the end</button>
-        <button class="btn" onClick={() => { s.selectAll(); onClose(); }}>Select every note</button>
-      </div>
-      <Switch on={!!s.score!.showAllRests} set={() => s.toggleRests()}>Show rests in voices that aren't playing</Switch>
-    </Sheet>
-  );
-}
-
 /** only: print just this instrument. */
 function Page({ printing, only, more }: { printing: boolean; only: number; more: () => void }) {
   const s = useStore(), score = s.score!, single = printing && only >= 0;
@@ -216,17 +195,28 @@ function Page({ printing, only, more }: { printing: boolean; only: number; more:
     el.style.top = (above > seen + 4 ? above : at.bottom + 14) + 'px';
     el.style.left = music.offsetLeft + Math.max(0, Math.min(music.clientWidth - el.offsetWidth, (at.left + at.right - el.offsetWidth) / 2)) + 'px';
   };
-  const lastTop = useRef('');
+  const lastTop = useRef(''), covered = useRef(0);
+  /** Something now lies over the bottom of the music. If it hides the line being worked on, move that line up. */
+  const uncover = () => {
+    const box = scroller.current, marks = [...host.current?.querySelectorAll('.overlay .caret, .overlay .halo, .overlay .band') ?? []]; if (!box || drag.current || s.playing) return;
+    const line = marks[0]?.closest('.system'); if (!line || marks.some((x) => x.closest('.system') !== line)) return;
+    const r = line.getBoundingClientRect(), b = box.getBoundingClientRect(), by = Math.min(r.bottom - (b.bottom - s.cover - 8), r.top - b.top - 8);
+    if (by > 0 && r.top < b.bottom) box.scrollBy({ top: by, behavior: 'smooth' });
+  };
   const paint = () => {
     if (!view.current || printing) return;
     const play = s.playing && s.playhead !== null;
     const caret = view.current.overlay({ cursor: play ? s.playhead : s.sel.size ? null : s.cursor, staves: play ? null : s.reach, sel: s.sel, fresh: s.review?.ids, playhead: play });
     place();
+    if (!drag.current && s.cover !== covered.current) {
+      if (s.cover > covered.current) setTimeout(uncover, 350); // a second tap must still find its note
+      covered.current = s.cover;
+    }
     if (!caret) return;
     // Follow the music, but only when the line changes.
     const box = scroller.current!, r = caret.getBoundingClientRect(), b = box.getBoundingClientRect();
     const id = String(Math.round(r.top + box.scrollTop));
-    if (id !== lastTop.current && (r.top < b.top + 10 || r.bottom > b.bottom - 10)) box.scrollTo({ top: box.scrollTop + r.top - b.top - b.height * 0.25, behavior: 'smooth' });
+    if (id !== lastTop.current && (r.top < b.top + 10 || r.bottom > b.bottom - s.cover - 10)) box.scrollTo({ top: box.scrollTop + r.top - b.top - (b.height - s.cover) * 0.25, behavior: 'smooth' });
     lastTop.current = id;
   };
   paintRef.current = paint;
