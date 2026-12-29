@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileMusic, PanelsTopLeft, Pause, Printer, Play, Plus, Redo2, Settings, Share, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
+import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileMusic, PanelsTopLeft, Pause, Printer, Play, Plus, Redo2, Settings, Share, SkipBack, SkipForward, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
 import { store } from '../store';
 import { type Point, ScoreView } from '../render';
 import { noteKey, onlyPart, partName, partsOf } from '../model';
@@ -22,9 +22,9 @@ export function Editor() {
   const [panel, setPanel] = useState<Panel>(null), [printing, setPrinting] = useState(false), [only, setOnly] = useState(-1);
   const { m, bpm } = s.here();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const back = () => s.close();
-    history.pushState({ score: 1 }, ''); // the tablet's Back button leaves the score, not the app
+    if (!history.state?.score) history.pushState({ score: 1 }, ''); // the tablet's Back button leaves the score, not the app
     window.addEventListener('popstate', back);
     return () => window.removeEventListener('popstate', back);
   }, []);
@@ -100,6 +100,7 @@ export function Editor() {
         </div>
       </header>
       <Page printing={printing} only={part} more={() => setPanel('running')} />
+      {s.queue && <Queue />}
       <div class="dock"><Dock openTempo={() => setPanel('measure')} openParts={() => setPanel('parts')} />{s.set.piano && <Keys />}</div>
       {panel === 'settings' && <SettingsSheet onClose={() => setPanel(null)} />}
       {panel === 'running' && <RunningSheet part={part >= 0 ? partName(score, part) : ''} onClose={() => setPanel(null)} />}
@@ -119,6 +120,20 @@ export function Editor() {
   );
 }
 
+/** Where we are in the playlist this score was opened from. */
+function Queue() {
+  const s = useStore(), q = s.queue!, all = s.inList(q.list), at = all.findIndex((x) => x.id === s.score!.id), prev = s.beside(-1), next = s.beside(1);
+  const go = (x: typeof next) => x && s.openFrom(q.list, x, q.auto, s.playing);
+  if (at < 0) return null;
+  return (
+    <div class="queue" role="group" aria-label="Playlist">
+      <button class="icon plain" aria-label="Previous in the playlist" title={prev?.title} disabled={!prev} onClick={() => go(prev)}><SkipBack /></button>
+      <span><strong>{s.lists.find((l) => l.id === q.list)!.name}</strong> {at + 1} of {all.length}</span>
+      <button class="icon plain" aria-label="Next in the playlist" title={next?.title} disabled={!next} onClick={() => go(next)}><SkipForward /></button>
+      <Switch on={q.auto} set={(auto) => { s.queue = { ...q, auto }; s.emit(); }}>Autoplay next</Switch>
+    </div>
+  );
+}
 function MeasureSheet({ m, onClose }: { m: number; onClose: () => void }) {
   const s = useStore(), h = s.here();
   return (

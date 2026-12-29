@@ -1,6 +1,7 @@
 // Works out what kind of file was chosen by looking inside it; names and types
 // are unreliable, especially on Android.
 import { parseBackup } from '../storage';
+import { type Playlist, tidyLists } from '../library';
 import type { Score } from '../model';
 import { fromMidi } from './midi';
 import type { Imported } from './assemble';
@@ -12,7 +13,7 @@ import { unzip } from './zip';
 
 /** Something the person can act on. */
 export class Sorry extends Error { name = 'Sorry'; }
-export type Opened = { backup: Score[] } | Imported;
+export type Opened = { backup: Score[]; lists: Playlist[] } | Imported;
 
 function decode(b: Uint8Array): string {
   const enc = b[0] === 0xff && b[1] === 0xfe ? 'utf-16le' : b[0] === 0xfe && b[1] === 0xff ? 'utf-16be' : b[1] === 0 && b[0] === 0x3c ? 'utf-16le' : b[0] === 0 && b[1] === 0x3c ? 'utf-16be' : 'utf-8';
@@ -45,7 +46,7 @@ export async function openFile(b: Uint8Array, filename: string): Promise<Opened>
   }
   const text = decode(b).replace(/^\uFEFF/, '').trimStart();
   if (text[0] === '<') return attempt(() => fromMusicXML(text, name));
-  if (text[0] === '{' || text[0] === '[') { try { return { backup: parseBackup(text) }; } catch { throw new Sorry('That file is not a Sharp backup.'); } }
+  if (text[0] === '{' || text[0] === '[') { try { return { backup: parseBackup(text), lists: tidyLists(JSON.parse(text).playlists) }; } catch { throw new Sorry('That file is not a Sharp backup.'); } }
   throw new Sorry(`Sharp can open PDF, MusicXML and MIDI files, and its own backups. ${HOW}`);
 }
 async function attempt(f: () => Imported | Promise<Imported>): Promise<Imported> {

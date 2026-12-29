@@ -1,4 +1,5 @@
 import { tidyRunning } from './running';
+import { tidyTags } from './library';
 import { INSTRUMENTS } from './instruments';
 import { DYNS, LINES, MARKS, MAX_STAVES, SIGNS, layout, staffOf, tidyClefs, tidyHead, type Part, type Score } from './model';
 
@@ -41,6 +42,8 @@ export function parseBackup(text: string): Score[] {
   for (const s of ok) {
     if (typeof s.composer !== 'string') s.composer = '';
     if (s.head) { s.head = tidyHead(s.head); if (!s.head) delete s.head; }
+    if ('tags' in s) { s.tags = tidyTags(s.tags); if (!s.tags) delete s.tags; }
+    if (s.star !== true) delete s.star;
     if ('running' in s) { s.running = tidyRunning(s.running); if (!s.running) delete s.running; }
     for (const e of s.events) {
       if (e.marks) e.marks = Array.isArray(e.marks) ? e.marks.filter((m) => MARKS.includes(m)) : undefined;

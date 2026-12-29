@@ -88,6 +88,8 @@ export interface Score {
   composer: string;
   head?: Head;
   running?: Running; // header and footer of the printed pages
+  tags?: string[];
+  star?: boolean;
   measures: number;
   times: TimeSig[];
   keys: KeySig[];

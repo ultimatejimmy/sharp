@@ -4,6 +4,7 @@ import * as M from './model';
 import type { Ev, Part, Score, Sel, Staff, VoiceId } from './model';
 import { instrument } from './instruments';
 import { Band } from './audio';
+import { adoptLists, fold, hasTag, type Playlist, type Sort, tidyLists, withTag } from './library';
 import { connectMidi, midiAllowed, type MidiStatus } from './midi';
 import { leftHand, type Struck } from './hands';
 import { quantize, toEvents, type Guess, type Played } from './quantize';
@@ -15,9 +16,9 @@ export type Tup = 0 | 2 | 3 | 5;
 const TUP: Record<Tup, number> = { 0: 1, 2: 3 / 2, 3: 2 / 3, 5: 4 / 5 };
 interface Settings {
   volume: number; pause: number; finest: 240 | 120 | 60; triplets: boolean; splitHeld: boolean;
-  zoom: number; piano: boolean; frets: boolean; last?: string; running?: Running; dragAll: boolean; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
+  zoom: number; piano: boolean; frets: boolean; last?: string; sort: Sort; running?: Running; dragAll: boolean; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
 }
-const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, frets: true, dragAll: false, click: false, shift: true, theme: 'auto' };
+const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, frets: true, dragAll: false, click: false, shift: true, theme: 'auto', sort: { by: 'changed', flip: false } };
 
 interface Take { notes: Played[]; open: Map<number, Played>; t0: number | null }
 export interface Review { base: Score; played: Played[]; guess: Guess; at: number; voice: VoiceId; hands: boolean; click: boolean; bpm: number; sure: number; length?: number; ids: Set<string> }
@@ -26,6 +27,11 @@ class Store {
   scores: Score[] = [];
   loaded = false;
   score: Score | null = null;
+  lists: Playlist[] = [];
+  /** What the library is showing, so it is still there after a score has been open. */
+  shelf: { tab: 'scores' | 'lists'; find: string; star: boolean; tags: string[]; list: string | null } = { tab: 'scores', find: '', star: false, tags: [], list: null };
+  /** The playlist the open score was opened from. auto: go on to the next when this one ends. */
+  queue: { list: string; auto: boolean } | null = null;
   sel: Sel = new Set();
   cursor = 0;
   voice: VoiceId = 0;
@@ -66,6 +72,7 @@ class Store {
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem('sharp-settings') ?? '{}'); } catch { /* start fresh */ }
     this.set = { ...DEFAULTS, ...saved };
+    try { this.lists = tidyLists(JSON.parse(localStorage.getItem('sharp-playlists') ?? '[]')); } catch { /* start fresh */ }
     // Changing any setting used to save the old, quieter usual volume too.
     try { if (this.set.volume === 0.8 && !localStorage.getItem('sharp-louder')) this.set.volume = 1; localStorage.setItem('sharp-louder', '1'); } catch { /* private mode */ }
     this.piano.setVolume(this.set.volume);
@@ -106,7 +113,8 @@ class Store {
     document.addEventListener('visibilitychange', flush);
     window.addEventListener('pagehide', () => this.save());
   }
-  open(s: Score) {
+  open(s: Score, queue: Store['queue'] = null) {
+    this.queue = queue;
     if (this.set.last !== s.id) this.change({ last: s.id });
     this.score = s; this.undoStack = []; this.redoStack = []; this.sel = new Set();
     this.cursor = 0; this.voice = 0; this.hands &&= this.staff.n > 1; this.review = null;
@@ -126,9 +134,48 @@ class Store {
   }
   close() {
     this.halt(); this.finishTake(); this.save();
-    this.score = null; this.review = null;
-    this.scores.sort((a, b) => b.updated - a.updated);
+    this.score = null; this.review = null; this.queue = null;
     this.emit();
+  }
+
+  // --------------------------------------------------- tags and playlists ---
+  /** Labels a score without counting as a change to its music. */
+  label(s: Score, p: Pick<Score, 'tags' | 'star'>) {
+    const n = { ...s, ...p }; if (!n.tags) delete n.tags; if (!n.star) delete n.star;
+    this.scores = this.scores.map((x) => (x.id === s.id ? n : x)); this.write(n); this.emit();
+  }
+  /** Rename a tag everywhere, or take it away. Renaming to one that exists joins them. */
+  retag(tag: string, name: string | null) {
+    for (const s of this.scores.filter((x) => hasTag(x, tag))) { const bare = { ...s, tags: withTag(s, tag, false) }; this.label(s, { star: s.star, tags: name ? withTag(bare, name, true) : bare.tags }); }
+    this.shelf.tags = this.shelf.tags.flatMap((t) => (fold(t) !== fold(tag) ? [t] : name ? [name] : [])); this.emit();
+  }
+  keepLists(next: Playlist[]) {
+    this.lists = next;
+    try { localStorage.setItem('sharp-playlists', JSON.stringify(next)); } catch { this.say('This browser is blocking storage, so playlists cannot be saved here.'); }
+    this.emit();
+  }
+  addList(name: string, scores: string[] = []): string { const id = M.uid(); this.keepLists([...this.lists, ...tidyLists([{ id, name, scores }])]); return id; }
+  editList(id: string, p: Partial<Playlist>) { this.keepLists(tidyLists(this.lists.map((l) => (l.id === id ? { ...l, ...p } : l)))); }
+  dropList(id: string) { this.keepLists(this.lists.filter((l) => l.id !== id)); }
+  inList(id: string): Score[] { return (this.lists.find((l) => l.id === id)?.scores ?? []).flatMap((x) => this.scores.find((s) => s.id === x) ?? []); }
+  /** Open a score as part of a playlist, at its beginning. */
+  openFrom(list: string, s: Score, auto: boolean, play = auto) {
+    if (this.score) { this.halt(); this.finishTake(); this.save(); }
+    this.open(s, { list, auto }); this.cursor = 0; this.emit();
+    if (play) this.togglePlay();
+  }
+  /** The score before or after this one in its playlist. music: skip any without notes. */
+  beside(by: 1 | -1, music = false): Score | undefined {
+    if (!this.queue || !this.score) return undefined;
+    const all = this.inList(this.queue.list), at = all.findIndex((s) => s.id === this.score!.id);
+    if (at < 0) return undefined;
+    return (by > 0 ? all.slice(at + 1) : all.slice(0, at).reverse()).find((s) => !music || s.events.length);
+  }
+  private ended() {
+    this.halt();
+    const now = this.score, next = this.queue?.auto ? this.beside(1, true) : undefined;
+    // A breath between pieces, unless something else was started in the meantime.
+    if (next) setTimeout(() => { if (this.score === now && !this.playing && !this.take && this.queue?.auto) this.openFrom(this.queue.list, next, true); }, 1200);
   }
   duplicate(s: Score) {
     const c = { ...s, id: M.uid(), title: s.title + ' (copy)', created: Date.now(), updated: Date.now() };
@@ -136,6 +183,7 @@ class Store {
   }
   remove(s: Score) {
     this.scores = this.scores.filter((x) => x.id !== s.id);
+    if (this.lists.some((l) => l.scores.includes(s.id))) this.keepLists(this.lists.map((l) => ({ ...l, scores: l.scores.filter((x) => x !== s.id) })));
     removeScore(s.id).catch(() => this.say('Could not delete that score.'));
     this.emit();
   }
@@ -144,7 +192,7 @@ class Store {
     this.say('Reading the file…');
     try {
       const { openFile } = await import('./import/open'), r = await openFile(new Uint8Array(await f.arrayBuffer()), f.name);
-      if ('backup' in r) return this.restore(r.backup);
+      if ('backup' in r) return this.restore(r.backup, r.lists);
       this.scores = [r.score, ...this.scores];
       this.open(r.score); this.cursor = 0; this.write(r.score);
       this.brought = { title: r.score.title, measures: r.score.measures, notes: r.notes };
@@ -152,15 +200,16 @@ class Store {
       void navigator.storage?.persist?.();
     } catch (e) { this.brought = { title: '', measures: 0, notes: [e instanceof Error && e.name === 'Sorry' ? e.message : 'Sharp couldn’t open that file. Check your connection and try again.'] }; this.toast = ''; this.emit(); }
   }
-  restore(list: Score[]) {
+  restore(list: Score[], lists: Playlist[] = []) {
     // Never overwrite: a score that already exists comes in as a copy.
-    let copies = 0;
+    let copies = 0; const ids = new Map<string, string>();
     for (const s of list) {
       const clash = this.scores.some((x) => x.id === s.id);
       if (clash) copies++;
       const n = clash ? { ...s, id: M.uid(), title: s.title + ' (restored)' } : s;
-      this.scores = [n, ...this.scores]; this.write(n);
+      ids.set(s.id, n.id); this.scores = [n, ...this.scores]; this.write(n);
     }
+    if (lists.length) this.keepLists(adoptLists(this.lists, lists, ids));
     this.say(`Brought in ${list.length} score${list.length === 1 ? '' : 's'}${copies ? `, ${copies} as a copy` : ''}.`);
   }
   private write(s: Score) { saveScore(s).catch(() => this.say('Could not save. The device may be out of space.')); }
@@ -733,7 +782,7 @@ class Store {
     if (from >= end) from = 0;
     if (!end) return this.say('Nothing to play yet.');
     this.playing = true;
-    this.piano.play(this.score, from, this.speed, (t) => { this.playhead = t; for (const f of this.frames) f(); }, () => this.halt());
+    this.piano.play(this.score, from, this.speed, (t) => { this.playhead = t; for (const f of this.frames) f(); }, () => this.ended());
     this.emit();
   }
   frames = new Set<() => void>();

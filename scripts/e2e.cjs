@@ -402,6 +402,50 @@ function fakeMidi() {
       await page.getByRole('button', { name: 'OK' }).click();
       return errors;
     },
+    async library() {
+      const { page, errors } = await start({ viewport: { width: 800, height: 1280 } }, 'Étude 10');
+      await page.evaluate(() => playPhrase([[72, 1], [74, 1]], 120)); await written(page); const base = await saved(page); delete base.running;
+      const make = (id, title, composer, subtitle, n, bpm, day) => ({ ...base, id, title, composer, head: { subtitle }, measures: n, tempos: [{ m: 0, bpm }], events: [{ id: 'a' + id, v: 0, start: 0, dur: 480, notes: [{ p: 60 }] }], created: Date.UTC(2026, 0, day), updated: Date.UTC(2026, 1, 20 - day) });
+      const list = [make('s1', 'Storm', 'Zoe Adams', 'Sky Ship', 4, 90, 1), make('s2', 'Étude 2', 'Bo Young', 'Sky Ship', 12, 200, 2), make('s3', 'Quiet', 'Zoe Adams', 'Lantern', 8, 60, 3), { ...make('s4', 'Empty', '', '', 8, 60, 4), events: [] }];
+      const home = () => page.getByRole('button', { name: 'All arrangements' }).click(), bring = (data) => page.locator('input[type=file]').last().setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
+      await home(); await bring({ app: 'sharp', scores: list }); await page.getByText('Brought in 4').waitFor();
+      const titles = () => page.locator('.scores .open strong').evaluateAll((l) => l.map((e) => e.firstChild.textContent)), sort = (k) => page.getByLabel('Sort by').selectOption({ label: k });
+      assert.deepEqual(await titles(), ['Étude 10', 'Storm', 'Étude 2', 'Quiet', 'Empty']);
+      await sort('Title'); assert.deepEqual(await titles(), ['Empty', 'Étude 2', 'Étude 10', 'Quiet', 'Storm']);
+      await page.getByRole('button', { name: /Turn the order around/ }).click(); assert.deepEqual((await titles())[0], 'Storm');
+      await sort('Tempo'); assert.equal((await titles())[0], 'Étude 2'); await sort('Composer'); assert.deepEqual(await page.locator('.shelf').allTextContents(), ['Zoe Adams', 'Bo Young', 'No composer']); assert.deepEqual((await titles()).slice(0, 2), ['Quiet', 'Storm']);
+      // Search without accents, in any field, several words at once.
+      const find = page.getByLabel('Search scores'); await find.fill('etude'); assert.equal((await titles()).length, 2); await find.fill('ship zoe'); assert.deepEqual(await titles(), ['Storm']);
+      await find.fill('nothing like it'); await page.getByText('No scores match').waitFor(); await page.getByRole('button', { name: 'Show all scores' }).click(); assert.equal((await titles()).length, 5);
+      // Tags and favorites.
+      const more = (t) => page.getByRole('button', { name: `Tags, playlists and more for ${t}` }).click(), done = () => page.getByRole('dialog').getByRole('button', { name: 'Done' }).click(), box = page.getByRole('dialog');
+      await more('Storm'); await box.getByLabel('New tag').fill('Loud'); await page.keyboard.press('Enter'); await box.getByLabel('New playlist').fill('Concert'); await box.getByRole('button', { name: 'Create' }).click(); await shot(page, 'score-sheet'); await done();
+      await more('Quiet'); await box.getByLabel('New tag').fill('Piano solo'); await box.getByRole('button', { name: 'Add tag' }).click(); await box.getByRole('button', { name: 'Loud', exact: true }).click(); await box.getByRole('switch', { name: 'Concert' }).click(); await done();
+      await page.getByRole('button', { name: 'Favorite: Étude 2' }).click();
+      const only = page.getByRole('group', { name: 'Show only' }); await shot(page, 'library-tags'); await only.getByRole('button', { name: /^Loud/ }).click(); assert.deepEqual(await titles(), ['Quiet', 'Storm']); await only.getByRole('button', { name: /^Piano solo/ }).click(); assert.deepEqual(await titles(), ['Quiet']);
+      await only.getByRole('button', { name: /^Loud/ }).click(); await only.getByRole('button', { name: /^Piano solo/ }).click(); await only.getByRole('button', { name: 'Favorites' }).click(); assert.deepEqual(await titles(), ['Étude 2']); await only.getByRole('button', { name: 'Favorites' }).click();
+      await only.getByRole('button', { name: 'Edit tags' }).click(); await box.getByLabel('Name of the tag Loud').fill('Fast'); await box.getByLabel('Name of the tag Loud').blur(); await box.getByRole('button', { name: 'Remove the tag Piano solo' }).click(); await done(); assert.deepEqual(await page.locator('.tags').allTextContents(), ['Fast', 'Fast']);
+      // Playlists: add, drag into order, and play one after another, past a score with no notes.
+      await page.getByRole('radio', { name: 'Playlists' }).click(); await page.getByRole('button', { name: /^Concert/ }).click(); assert.deepEqual(await titles(), ['Storm', 'Quiet']);
+      await page.getByRole('button', { name: 'Add scores' }).click(); await box.getByRole('switch', { name: /^Empty/ }).click(); await box.getByRole('switch', { name: /^Étude 2/ }).click(); await done(); assert.deepEqual(await titles(), ['Storm', 'Quiet', 'Empty', 'Étude 2']);
+      const grip = async (t) => { const r = await page.getByRole('button', { name: `Move ${t},` }).boundingBox(); return [r.x + r.width / 2, r.y + r.height / 2]; }, [gx, gy] = await grip('Étude 2'), [, ty] = await grip('Storm');
+      await page.mouse.move(gx, gy); await page.mouse.down(); await page.mouse.move(gx, gy - 60, { steps: 4 }); await page.mouse.move(gx, ty - 12, { steps: 6 }); await page.waitForTimeout(250); await shot(page, 'playlist-drag'); await page.mouse.up(); await page.waitForTimeout(50); assert.deepEqual(await titles(), ['Étude 2', 'Storm', 'Quiet', 'Empty']);
+      await page.getByRole('button', { name: 'Move Empty,' }).press('ArrowUp'); assert.deepEqual(await titles(), ['Étude 2', 'Storm', 'Empty', 'Quiet']); await shot(page, 'playlist');
+      const on = (t) => page.waitForFunction((x) => document.querySelector('header .title')?.value === x, t);
+      await page.getByRole('button', { name: 'Play all' }).click(); await on('Étude 2'); await on('Storm'); await shot(page, 'playlist-playing'); await on('Quiet'); await page.getByText('4 of 4').waitFor();
+      await page.getByRole('button', { name: 'Previous in the playlist' }).click(); await on('Empty'); await reachable(page, 'playlist'); await page.getByRole('button', { name: 'Next in the playlist' }).click(); await on('Quiet');
+      // One Back leaves the score, one more the playlist.
+      await page.goBack(); await page.getByRole('button', { name: 'Play all' }).waitFor(); await page.goBack(); await page.getByRole('button', { name: 'New arrangement' }).waitFor();
+      // A backup has it all, and a different device gets it back.
+      const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Back up all' }).click()]), kept = JSON.parse(readFileSync(await d.path(), 'utf8')); assert.deepEqual(kept.playlists[0].scores, ['s2', 's1', 's4', 's3']);
+      await page.evaluate(async () => { localStorage.clear(); await new Promise((ok) => { const r = indexedDB.open('sharp', 1); r.onsuccess = () => { const t = r.result.transaction('scores', 'readwrite'); t.objectStore('scores').clear(); t.oncomplete = () => { r.result.close(); ok(); }; }; }); });
+      await page.reload(); await page.getByRole('button', { name: 'Start an arrangement' }).waitFor(); await bring(kept); await page.getByText('Brought in 5').waitFor(); assert.deepEqual(await page.locator('.tags').allTextContents(), ['Fast', 'Fast']);
+      await page.reload(); await page.getByRole('radio', { name: 'Playlists' }).click(); await page.getByRole('button', { name: /^Concert/ }).click(); assert.deepEqual(await titles(), ['Étude 2', 'Storm', 'Empty', 'Quiet']);
+      // Deleting a score takes it out of the playlist; deleting the playlist leaves the scores.
+      await page.goBack(); await page.getByRole('radio', { name: 'Scores' }).click(); await more('Storm'); await box.getByRole('button', { name: 'Delete' }).click(); await box.getByRole('button', { name: 'Delete' }).click(); assert.equal((await titles()).length, 4);
+      await page.getByRole('radio', { name: 'Playlists' }).click(); await page.getByRole('button', { name: /^Concert/ }).click(); assert.equal((await titles()).length, 3); await page.getByRole('button', { name: 'Delete this playlist' }).click(); await box.getByRole('button', { name: 'Delete' }).click(); await page.getByRole('button', { name: 'Create' }).waitFor(); await page.getByRole('radio', { name: 'Scores' }).click(); assert.equal((await titles()).length, 4);
+      return errors;
+    },
     async heading() {
       const { page, errors } = await start({}, 'Main theme');
       await page.getByRole('button', { name: /^Edit title/ }).click(); const box = page.getByRole('dialog');

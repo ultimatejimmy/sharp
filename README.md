@@ -30,6 +30,8 @@ Instruments are listed in `src/instruments.ts`. A score has a list of parts, and
 
 `src/export/pdf.ts` writes PDF files itself from the drawn page. On paper `render.ts` spaces the music closer than on screen, breaks the piece into evenly filled lines, and draws each line twice so the staves end up only as far apart as the notes need; `pdf.ts` then fits the lines onto pages. The header and footer that repeat on every page are worked out in `src/running.ts`, for the PDF and for the browser's own printing. The letter and music shapes it uses are in `src/export/outlines.json`, made by `scripts/outlines.py` from Leland and Edwin, the fonts MuseScore uses.
 
+`src/library.ts` holds what the list of scores can do: searching, sorting, tags and playlists. Tags are kept on each score, playlists in a list of their own; a backup has both.
+
 ## Development
 
     npm install
