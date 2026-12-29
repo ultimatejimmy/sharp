@@ -14,9 +14,9 @@ export type Tup = 0 | 2 | 3 | 5;
 const TUP: Record<Tup, number> = { 0: 1, 2: 3 / 2, 3: 2 / 3, 5: 4 / 5 };
 interface Settings {
   volume: number; pause: number; finest: 240 | 120 | 60; triplets: boolean; splitHeld: boolean;
-  zoom: number; piano: boolean; frets: boolean; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
+  zoom: number; piano: boolean; frets: boolean; last?: string; dragAll: boolean; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
 }
-const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, frets: true, click: false, shift: true, theme: 'auto' };
+const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, frets: true, dragAll: false, click: false, shift: true, theme: 'auto' };
 
 interface Take { notes: Played[]; open: Map<number, Played>; t0: number | null }
 export interface Review { base: Score; played: Played[]; guess: Guess; at: number; voice: VoiceId; hands: boolean; click: boolean; bpm: number; sure: number; length?: number; ids: Set<string> }
@@ -89,6 +89,8 @@ class Store {
   applyTheme() {
     if (this.set.theme === 'auto') delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = this.set.theme;
+    // The bar around the app follows the choice too.
+    for (const m of document.querySelectorAll<HTMLMetaElement>('meta[name=theme-color]')) m.content = (this.set.theme === 'auto' ? m.media.includes('dark') : this.set.theme === 'dark') ? '#131413' : '#f1f2ee';
   }
 
   // --------------------------------------------------------------- library ---
@@ -104,6 +106,7 @@ class Store {
     window.addEventListener('pagehide', () => this.save());
   }
   open(s: Score) {
+    if (this.set.last !== s.id) this.change({ last: s.id });
     this.score = s; this.undoStack = []; this.redoStack = []; this.sel = new Set();
     this.cursor = 0; this.voice = 0; this.hands &&= this.staff.n > 1; this.review = null;
     this.piano.want(M.partsOf(s).map((p) => p.inst)); this.learned = null; this.take = null;
@@ -178,6 +181,7 @@ class Store {
   commit(s: Score, sel?: Sel) {
     if (!this.score) return;
     if (this.playing) this.halt();
+    this.places.set(this.score, this.cursor);
     this.undoStack.push(this.score); if (this.undoStack.length > 300) this.undoStack.shift();
     this.redoStack = [];
     this.settle();
@@ -193,12 +197,15 @@ class Store {
   retitle(p: { title?: string; composer?: string }) { if (this.score) this.show({ ...this.score, ...p }); }
   get canUndo() { return this.undoStack.length > 0; }
   get canRedo() { return this.redoStack.length > 0; }
+  /** Where the marker was at each step, so undo puts it back too. */
+  private places = new WeakMap<Score, number>();
   private travel(from: Score[], to: Score[]) {
     if (!this.score || !from.length) return;
     this.halt();
     const s = from.pop()!;
     to.push(this.score);
-    if (this.review) this.cursor = this.review.at;
+    this.places.set(this.score, this.cursor);
+    this.cursor = this.review?.at ?? this.places.get(s) ?? this.cursor;
     this.review = null; this.stepChord = null;
     const ids = new Map(s.events.map((e) => [e.id, e]));
     this.sel = new Set([...this.sel].filter((k) => { const i = k.lastIndexOf(':'); return ids.get(k.slice(0, i))?.notes.some((n) => n.p === +k.slice(i + 1)); }));
@@ -436,6 +443,20 @@ class Store {
     this.commit(lines.length ? { ...next, lines: [...(next.lines ?? []), ...lines] } : next, new Set());
     this.cursor += this.clip.span; this.emit();
   }
+  /** Write the selected notes once more, straight after themselves. */
+  repeat() {
+    if (!this.score || !this.sel.size) return;
+    const old = this.clip, ids = this.selIds, from = Math.min(...this.score.events.filter((e) => ids.has(e.id)).map((e) => e.start));
+    this.copy(); this.toast = ''; if (!this.clip) return;
+    const hands = this.hands; this.hands = this.staff.n > 1; // each hand stays on its own staff
+    this.cursor = from + this.clip.span;
+    const was = new Set(this.score.events.map((e) => e.id)), plain = this.score; let wide = plain;
+    while (M.measureStarts(wide)[wide.measures] < this.cursor + this.clip.span) wide = { ...wide, measures: wide.measures + 1 };
+    this.score = wide; this.paste();
+    if (this.undoStack[this.undoStack.length - 1] === wide) { this.undoStack[this.undoStack.length - 1] = plain; this.places.set(plain, from); } else this.score = plain;
+    this.clip = old; this.hands = hands;
+    this.select(new Set(this.score.events.filter((e) => !was.has(e.id)).flatMap((e) => e.notes.map((n) => M.noteKey(e.id, n.p)))));
+  }
   /** Where each copied voice goes: onto the staff with the marker, or back where it came from if that is the same instrument. */
   private landing(): Map<VoiceId, VoiceId> | null {
     const all = M.layout(this.score!), from = [...new Set(this.clip!.evs.map((e) => e.v))].sort((a, b) => a - b), here = this.staff;
@@ -597,9 +618,15 @@ class Store {
     if (!this.down.size && this.stepChord) { this.cursor = this.stepChord.start + this.stepChord.dur; this.stepChord = null; }
     this.emit();
   }
+  /** Halfway between where the two hands last were. */
+  private between(right: VoiceId): number {
+    const last = [right, right + 2].map((v) => this.score!.events.filter((e) => e.v === v && e.start < this.cursor && e.start > this.cursor - 7680).slice(-3).flatMap((e) => e.notes.map((n) => n.p)));
+    const [r, l] = last.map((x) => x.reduce((a, b) => a + b, 0) / x.length);
+    return last.every((x) => x.length) && r - l > 4 ? (r + l) / 2 : 60;
+  }
   private stepOn(p: number, str?: number) {
     const s = this.score!, right = this.reach[0] * 2, note: M.Note = str === undefined ? { p } : { p, str };
-    const v: VoiceId = !this.hands ? this.voice : p >= 60 ? right : right + 2;
+    const v: VoiceId = !this.hands ? this.voice : p >= this.between(right) ? right : right + 2;
     const c = this.stepChord, id = c?.ids.get(v);
     if (id) return this.show(M.addToChord(s, id, [note])); // same chord, same undo step
     const e: Ev = { id: M.uid(), v, start: c?.start ?? this.cursor, dur: c?.dur ?? this.dur, notes: [note], ...(this.tup === 2 ? { duplet: true } : {}) };
@@ -655,9 +682,9 @@ class Store {
     const st = M.measureStarts(r.base), m = Math.min(M.measureAt(st, r.at), r.base.measures - 1), time = M.at(r.base.times, m);
     r.guess = quantize(r.played, {
       num: time.num, den: time.den, startPos: r.at - st[m], bpm: r.bpm, sure: r.sure,
-      finest: this.set.finest, triplets: this.set.triplets, click: r.click, length: r.length,
+      finest: this.set.finest, triplets: this.set.triplets, click: r.click, length: r.length, hands: r.hands,
     });
-    const evs = toEvents(r.guess, r.at, { voice: r.voice, splitHeld: this.set.splitHeld, splitHands: r.hands });
+    const evs = toEvents(r.guess, r.at, { voice: r.voice, splitHeld: this.set.splitHeld, splitHands: r.hands, beat: M.beatLen(time), pos: r.at - st[m] });
     r.ids = new Set(evs.map((e) => e.id));
     return M.placeEvents(r.base, evs);
   }
@@ -681,7 +708,6 @@ class Store {
     this.cursor = r.at + r.guess.length;
     this.show(s);
   }
-  retry() { if (this.review) { const at = this.review.at; this.undo(); this.cursor = at; this.emit(); } }
   /** Moving on means the guess was right: remember the speed for next time. */
   private settle() {
     if (this.review && !this.review.click && this.review.played.length > 2) this.learned = { bpm: this.review.guess.bpm, sure: 0.25 };

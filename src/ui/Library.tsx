@@ -26,8 +26,8 @@ export function Library() {
         ) : <button class="btn main" onClick={() => setMaking(true)}><Plus />New arrangement</button>}
         <button class="btn import" onClick={() => pdf.current!.click()}><FileInput />Import a PDF from Flat or MuseScore</button>
         {s.scores.length > 0 && <ul class="card scores">
-          {s.scores.map((x) => <li key={x.id}>
-            <button class="open" onClick={() => s.open(x)}><strong>{x.title || 'Untitled'}</strong><span>{[x.composer, partsOf(x).length > 1 ? `${partsOf(x).length} instruments` : x.parts && partName(x, 0), `${x.measures} measures`, new Date(x.updated).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })].filter(Boolean).join(' · ')}</span></button>
+          {s.scores.map((x) => <li key={x.id} class={x.id === s.set.last ? 'last' : ''}>
+            <button class="open" onClick={() => s.open(x)}><strong>{x.title || 'Untitled'}{x.id === s.set.last && s.scores.length > 1 && <em>Last opened</em>}</strong><span>{[x.composer, partsOf(x).length > 1 ? `${partsOf(x).length} instruments` : x.parts && partName(x, 0), `${x.measures} measures`, new Date(x.updated).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })].filter(Boolean).join(' · ')}</span></button>
             <button class="icon plain" aria-label={`Duplicate ${x.title}`} onClick={() => s.duplicate(x)}><Copy /></button>
             <button class="icon plain" aria-label={`Delete ${x.title}`} onClick={() => setDoomed(x)}><Trash2 /></button>
           </li>)}

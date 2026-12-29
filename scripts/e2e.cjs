@@ -31,6 +31,13 @@ function fakeMidi() {
   window.heard = [];
   const rec = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (...a) { window.heard.push({ loop: this.loop, rate: this.playbackRate.value }); return rec.apply(this, a); };
   const osc = OscillatorNode.prototype.start; OscillatorNode.prototype.start = function (...a) { window.heard.push({ tone: true }); return osc.apply(this, a); };
+  // Two people-like hands: [pitch, start beat, beats], the left one late and neither quite even.
+  window.playHands = async (right, left, bpm, late) => {
+    const t0 = performance.now() + 80, beat = 60000 / bpm, ev = []; let k = 0; const shake = () => ((k = (k * 7 + 5) % 11) - 5) * 4;
+    for (const [list, by] of [[right, 0], [left, late]]) for (const [p, a, d] of list) { const on = t0 + a * beat + by + shake(); ev.push([on, 0x90, p, 80], [on + d * beat * 0.88, 0x80, p, 0]); }
+    ev.sort((a, b) => a[0] - b[0]);
+    for (const [t, ...m] of ev) { await new Promise((r) => setTimeout(r, Math.max(0, t - performance.now()))); send(m, t); }
+  };
   window.unplug = () => { input.state = 'disconnected'; access.onstatechange?.(); };
 }
 
@@ -89,7 +96,7 @@ function fakeMidi() {
       });
       assert.ok(off < 4, `highlights are ${off}px away from their notes`);
       await page.evaluate(() => playPhrase([[[72, 76], 1.5], [74, .5], [[71, 74, 79], 2]], 120, 12));
-      await page.getByText(/^3 notes written/).waitFor();
+      await page.getByText(/^6 notes written/).waitFor();
       s = await saved(page);
       assert.deepEqual(lane(s, 0).slice(5), [[1920, 720], [2640, 240], [2880, 960]]);
       // Tell it the notes should be shorter: only this phrase changes.
@@ -97,7 +104,7 @@ function fakeMidi() {
       s = await saved(page);
       assert.deepEqual(lane(s, 0).slice(5), [[1920, 360], [2280, 120], [2400, 480]]);
       assert.deepEqual(lane(s, 0).slice(0, 5), [[0, 480], [480, 240], [720, 240], [960, 480], [1440, 480]]);
-      await page.getByRole('button', { name: 'Undo' }).click();
+      await page.locator('header').getByRole('button', { name: 'Undo' }).click();
       s = await saved(page); assert.equal(s.events.length, 5);
       return errors;
     },
@@ -140,6 +147,21 @@ function fakeMidi() {
       await shot(page, 'portrait');
       await reachable(page, 'portrait');
       await page.getByRole('button', { name: 'Symbols' }).click(); await reachable(page, 'portrait symbols'); await shot(page, 'portrait-symbols');
+      return errors;
+    },
+    async twoHands() {
+      const { page, errors } = await start({}, 'Slowly rising');
+      await page.getByRole('radio', { name: 'Both hands, sorted onto both staves' }).click();
+      // A tune over broken chords, all inside the 32 keys of a small keyboard, the left hand 60 ms behind. It stops halfway.
+      const tune = [[72, 0, 1], [74, 1, .5], [76, 1.5, .5], [79, 2, 1], [76, 3, 1], [77, 4, 2], [74, 6, 1], [72, 7, 1]], low = [[53, 0, .5], [60, .5, .5], [64, 1, .5], [60, 1.5, .5], [55, 2, .5], [59, 2.5, .5], [62, 3, .5], [59, 3.5, .5], [53, 4, 1]];
+      const right = tune.map(([, a, d]) => [a * 480, d * 480]), left = [...low.slice(0, 8).map(([, a, d]) => [a * 480, d * 480]), [1920, 480]];
+      await page.evaluate(([a, b]) => playHands(a, b, 92, 60), [tune, low]); await written(page);
+      let s = await saved(page); assert.deepEqual(lane(s, 0), right); assert.deepEqual(lane(s, 2), left); await shot(page, 'two-hands');
+      // Undo sits right there, takes the whole phrase off and goes back to where it began.
+      await page.locator('.review').getByRole('button', { name: 'Undo' }).click(); s = await saved(page); assert.equal(s.events.length, 0);
+      await page.evaluate(([a, b]) => playHands(a, b, 80, -50), [tune, low]); await written(page);
+      s = await saved(page); assert.deepEqual(lane(s, 0), right); assert.deepEqual(lane(s, 2), left);
+      await reachable(page, 'two hands'); assert.equal(await page.title(), 'Slowly rising · Sharp');
       return errors;
     },
     async symbols() {
@@ -258,14 +280,14 @@ function fakeMidi() {
       await page.keyboard.press('Control+z');
       await shot(page, 'selected');
       // Copy a bar, paste it in the next one, then set a tempo from there.
-      await page.keyboard.press('Control+a'); await page.getByRole('button', { name: 'Copy' }).click();
+      await page.keyboard.press('Control+a'); await page.getByRole('button', { name: 'Copy', exact: true }).click();
       await page.keyboard.press('Escape');
       await page.keyboard.press('ArrowLeft');
       for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowRight');
       const cur = await page.getByText(/^measure \d+/).textContent();
-      await page.getByRole('button', { name: 'Paste' }).click();
+      await page.getByRole('button', { name: 'Paste', exact: true }).click();
       let s = await saved(page); assert.equal(s.events.length, 12, cur);
-      await page.getByRole('button', { name: /♩ =/ }).click(); await page.locator('#tempo').fill('63'); await page.locator('#tempo').press('Tab');
+      await page.getByRole('button', { name: /^Tempo \d/ }).click(); await page.locator('#tempo').fill('63'); await page.locator('#tempo').press('Tab');
       s = await saved(page); assert.ok(s.tempos.some((t) => t.bpm === 63));
       await shot(page, 'bar-sheet');
       await page.getByRole('button', { name: 'Close' }).click();
@@ -278,6 +300,47 @@ function fakeMidi() {
       await page.getByRole('button', { name: 'Close' }).click();
       await page.getByRole('button', { name: 'Play', exact: true }).click(); await page.locator('.playhead').waitFor();
       await page.getByRole('button', { name: 'Stop', exact: true }).click();
+      return errors;
+    },
+    async dragging() {
+      const { page, ctx, errors } = await start({}, 'Dragging');
+      await page.getByRole('radio', { name: 'Both hands, sorted onto both staves' }).click();
+      await page.evaluate(() => playPhrase([[[48, 72], 1], [[52, 76], 1], [[55, 79], 1], [[53, 77], 1]], 100, 6)); await written(page);
+      const s = await saved(page), at = {}; assert.equal(lane(s, 0).length, 4); assert.equal(lane(s, 2).length, 4);
+      const boxes = []; for (const f of await page.locator('.halo.fresh').all()) { const b = await f.boundingBox(); boxes.push([b.x + b.width / 2, b.y + b.height / 2]); }
+      const mid = (Math.min(...boxes.map((b) => b[1])) + Math.max(...boxes.map((b) => b[1]))) / 2;
+      at.right = boxes.filter((b) => b[1] < mid).sort((a, b) => a[0] - b[0]); at.left = boxes.filter((b) => b[1] >= mid).sort((a, b) => a[0] - b[0]);
+      assert.equal(at.right.length, 4); assert.equal(at.left.length, 4);
+      const picked = () => page.locator('.halo:not(.fresh)').count();
+      const mouse = async (a, b) => { await page.mouse.move(...a); await page.mouse.down(); await page.mouse.move((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, { steps: 4 }); await page.mouse.move(...b, { steps: 4 }); await page.mouse.up(); };
+      await mouse([at.right[0][0] - 12, at.right[0][1]], at.right[2]); assert.equal(await picked(), 3);
+      assert.equal(await page.locator('.ink .chosen').count(), 3, 'they turn blue'); await shot(page, 'dragged');
+      const blue = await page.evaluate(() => { const c = document.querySelector('.ink .chosen text'); return getComputedStyle(c).fill; }); assert.equal(blue, 'rgb(23, 105, 224)');
+      // One band behind them all, with a ring at each end. Pulling a ring takes in more, or fewer.
+      assert.equal(await page.locator('.band').count(), 1); assert.equal(await page.locator('.grip').count(), 2);
+      const ring = async (c) => { const b = await page.locator('.grip.' + c).boundingBox(); return [b.x, b.y]; };
+      await mouse(await ring('last'), [at.right[3][0] + 8, at.right[3][1]]); assert.equal(await picked(), 4);
+      await mouse(await ring('first'), at.right[2]); assert.equal(await picked(), 2);
+      const tools = page.getByRole('toolbar', { name: 'Selected notes' }), room = await tools.boundingBox(), band = await page.locator('.band').boundingBox();
+      assert.ok(room.y + room.height <= band.y || room.y >= band.y + band.height, 'the toolbar does not cover the selection');
+      await tools.getByRole('button', { name: 'Repeat selected' }).click(); let t = await saved(page);
+      assert.deepEqual(lane(t, 0).slice(4), [[1920, 480], [2400, 480]]); assert.equal(await picked(), 2, 'the new ones are selected');
+      // A drag goes on from one measure into the next.
+      const far = await page.locator('.grip.last').boundingBox(); await page.keyboard.press('Escape');
+      await mouse([at.right[0][0] - 12, at.right[0][1]], [far.x, at.right[0][1]]); assert.equal(await picked(), 6, 'notes from two measures');
+      await page.locator('header').getByRole('button', { name: 'Undo' }).click(); t = await saved(page); assert.equal(lane(t, 0).length, 4); assert.equal(t.measures, s.measures);
+      // Straying onto the other staff changes nothing, until the setting says it may. Backwards works too.
+      await page.keyboard.press('Escape'); assert.equal(await page.locator('.ink .chosen').count(), 0);
+      await mouse(at.right[3], [at.left[1][0], at.left[1][1]]); assert.equal(await picked(), 3);
+      await page.getByRole('button', { name: 'Settings' }).click(); await page.getByRole('switch', { name: 'Drag across more than one staff at once' }).click(); await page.getByRole('button', { name: 'Close' }).click();
+      await page.keyboard.press('Escape');
+      await mouse(at.right[3], [at.left[1][0], at.left[1][1]]); assert.equal(await picked(), 6); await shot(page, 'dragged-both');
+      // A finger moving sideways selects; moving up or down it scrolls and leaves the selection alone.
+      await page.keyboard.press('Escape');
+      const cdp = await ctx.newCDPSession(page), touch = (type, p) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: p ? [{ x: p[0], y: p[1] }] : [] });
+      const swipe = async (a, b) => { await touch('touchStart', a); for (let i = 1; i <= 8; i++) { await touch('touchMove', [a[0] + ((b[0] - a[0]) * i) / 8, a[1] + ((b[1] - a[1]) * i) / 8]); await page.waitForTimeout(16); } await touch('touchEnd'); };
+      await swipe([at.left[0][0] - 8, at.left[0][1]], [at.left[1][0], at.left[0][1]]); assert.equal(await picked(), 2);
+      await page.keyboard.press('Escape'); await swipe(at.left[0], [at.left[0][0] + 5, at.left[0][1] - 90]); assert.equal(await picked(), 0);
       return errors;
     },
     async clefChange() {
@@ -346,7 +409,7 @@ function fakeMidi() {
       await shot(page, 'heading-sheet'); await box.getByRole('button', { name: 'Done' }).click();
       let s = await saved(page); assert.equal(s.composer, 'C. Major'); assert.deepEqual(s.head, { subtitle: 'From the movie', arranger: 'A. Player', lyricist: 'W. Riter', notes: 'Play it slowly, with plenty of pedal.\nRepeat if you like.', copyright: '© A. Player' });
       for (const t of ['From the movie', 'C. Major', 'Arranged by A. Player', 'Words by W. Riter', '© A. Player']) await page.locator('.paper').getByText(t, { exact: true }).waitFor();
-      await page.evaluate(() => playPhrase([[72, 1], [74, 1], [76, 2]], 120)); await written(page); await page.getByRole('button', { name: 'Undo' }).click(); s = await saved(page); assert.equal(s.head.arranger, 'A. Player');
+      await page.evaluate(() => playPhrase([[72, 1], [74, 1], [76, 2]], 120)); await written(page); await page.locator('header').getByRole('button', { name: 'Undo' }).click(); s = await saved(page); assert.equal(s.head.arranger, 'A. Player');
       await page.getByRole('button', { name: 'Redo' }).click(); await shot(page, 'heading');
       await page.getByRole('button', { name: 'Print or export' }).click(); const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save as PDF' }).click()]); if (shots) require('node:fs').copyFileSync(await d.path(), join(shots, 'heading.pdf'));
       await page.getByRole('button', { name: 'All arrangements' }).click(); await page.setInputFiles('input[type=file]', { name: 'b.pdf', mimeType: 'application/pdf', buffer: readFileSync(await d.path()) }); await page.getByRole('button', { name: 'Show the score' }).click();
@@ -371,6 +434,22 @@ function fakeMidi() {
       await page.getByRole('button', { name: 'All arrangements' }).click(); await page.setInputFiles('input[type=file]', { name: 'back.pdf', mimeType: 'application/pdf', buffer: readFileSync(a.path) });
       await page.getByRole('button', { name: 'Show the score' }).click(); const back = await saved(page);
       assert.deepEqual(lane(back, 0), lane(was, 0)); assert.deepEqual(back.events.map((e) => e.notes[0].p), was.events.map((e) => e.notes[0].p)); assert.equal(back.measures, was.measures);
+      return errors;
+    },
+    async dark() {
+      const { page, errors } = await start({ colorScheme: 'dark' }, 'Night');
+      await page.getByRole('radio', { name: 'Both hands, sorted onto both staves' }).click();
+      await page.evaluate(() => playPhrase([[[36, 84], 1], [[40, 81], .5], [[43, 79], .5], [[48, 60], 1], [[36, 86], 1]], 100)); await written(page);
+      await page.keyboard.press('Control+a'); await page.getByRole('button', { name: 'Color' }).click(); await page.getByRole('button', { name: 'Blue' }).click(); await page.keyboard.press('Escape');
+      // Every line, stem and sign has to stand out from the page, whatever the drawing library thinks its color is.
+      const faint = () => page.evaluate(() => {
+        const g = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+        const lum = (c) => { g.clearRect(0, 0, 1, 1); g.fillStyle = c; g.fillRect(0, 0, 1, 1); const [r, q, b, a] = g.getImageData(0, 0, 1, 1).data; if (!a) return null; const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * f(r) + 0.7152 * f(q) + 0.0722 * f(b); };
+        const paper = lum(getComputedStyle(document.querySelector('.paper')).backgroundColor), out = new Set();
+        for (const e of document.querySelectorAll('.ink path,.ink rect,.ink text')) { const c = getComputedStyle(e); for (const k of ['fill', 'stroke']) { if (c[k] === 'none' || (k === 'stroke' && (e.tagName === 'text' || !parseFloat(c.strokeWidth)))) continue; const l = lum(c[k]); if (l === null) continue; if ((Math.max(l, paper) + 0.05) / (Math.min(l, paper) + 0.05) < 4.5) out.add(`${k} ${c[k]} ${e.parentElement.getAttribute('class')}`); } }
+        return [...out];
+      });
+      assert.deepEqual(await faint(), []); await shot(page, 'dark');
       return errors;
     },
     async sizes() {
@@ -451,13 +530,13 @@ function fakeMidi() {
       // Paste the tune onto the second violin, one staff lower than the bass.
       await page.getByRole('button', { name: 'Violin 1', exact: true }).click(); await close();
       await page.keyboard.press('Escape'); for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowLeft');
-      await page.getByRole('button', { name: 'Paste' }).click();
+      await page.getByRole('button', { name: 'Paste', exact: true }).click();
       s = await saved(page); assert.equal(lane(s, 4).length, 4); assert.equal(lane(s, 0).length, 4);
       // Everything stays with its instrument when they are moved, removed and brought back.
       await open(); await page.getByRole('button', { name: 'Move Violin 1 up' }).click();
       s = await saved(page); assert.deepEqual([lane(s, 0).length, lane(s, 2).length], [4, 4]);
       await page.getByRole('button', { name: 'Remove Violin 1' }).click(); s = await saved(page); assert.equal(s.events.length, 4);
-      await close(); await page.getByRole('button', { name: 'Undo' }).click(); s = await saved(page); assert.equal(s.events.length, 8);
+      await close(); await page.locator('header').getByRole('button', { name: 'Undo' }).click(); s = await saved(page); assert.equal(s.events.length, 8);
       // A piano part with two hands in use keeps both when it becomes a flute.
       await open(); await page.getByRole('button', { name: 'Violin 1', exact: true }).click(); await page.getByLabel('Instrument', { exact: true }).selectOption({ label: 'Flute' });
       s = await saved(page); assert.equal(s.parts[0].inst, 'flute'); assert.equal(lane(s, 0).length, 4);

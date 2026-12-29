@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { ChevronsUpDown, ArrowDown, ArrowUp, Music4, Delete, Ear, Hand, ListPlus, Mic, Piano, RotateCcw, Scissors, SkipForward, X, Split, Square } from 'lucide-preact';
+import { Cable, Undo2, ChevronsUpDown, ArrowDown, ArrowUp, Music4, Delete, Ear, Hand, ListPlus, Mic, Piano, Scissors, SkipForward, X, Split, Square } from 'lucide-preact';
 import { store, type Mode } from '../store';
 import { fingering, FRETS } from '../tab';
 import { layerOf, layout, noteKey, partName, partsOf, staffInfo, staffOf, stringsOf, type Staff, type VoiceId } from '../model';
@@ -70,6 +70,7 @@ function Idle() {
       {s.mode === 'listen' ? <span class="hint">Try things out. Nothing is written down.</span>
         : <span class="hint">{!kb ? 'Connect your keyboard, or open the on-screen piano, then play a phrase.' : s.set.click ? 'Tap Record. You get one measure of clicks, then play.' : 'Play a phrase at any speed. It is written at the marker when you pause.'}</span>}
       <span class="push titled">
+        {s.midi !== 'on' && s.midi !== 'unsupported' && <Keyboard words />}
         {s.mode === 'play' && <Switch on={s.set.click} set={(v) => s.change({ click: v })}>Click</Switch>}
         {s.mode === 'play' && s.set.click && <button class="btn record" onClick={() => s.startClick()}><i />Record</button>}
       </span>
@@ -84,9 +85,10 @@ function Recording() {
 
 function Review() {
   const s = useStore(), r = s.review!;
-  const n = r.guess.slots.length, own = layout(r.base).filter((x) => x.pi === staffInfo(r.base, staffOf(r.voice)).pi);
+  const n = r.played.length, own = layout(r.base).filter((x) => x.pi === staffInfo(r.base, staffOf(r.voice)).pi);
   return (
     <div class="line review">
+      <button class="btn undo" title="Take this phrase off the page and play it again" onClick={() => s.undo()}><Undo2 />Undo</button>
       <span class="hint"><strong>{n} {n === 1 ? 'note' : 'notes'} written.</strong> Keep playing, or fix:</span>
       {own.length > 1 && <Pick label="Which hand was it" value={r.hands ? 'both' : staffOf(r.voice)} options={[...own.map((x): [number | 'both', string] => [x.i, x.label]), ['both', /hand/.test(own[0].label) ? 'Both hands' : 'Both']]} set={(hand: number | 'both') => s.again({ hand })} />}
       <button class="btn" onClick={() => s.again({ factor: 0.5 })} title="Every note half as long"><Glyph g={'\uE1D5'} />→<Glyph g={'\uE1D7'} />Shorter</button>
@@ -94,7 +96,6 @@ function Review() {
       <span class="titled">It was<Pick label="How many measures was it" value={r.length ? Math.round(r.length / barLen()) : null} options={[[1, '1'], [2, '2'], [4, '4']]} set={(b) => s.again({ bars: b })} />measures</span>
       <Switch on={s.set.triplets} set={(v) => s.again({ set: { triplets: v } })}>Triplets</Switch>
       <Switch on={s.set.splitHeld} set={(v) => s.again({ set: { splitHeld: v } })}>Split held notes</Switch>
-      <button class="btn push" onClick={() => s.retry()}><RotateCcw />Redo it</button>
     </div>
   );
 }
@@ -141,4 +142,12 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
       </div>}
     </div>
   );
+}
+
+const MIDI_TEXT = { on: 'Connected', none: 'Plug in keyboard', off: 'Connect keyboard', denied: 'Keyboard blocked', unsupported: 'No keyboard support' };
+/** The keyboard's plug: an icon in the top bar, spelled out beside the hint while nothing is connected. */
+export function Keyboard({ words }: { words?: boolean }) {
+  const s = useStore();
+  const tap = () => { if (s.midi === 'on') s.say(`${s.midiName || 'Keyboard'} is connected.`); else { void s.connect().then(() => { if (s.midi === 'denied') s.say('Keyboard access is blocked. Allow MIDI in this site’s settings in Chrome.'); if (s.midi === 'unsupported') s.say('This browser cannot read keyboards. Use Chrome or Edge.'); }); } };
+  return <button class={(words ? 'btn midi ' : 'icon midi ') + s.midi} aria-label={MIDI_TEXT[s.midi]} title={MIDI_TEXT[s.midi]} onClick={tap}><Cable />{words && MIDI_TEXT[s.midi]}</button>;
 }

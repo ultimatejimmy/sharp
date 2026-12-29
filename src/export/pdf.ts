@@ -5,7 +5,8 @@ import outlines from './outlines.json';
 
 type Face = 'music' | 'text' | 'bold';
 const SHAPES = outlines as unknown as Record<Face, Record<string, [number, string]>>;
-const WIDE = 980, MARGIN = 34; // the music is laid out this many units wide; margins are in points
+const MARGIN = 42, SCALE = 0.48; // in points. A staff comes out 19 points tall, the usual size for piano music.
+const GAP = 21, LOOSE = 1.9; // the least space between two lines of music, and how far a full page may stretch it
 const n = (x: number) => String(+x.toFixed(2));
 
 /** Letters are drawn as shapes, so the file looks the same everywhere. Each font holds up to 255 of them. */
@@ -65,8 +66,25 @@ export function curve(d: string): string {
   return out.join(' ');
 }
 
+/** How high and how low the ink of one line goes, in strips across the page, so lines can sit close without touching. */
+class Ink {
+  top: number[] = []; bottom: number[] = [];
+  add(x0: number, x1: number, y0: number, y1: number) {
+    for (let k = Math.max(0, Math.floor(x0 / 12)); k <= Math.floor(x1 / 12); k++) { this.top[k] = Math.min(this.top[k] ?? Infinity, y0); this.bottom[k] = Math.max(this.bottom[k] ?? -Infinity, y1); }
+  }
+  get first() { return Math.min(...this.top.filter((v) => v !== undefined)); }
+  get last() { return Math.max(...this.bottom.filter((v) => v !== undefined)); }
+  /** How far down the next line's own zero has to be for the two to just touch, looking a little to each side. */
+  under(next: Ink): number {
+    let d = -Infinity;
+    next.top.forEach((t, k) => { for (let q = k - 1; q <= k + 1; q++) if (this.bottom[q] !== undefined) d = Math.max(d, this.bottom[q] - t); });
+    return d;
+  }
+}
+const numbers = (d: string) => (d.match(/-?\d*\.?\d+(?:e-?\d+)?/g) ?? []).map(Number);
+
 /** One line of music, as PDF drawing commands. */
-function drawing(svg: SVGSVGElement, fonts: Fonts): string {
+function drawing(svg: SVGSVGElement, fonts: Fonts, ink: Ink): string {
   const out: string[] = []; let fill = '', stroke = '', w = -1, dash = '';
   for (const el of svg.querySelectorAll('path,rect,text')) {
     const c = getComputedStyle(el), num = (k: string) => parseFloat(el.getAttribute(k) ?? '0') || 0;
@@ -74,7 +92,10 @@ function drawing(svg: SVGSVGElement, fonts: Fonts): string {
     const f = c.fill === 'none' ? null : paint(c.fill), text = el.tagName === 'text';
     const s = text || c.stroke === 'none' || !parseFloat(c.strokeWidth) ? null : paint(c.stroke);
     if (f && f.rgb !== fill) out.push((fill = f.rgb) + ' rg');
-    if (text) { if (f) out.push(write(fonts, el.textContent ?? '', num('x'), num('y'), parseFloat(c.fontSize), { music: /^"?Bravura/.test(c.fontFamily), bold: +c.fontWeight > 500, italic: c.fontStyle === 'italic' })); continue; }
+    if (text) {
+      let x = num('x'); const z = parseFloat(c.fontSize) / 1000, y = num('y');
+      for (const q of el.textContent ?? '') { const face = faceOf(q, /^"?Bravura/.test(c.fontFamily), false); if (!face) continue; const [adv, d] = SHAPES[face][q], v = numbers(d), ys = v.filter((_, i) => i % 2); if (f && v.length) ink.add(x, x + adv * z, y - Math.max(...ys) * z, y - Math.min(...ys) * z); x += adv * z; }
+      if (f) out.push(write(fonts, el.textContent ?? '', num('x'), num('y'), parseFloat(c.fontSize), { music: /^"?Bravura/.test(c.fontFamily), bold: +c.fontWeight > 500, italic: c.fontStyle === 'italic' })); continue; }
     if (!f && !s) continue;
     if (s) {
       if (s.rgb !== stroke) out.push((stroke = s.rgb) + ' RG');
@@ -82,7 +103,11 @@ function drawing(svg: SVGSVGElement, fonts: Fonts): string {
       const d = c.strokeDasharray === 'none' ? '' : c.strokeDasharray.replace(/px|,/g, '');
       if (d !== dash) out.push(`[${(dash = d)}] 0 d`);
     }
-    const shape = el.tagName === 'rect' ? `${n(num('x'))} ${n(num('y'))} ${n(num('width'))} ${n(num('height'))} re` : curve(el.getAttribute('d') ?? '');
+    // Bar lines are drawn a little heavier than the staff, as in print.
+    const bar = el.tagName === 'rect' && num('width') === 1 && num('height') >= 39 ? 0.15 : 0;
+    if (el.tagName === 'rect') ink.add(num('x'), num('x') + num('width'), num('y'), num('y') + num('height'));
+    else { const v = curve(el.getAttribute('d') ?? '').match(/-?[\d.]+/g)?.map(Number) ?? [], xs = v.filter((_, i) => !(i % 2)), ys = v.filter((_, i) => i % 2); if (v.length) ink.add(Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)); }
+    const shape = el.tagName === 'rect' ? `${n(num('x') - bar)} ${n(num('y'))} ${n(num('width') + bar * 2)} ${n(num('height'))} re` : curve(el.getAttribute('d') ?? '');
     if (shape) out.push(shape + (f && s ? ' B' : f ? ' f' : ' S'));
   }
   return out.join('\n');
@@ -117,10 +142,29 @@ function picture(s: string, size: number, bold: boolean): { w: number; h: number
   return { w, h, gray, wide: w / k, up: size * 1.1 };
 }
 
+const TOP = MARGIN + 8; // where the music starts on the pages after the first
+/** Which lines go on which page: as few pages as possible, filled evenly, so the last one is not left with a single line. */
+export function paging(heights: number[], least: number[], first: number, later: number): { from: number; to: number }[] {
+  const count = heights.length, best: [number, number][] = [[0, 0]], prev = [0];
+  for (let to = 1; to <= count; to++) {
+    best[to] = [Infinity, 0];
+    for (let from = to - 1, h = 0; from >= 0; from--) {
+      h += heights[from] + (from + 1 < to ? least[from + 1] : 0);
+      const room = from ? later : first;
+      if (h > room && to - from > 1) break;
+      const empty = Math.max(0, 1 - h / room), pages = best[from][0] + 1, waste = best[from][1] + empty * empty * (to === count ? 0.6 : 1);
+      if (pages < best[to][0] || (pages === best[to][0] && waste < best[to][1])) { best[to] = [pages, waste]; prev[to] = from; }
+    }
+  }
+  const out: { from: number; to: number }[] = [];
+  for (let to = count; to > 0; to = prev[to]) out.unshift({ from: prev[to], to });
+  return out;
+}
+
 const LETTER = /^(en-US|en-CA|fr-CA|es-(MX|US|CO|VE|CL|CR|GT|PA|PR|DO|SV|NI)|en-PH|fil)\b/;
 /** part: the name of the only instrument on these pages, printed under the title. */
 export async function toPdf(s: Score, part = '', locale = navigator.language): Promise<Uint8Array> {
-  const [pw, ph] = LETTER.test(locale) ? [612, 792] : [595, 842], inner = pw - MARGIN * 2, foot = ph - MARGIN - (s.head?.copyright ? 10 : 0);
+  const [pw, ph] = LETTER.test(locale) ? [612, 792] : [595, 842], inner = pw - MARGIN * 2, foot = ph - MARGIN - (s.head?.copyright ? 12 : 0), WIDE = Math.round(inner / SCALE);
   const host = document.createElement('div');
   host.style.cssText = `position:fixed;left:-9999px;top:0;width:${WIDE}px;color:#000;color-scheme:light;visibility:visible`;
   document.body.append(host);
@@ -142,21 +186,34 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
       const rows: string[] = []; for (const w of t.split(/\s+/)) { const last = rows[rows.length - 1]; if (last !== undefined && width(last + ' ' + w, size, bold) <= most) rows[rows.length - 1] = last + ' ' + w; else rows.push(w); }
       for (const r of rows) { const z = Math.min(size, (size * most) / width(r, size, bold)); pages[0].push('0 0 0 rg ' + write(fonts, r, x(width(r, z, bold)), y + size, z, { bold })); y += size * 1.25; }
     };
-    words(s.title, 23, true); if (part) words(part, 13, true); words(s.head?.subtitle ?? '', 14, false);
+    words(s.title, 24, false); y += 3; if (part) words(part, 13, true); words(s.head?.subtitle ?? '', 14, false); y += 6;
     // Names at the sides, notes for the player under them.
     const { left, right } = bylines(s), top = y;
     for (const t of left) words(t, 10.5, false, 'left'); const a = y; y = top; for (const t of right) words(t, 10.5, false, 'right'); y = Math.max(a, y);
     if (s.head?.notes) { y += 3; for (const t of s.head.notes.split('\n')) words(t, 10, false, 'left', inner); }
-    y += 6;
-    for (const svg of host.querySelectorAll<SVGSVGElement>('.ink svg')) {
-      const { width: w, height: h } = svg.viewBox.baseVal, k = Math.min(inner / w, (foot - MARGIN) / h);
-      if (y + h * k > foot && y > MARGIN + 60) { pages.push([]); y = MARGIN; }
-      pages[pages.length - 1].push(`q ${+k.toFixed(5)} 0 0 ${+k.toFixed(5)} ${n(MARGIN + (inner - w * k) / 2)} ${n(y)} cm\n${drawing(svg, fonts)}\nQ`);
-      y += h * k;
-    }
+    const rows = [...host.querySelectorAll<SVGSVGElement>('.ink svg')].map((svg) => {
+      const ink = new Ink(), body = drawing(svg, fonts, ink), { width: w } = svg.viewBox.baseVal;
+      return { body, ink, k: inner / w, h: ((ink.last - ink.first) * inner) / w };
+    });
+    /** From the bottom of one line's ink to the top of the next, when they are as close as they may get. */
+    const least = rows.map((r, i) => { const p = rows[i - 1]; return p ? Math.max(4, (p.k === r.k ? (p.ink.under(r.ink) - p.ink.last + r.ink.first) * r.k : 0) + GAP) : 0; });
+    const top0 = y + 10, plan = paging(rows.map((r) => r.h), least, foot - top0, foot - TOP);
+    plan.forEach(({ from, to }, q) => {
+      if (q) pages.push([]);
+      const start = q ? TOP : top0, used = rows.slice(from, to).reduce((a, r, i) => a + r.h + (i ? least[from + i] : 0), 0), spare = foot - start - used;
+      // Spread the lines down the page. A page with only a few of them keeps them together at the top.
+      const each = to - from > 1 ? Math.min(spare / (to - from - 1), GAP * LOOSE * (plan.length > 1 && q < plan.length - 1 ? 1.35 : 0.6)) : 0;
+      let at = start;
+      for (let i = from; i < to; i++) {
+        const { body, ink, k, h } = rows[i], fit = Math.min(1, (foot - start) / h);
+        if (i > from) at += least[i] + Math.max(0, each);
+        pages[q].push(`q ${+(k * fit).toFixed(5)} 0 0 ${+(k * fit).toFixed(5)} ${n(MARGIN + (inner - inner * fit) / 2)} ${n(at - ink.first * k * fit)} cm\n${body}\nQ`);
+        at += h * fit;
+      }
+    });
     const { copyright } = s.head ?? {};
-    if (copyright) { const at = y; y = ph - 40; words(copyright, 8.5, false); y = at; }
-    if (pages.length > 1) pages.forEach((p, i) => { const t = `${i + 1} / ${pages.length}`; p.push('0.4 0.4 0.4 rg ' + write(fonts, t, (pw - width(t, 9, false)) / 2, ph - 16, 9)); });
+    if (copyright) { const at = y; y = ph - 38; words(copyright, 8.5, false); y = at; }
+    if (pages.length > 1) pages.forEach((p, i) => { const t = String(i + 1); p.push('0 0 0 rg ' + write(fonts, t, pw - MARGIN - width(t, 11, false), 34, 11)); });
     const kids: number[] = [];
     for (const p of pages) {
       const body = file.id(), page = file.id(); kids.push(page);

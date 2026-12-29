@@ -15,6 +15,8 @@ export interface QuantizeOptions {
   sure: number; // how strongly to trust bpm: spread in octaves, small = strong
   finest: 240 | 120 | 60;
   triplets: boolean;
+  /** Played with both hands, which never land exactly together. */
+  hands?: boolean;
   /** Recorded against a click: tempo is exact; time 0 is startPos. */
   click?: boolean;
   /** The take is known to last exactly this long, in ticks. */
@@ -35,13 +37,40 @@ export function groupChords(played: Played[], window = 0.05): Group[] {
   return out;
 }
 
+/**
+ * Two hands playing "together" are often 50 to 100 ms apart, and one of them tends to lead all the way through.
+ * Take out that steady lead, then gather each moment, allowing more room between the hands than inside one.
+ */
+export function groupHands(played: Played[]): Group[] {
+  const rough = groupChords(played, 0.07), left = leftHand(rough), by = (l: boolean) => groupChords(played.filter((n) => left.has(n) === l), H.chord).map((g) => ({ ...g, l, at: g.notes.reduce((a, n) => a + n.on, 0) / g.notes.length }));
+  const L = by(true), R = by(false);
+  if (!L.length || !R.length) return groupChords(played, H.chord);
+  const near = L.flatMap((a) => { const b = R.reduce((x, y) => (Math.abs(y.at - a.at) < Math.abs(x.at - a.at) ? y : x)); return Math.abs(b.at - a.at) < H.lead ? [b.at - a.at] : []; }).sort((a, b) => a - b);
+  const lead = near.length > 2 ? near[near.length >> 1] : 0;
+  const all = [...L.map((g) => ({ ...g, at: g.at + lead / 2 })), ...R.map((g) => ({ ...g, at: g.at - lead / 2 }))].sort((a, b) => a.at - b.at);
+  // Fast playing leaves less room before two moments are really two notes.
+  const gaps = [L, R].flatMap((h) => h.slice(1).map((g, i) => g.at - h[i].at)).sort((a, b) => a - b), quick = gaps[Math.floor(gaps.length * 0.15)] ?? 1;
+  const room = Math.min(H.room, Math.max(0.045, quick * H.part));
+  const out: (Group & { hands: number })[] = [];
+  for (let i = 0; i < all.length; i++) {
+    const a = all[i], b = all[i + 1], c = all[i + 2];
+    // Join with the nearer neighbour from the other hand.
+    if (b && b.l !== a.l && b.at - a.at < room && !(c && c.l !== b.l && c.at - b.at < b.at - a.at)) { out.push({ on: (a.at + b.at) / 2, notes: [...a.notes, ...b.notes], hands: 2 }); i++; }
+    else out.push({ on: a.at, notes: a.notes, hands: 1 });
+  }
+  return out;
+}
+const H = { chord: 0.05, lead: 0.12, room: 0.12, part: 0.55 };
+/** How far one note pulls the pulse: 1 would start afresh from every note. */
+const FOLLOW = 0.5;
+
 /** Weights, tuned against simulated performances (see tests/quantize.test.ts). */
 export const W = { prior: 1.2, perNote: 0.29, trip: 1, sixteenth: 0.78, tol: 0.14, drift: 0.25, dot: 0.2 };
 
 const mod = (a: number, b: number) => ((a % b) + b) % b;
 
 export function quantize(played: Played[], o: QuantizeOptions): Guess {
-  const groups = groupChords(played);
+  const groups = o.hands ? groupHands(played) : groupChords(played);
   if (!groups.length) return { slots: [], bpm: o.bpm, length: 0 };
   const beat = beatLen(o), mlen = measureLen(o), compound = isCompound(o);
   const useTriplets = o.triplets && !compound && beat === PPQ;
@@ -79,15 +108,15 @@ export function quantize(played: Played[], o: QuantizeOptions): Guess {
     return c;
   };
 
-  interface State { pos: number; spt: number; cost: number; path: number[] }
+  interface State { t: number; pos: number; spt: number; cost: number; path: number[] }
   const run = (spt0: number, offset = 0): State => {
-    let beam: State[] = [{ pos: o.startPos, spt: spt0, cost: 0, path: [0] }];
+    let beam: State[] = [{ t: groups[0].on, pos: o.startPos, spt: spt0, cost: 0, path: [0] }];
     if (o.click) {
       beam = [0, ...durs].flatMap((d) => {
         const c = d ? step(o.startPos, d) : 0;
         if (c === null) return [];
         const err = (groups[0].on - offset - d * spt0) / 0.045;
-        return [{ pos: o.startPos + d, spt: spt0, cost: c + err * err, path: [d] }];
+        return [{ t: 0, pos: o.startPos + d, spt: spt0, cost: c + err * err, path: [d] }];
       });
     }
     for (let i = 1; i < groups.length; i++) {
@@ -96,7 +125,7 @@ export function quantize(played: Played[], o: QuantizeOptions): Guess {
         // Against a click, measure from the grid so errors never accumulate.
         const ioi = o.click
           ? groups[i].on - offset - (s.pos - o.startPos) * spt0
-          : groups[i].on - groups[i - 1].on;
+          : groups[i].on - s.t;
         for (const d of durs) {
           const want = d * s.spt;
           if (ioi > 0 && (want > ioi * 2.2 + 0.1 || want < ioi / 2.2 - 0.1)) continue;
@@ -109,7 +138,9 @@ export function quantize(played: Played[], o: QuantizeOptions): Guess {
           const spt = o.click ? s.spt : s.spt * Math.pow(Math.min(1.4, Math.max(0.7, ioi / want)), Math.min(0.3, (W.drift * d) / PPQ));
           const k = pos + '/' + Math.round(Math.log2(spt) * 40);
           const old = next.get(k);
-          if (!old || old.cost > cost) next.set(k, { pos, spt, cost, path: [...s.path, pos - o.startPos] });
+          // Trust the pulse as well as the last note, so one early note does not push everything after it.
+          const t = groups[i].on - (1 - FOLLOW) * (ioi - want);
+          if (!old || old.cost > cost) next.set(k, { t, pos, spt, cost, path: [...s.path, pos - o.startPos] });
         }
       }
       const pruned = [...next.values()].sort((a, b) => a.cost - b.cost).slice(0, 14);
@@ -117,7 +148,7 @@ export function quantize(played: Played[], o: QuantizeOptions): Guess {
         // A very long pause: keep going from the nearest whole beat.
         beam = beam.slice(0, 1).map((s) => {
           const pos = s.pos + Math.max(beat, Math.round((groups[i].on - groups[i - 1].on) / s.spt / beat) * beat);
-          return { ...s, pos, cost: s.cost + 10, path: [...s.path, pos - o.startPos] };
+          return { ...s, t: groups[i].on, pos, cost: s.cost + 10, path: [...s.path, pos - o.startPos] };
         });
       } else beam = pruned;
     }
@@ -178,7 +209,7 @@ export function quantize(played: Played[], o: QuantizeOptions): Guess {
 }
 
 /** voice: where it goes. With splitHands, that is the right hand's staff and the left hand is the staff below. */
-export interface TakeOptions { voice: VoiceId; splitHeld: boolean; splitHands: boolean }
+export interface TakeOptions { voice: VoiceId; splitHeld: boolean; splitHands: boolean; beat?: number; pos?: number } // pos: where in the measure the take begins
 
 /** Turn a guess into score events at an absolute position. */
 export function toEvents(g: Guess, at: number, t: TakeOptions): Ev[] {
@@ -224,7 +255,12 @@ export function toEvents(g: Guess, at: number, t: TakeOptions): Ev[] {
   }
   return out;
 
+  /** Until this hand's next note, unless it clearly let go and waited. */
   function heldTo(s: Slot, next: number): number {
-    return Math.max(s.dur, next - s.start);
+    const gap = next - s.start, beat = t.beat ?? PPQ, held = ((Math.max(...s.notes.map((n) => n.off)) - Math.min(...s.notes.map((n) => n.on))) * g.bpm * PPQ) / 60;
+    if (gap - held < PPQ || held >= gap * 0.6) return gap;
+    // It ends on a beat, at the one nearest to where it was let go.
+    const pos = (t.pos ?? 0) + s.start, end = Math.max(Math.floor(pos / beat) + 1, Math.round((pos + held * 1.08) / beat)) * beat;
+    return Math.min(gap, end - pos);
   }
 }

@@ -20,14 +20,18 @@ const MIDDLE: Record<Clef, number> = { treble: 34, bass: 22, alto: 28 };
 const EIGHT: Record<string, string | undefined> = { '-2': '15mb', '-1': '8vb', '1': '8va', '2': '15ma' };
 const TAB_GAP = 12; // between the lines of the tab
 
-export interface HeadBox { key: string; id: string; p: number; v: VoiceId; m: number; tick: number; x: number; y: number }
+export interface HeadBox { key: string; id: string; p: number; v: VoiceId; m: number; tick: number; x: number; y: number; el?: Element; chord?: Element; of?: number }
 interface MeasureBox { m: number; x0: number; x1: number; points: { t: number; x: number }[] }
 interface System {
   /** scale: below 1 when one crowded measure is squeezed to fit. All positions here are before scaling. */
   key: string; el: HTMLElement; overlay: HTMLElement; width: number; height: number; scale: number;
   heads: HeadBox[]; boxes: MeasureBox[]; rows: RowBox[];
+  shown?: Set<string>; lit?: Element[]; // the selection as it was last drawn, and the signs it turned blue
+  real?: Reach; // measured once drawn, for paper
   finish: (() => void) | null; // set while the line is still a blank placeholder
 }
+/** For each measure and staff, how many steps the notes, stems and marks go above and below the staff. */
+interface Reach { tall: number[][]; deep: number[][] }
 /** Where one staff sits on its line: the top line of the notes, and where the staff ends with its tab. */
 interface RowBox { y: number; end: number }
 /** A stretch of tab line left open for a fret number. */
@@ -41,6 +45,26 @@ function spread(b: Built, room: number) {
   const { list, map } = b.formatter.getTickContexts()!, all = list.map((t) => map[t]), first = all[0].getX(), last = all[all.length - 1];
   const most = room - last.getMetrics().notePx - last.getMetrics().totalRightPx - 4;
   if (all.length > 1 && last.getX() > most && most > first) { const f = (most - first) / (last.getX() - first); for (const c of all) c.setX(first + (c.getX() - first) * f); }
+}
+/** How far below its easy width a printed line may be squeezed. */
+const SQUEEZE = 0.86;
+/** Breaks the whole piece into lines that are all about equally full, instead of filling each one and leaving scraps. */
+function evenLines(count: number, need: (m: number, first: boolean) => number, room: (m: number) => number): { from: number; to: number }[] {
+  const best = [0], prev = [0];
+  for (let to = 1; to <= count; to++) {
+    best[to] = Infinity;
+    for (let from = to - 1, w = 0; from >= 0 && to - from <= 10; from--) {
+      w += need(from, false);
+      const full = (w - need(from, false) + need(from, true)) / room(from);
+      if (full * SQUEEZE > 1 && to - from > 1) break;
+      const slack = full > 1 ? (full - 1) / 0.14 : (1 / full - 1) / 0.45;
+      const c = best[from] + 0.25 + (to === count && full < 1 ? (full < 0.45 ? 0.6 : 0) : slack * slack);
+      if (c < best[to]) { best[to] = c; prev[to] = from; }
+    }
+  }
+  const out: { from: number; to: number }[] = [];
+  for (let to = count; to > 0; to = prev[to]) out.unshift({ from: prev[to], to });
+  return out;
 }
 const itemKey = (i: Item) => `${i.kind[0]}${i.start},${i.type},${i.dots},${i.tuplet}${i.ratio?.[0] ?? ''}${i.first ? 'f' : ''}${i.first && (i.ev!.marks || i.ev!.dyn || i.ev!.grace || i.ev!.aTempo) ? JSON.stringify([i.ev!.marks, i.ev!.dyn, i.ev!.grace, i.grace, i.ev!.aTempo]) : ''}${i.wholeMeasure ? 'W' : ''}${i.clef![0]}${i.turn ? '!' : ''}${i.ev?.id ?? ''}` +
   i.heads.map((h) => `${h.step}${h.alter}${h.octave}${h.accidental ?? ''}${h.color ?? ''}${h.tieFrom ? '<' : ''}${h.tieTo ? '>' : ''}`).join('/');
@@ -301,6 +325,9 @@ function slur(ctx: RenderContext, o: Layout, l: Placed, a: Spot | undefined, b: 
   ctx.closePath(); ctx.fill();
 }
 
+/** The selection as one stretch of music: from its first note to its last, and where that is on the page. */
+export interface Stretch { a: Point; b: Point; left: number; right: number; top: number; bottom: number }
+export interface Point { line: number; x: number; staff: number }
 export class ScoreView {
   private systems: System[] = [];
   private cache = new Map<string, System>();
@@ -311,6 +338,7 @@ export class ScoreView {
   private memo: Remembered[] = [];
   private looks = ''; // the instruments the caches were made for
   private lines: Placed[] = [];
+  private page = false; // laid out for paper: closer together than on a screen, where fingers need room
   private timer = 0;
   /** onDrawn runs when lines that were waiting have been filled in. */
   constructor(readonly host: HTMLElement, private onDrawn: () => void = () => {}) {}
@@ -319,7 +347,7 @@ export class ScoreView {
   /** focus: the tick whose line must be ready at once. Printing (pageWidth) draws everything. */
   render(s: Score, zoom: number, focus: number, pageWidth?: number) {
     const width = Math.max(320, (pageWidth ?? this.host.clientWidth) / zoom);
-    this.zoom = zoom;
+    this.zoom = zoom; const page = (this.page = pageWidth !== undefined);
     const st = (this.starts = measureStarts(s));
     const buckets: Ev[][] = Array.from({ length: s.measures }, () => []);
     for (const e of s.events) {
@@ -328,7 +356,7 @@ export class ScoreView {
     const memo: Remembered[] = [], ctx = context(s), plain = !ctx.ties.out.size && !(s.lines ?? []).some((l) => OCTAVES[l.kind]);
     this.lines = placedLines(s);
     const staves = layout(s), octaves = staves.map((x) => x.octave), tab = fingering(s), parts = partsOf(s);
-    const looks = staves.map((x) => x.inst.id + x.k + (x.part.tab ? 't' : '')).join() + parts.map((_, i) => partName(s, i)).join();
+    const looks = (page ? 'page' : '') + staves.map((x) => x.inst.id + x.k + (x.part.tab ? 't' : '')).join() + parts.map((_, i) => partName(s, i)).join();
     if (looks !== this.looks) { this.looks = looks; this.memo = []; this.cache.clear(); this.widths.clear(); this.tights.clear(); }
     const clefSig = (a: number, b: number) => (!s.clefs ? '' : staves.map((x) => clefAt(s, x.i, a)).join('') + s.clefs.filter((c) => c.t > a && c.t <= b).map((c) => c.t - a + c.clef + c.staff));
     const prep: Prepared[] = buckets.map((evs, m) => {
@@ -346,7 +374,8 @@ export class ScoreView {
         const b = build(view, beatLen(time), st[m + 1] - st[m], fifths, octaves);
         min = Math.max(104, b.formatter.preCalculateMinTotalWidth(b.voices) * 1.15 + 24);
         // That is roomy. A measure that fills a line on its own can go closer before it has to shrink.
-        if (min > 500) { b.formatter.format(b.voices, min); this.tights.set(key, b.formatter.getMinTotalWidth() * 1.25 + 24); }
+        if (page) { b.formatter.format(b.voices, min); min = Math.max(view.voices.some((x) => x.some((i) => i.kind === 'note')) ? 112 : 84, Math.min(b.formatter.getMinTotalWidth() * 1.45 + 26, b.formatter.getMinTotalWidth() * 1.13 + 90)); }
+        else if (min > 500) { b.formatter.format(b.voices, min); this.tights.set(key, b.formatter.getMinTotalWidth() * 1.25 + 24); }
         this.widths.set(key, min);
       }
       const out = { view, key, min };
@@ -361,7 +390,8 @@ export class ScoreView {
       return (first ? 42 + fifths * 10 : s.keys.some((k) => k.m === m) ? 14 + fifths * 10 : 0) + (s.times.some((t) => t.m === m) ? 28 : 0) + (s.signs?.some((x) => x.m === m && /^repeat/.test(x.kind)) ? 20 : 0) + (staves.some((x) => endClef(prep, m, x.i)) ? 24 : 0);
     };
     const room = (m: number) => width - 34 - nameRoom(s, m === 0);
-    for (let m = 0; m < s.measures; ) {
+    if (page) lines.push(...evenLines(s.measures, (m, first) => prep[m].min + head(m, first), room));
+    else for (let m = 0; m < s.measures; ) {
       let w = 0, to = m;
       while (to < s.measures) {
         const add = prep[to].min + head(to, to === m);
@@ -379,7 +409,9 @@ export class ScoreView {
       marks.push(s.signs?.filter((x) => x.m < to && (x.to ?? x.m) >= from), this.lines.filter((l) => l.start < b && l.end > a).map((l) => [l.kind, l.from.id, l.to.id, l.start - a, l.end - a]));
       const key = JSON.stringify([from, Math.round(width), at(s.keys, from).fifths, to === s.measures, marks]) + prep.slice(from, to).map((p) => p.key).join('#');
       const frets = tab.size ? prep.slice(from, to).flatMap((_, i) => buckets[from + i].flatMap((e) => e.notes.map((n) => { const f = tab.get(noteKey(e.id, n.p)); return f ? `${f.string}.${f.fret}` : ''; }))).join() : '';
-      const sys = this.cache.get(key + frets) ?? this.draw(s, prep, from, to, width, key + frets, head, tab);
+      let sys = this.cache.get(key + frets) ?? this.draw(s, prep, from, to, width, key + frets, head, tab);
+      // On paper every line is drawn twice: once to measure it, then with the staves exactly as far apart as they need to be.
+      if (page && sys.finish) { sys.finish(); sys = this.draw(s, prep, from, to, width, key + frets, head, tab, sys.real); }
       next.set(key + frets, sys);
       return sys;
     });
@@ -411,7 +443,7 @@ export class ScoreView {
     if (waiting.length) this.timer = window.setTimeout(some, 30);
   }
 
-  private draw(s: Score, prep: Prepared[], from: number, to: number, paper: number, key: string, head: (m: number, f: boolean) => number, tab: Map<string, Place>): System {
+  private draw(s: Score, prep: Prepared[], from: number, to: number, paper: number, key: string, head: (m: number, f: boolean) => number, tab: Map<string, Place>, real?: Reach): System {
     const el = document.createElement('div');
     el.className = 'system';
     const draw = document.createElement('div');
@@ -426,6 +458,7 @@ export class ScoreView {
 
     // Leave room for whatever sticks out above, between and below the staves.
     const staves = layout(s), octaves = staves.map((x) => x.octave), groups = bands(staves), low = (i: number) => staves[i].first + staves[i].n - 1;
+    const page = this.page, tall: number[][] = [], deep: number[][] = []; // the same for each measure on its own
     const hi = staves.map(() => 0), lo = staves.map(() => 0), dyn = staves.map((x) => line(x.i, 'cresc', 'dim'));
     let words = line(null, 'rit', 'accel');
     for (let m = from; m < to; m++) prep[m].view.voices.forEach((x, v, all) => {
@@ -444,10 +477,16 @@ export class ScoreView {
         const h = Math.max(Math.max(...ds) + marked + (split && !layerOf(v) ? 6 : 0) + (i.tuplet && !(split && layerOf(v)) ? 3 : 0) + Math.max(0, reach(i)), i.tuplet && !(split && layerOf(v)) ? Math.min(...ds) + 11 : -99), l = Math.min(...ds) - marked - (split && layerOf(v) ? 6 : 0) + Math.min(0, reach(i));
         const mid = MIDDLE[i.clef!]; // the staff reaches four steps either side
         hi[k] = Math.max(hi[k], h - mid - 4); lo[k] = Math.max(lo[k], mid - 4 - l);
+        const a = (tall[m - from] ??= staves.map(() => 0)), b = (deep[m - from] ??= staves.map(() => 0));
+        a[k] = Math.max(a[k], h - mid - 4); b[k] = Math.max(b[k], mid - 4 - l);
         if (i.first && i.ev!.dyn) dyn[k] = true;
         if (i.first && i.ev!.aTempo) words = true;
       }
     });
+    if (real) {
+      tall.splice(0, tall.length, ...real.tall); deep.splice(0, deep.length, ...real.deep);
+      staves.forEach((_, i) => { hi[i] = Math.max(0, ...tall.map((q) => q[i])); lo[i] = Math.max(0, ...deep.map((q) => q[i])); });
+    }
     const pedals = staves.map((x) => x.i === low(x.i) && lines.some((l) => l.kind === 'pedal' && low(l.staff) === x.i));
     for (const { i } of staves) {
       if (line(i, 'slur')) { hi[i] += 3; lo[i] += 3; }
@@ -456,7 +495,27 @@ export class ScoreView {
     const stack = (...rows: [string, boolean][]) => rows.filter((r) => r[1]).map((r) => r[0]);
     const over = staves.map(({ i }) => stack(['oct', line(i, '8va', '15ma')], ...(i ? [] : [['ending', signs.some((x) => x.kind === 'ending')], ['words', words || s.tempos.some((x) => x.m >= from && x.m < to)], ['nav', signs.some((x) => x.kind === 'segno' || x.kind === 'coda' || !!JUMPS[x.kind])]] as [string, boolean][])));
     const under = staves.map(({ i }) => stack(['octLow', line(i, '8vb', '15mb')], ['dyn', dyn[i]], ['pedal', pedals[i]]));
-    const ROW = 23, clear = Math.max(12, hi[0] * 5 + 14);
+    const ROW = page ? 21 : 23;
+    // Dynamics and pedal marks share one height, clear of the notes in the measures that have any.
+    const marked = staves.map(({ i }) => Array.from({ length: to - from }, (_, q) => {
+      const a = starts[from + q], b = starts[from + q + 1];
+      return !page || prep[from + q].view.voices.some((x, v) => staffOf(v) === i && x.some((e) => e.kind === 'note' && e.first && e.ev!.dyn))
+        || lines.some((l) => l.start < b && l.end > a && l.kind !== 'slur' && (l.kind === 'pedal' ? pedals[i] && low(l.staff) === i : l.staff === i));
+    }));
+    if (page) staves.forEach(({ i }) => { if (under[i].length) lo[i] = Math.max(line(i, 'slur') ? 5 : 3, ...marked[i].map((x, q) => (x ? (deep[q]?.[i] ?? 0) + 0.8 : 0))); });
+    // On paper a tempo mark only has to clear the notes under it, not the highest one on the line.
+    const plainTempo = page && over[0].join() === 'words' && !words, under0 = plainTempo ? Math.max(0, ...s.tempos.filter((x) => x.m >= from && x.m < to).map((x) => tall[x.m - from]?.[0] ?? 0)) : hi[0];
+    const clear = Math.max(12, under0 * 5 + (page ? 11 : 14));
+    /** How far the staff above hangs down plus how far this one reaches up. */
+    const between = (i: number) => {
+      const tabbed = !!tabTop[i - 1], n = tabbed ? 0 : under[i - 1].length;
+      if (!page || over[i].length) return (tabbed ? 0 : lo[i - 1] * 5) + hi[i] * 5 + (page ? 20 : 48) + (n + over[i].length) * ROW;
+      const slurs = (line(i - 1, 'slur') ? 12 : 0) + (line(i, 'slur') ? 12 : 0);
+      return Math.max(0, ...Array.from({ length: to - from }, (_, q) => {
+        const d = tabbed ? 0 : (deep[q]?.[i - 1] ?? 0) * 5, t = (tall[q]?.[i] ?? 0) * 5;
+        return t + (n && marked[i - 1][q] ? Math.max(d + 14, lo[i - 1] * 5 + 16 + n * ROW) : d + 16);
+      })) + slurs;
+    };
     const rows: RowBox[] = [];
     // The tab goes under everything that belongs to the notes above it.
     const tabTop = staves.map(() => 0), tabs = (x: Staff) => (x.part.tab && !x.k ? stringsOf(x.part)?.length ?? 0 : 0);
@@ -464,7 +523,7 @@ export class ScoreView {
       const { i } = x, was = rows[i - 1];
       const y = !was ? Math.max(26, over[0].length ? clear + over[0].length * ROW + 10 : hi[0] * 5 + 34)
         // Different instruments keep a little more distance than two hands do.
-        : was.end + Math.max(x.k ? 56 : 66, (tabTop[i - 1] ? 0 : lo[i - 1] * 5) + hi[i] * 5 + 48) + ((tabTop[i - 1] ? 0 : under[i - 1].length) + over[i].length) * ROW;
+        : was.end + (page ? Math.max(x.k ? 62 : 74, between(i)) : Math.max((x.k ? 56 : 66) + ((tabTop[i - 1] ? 0 : under[i - 1].length) + over[i].length) * ROW, between(i)));
       if (tabs(x)) tabTop[i] = y + 40 + Math.max(22, lo[i] * 5 + 18) + under[i].length * ROW;
       rows.push({ y, end: tabTop[i] ? tabTop[i] + (tabs(x) - 1) * TAB_GAP : y + 40 });
     }
@@ -476,7 +535,7 @@ export class ScoreView {
 
     const alone = to - from === 1, mins = prep.slice(from, to).map((p, i) => ((alone && this.tights.get(p.key)) || p.min) + head(from + i, i === 0)), total = mins.reduce((a, b) => a + b, 0);
     // A measure too full for the page is drawn wider and then shrunk to fit.
-    const width = Math.max(paper, total + 34 + indent), sys: System = { key, el, overlay, width, height, scale: paper / width, heads: [], boxes: [], rows, finish: null };
+    const width = Math.max(paper, total * (page ? SQUEEZE : 1) + 34 + indent), sys: System = { key, el, overlay, width, height, scale: paper / width, heads: [], boxes: [], rows, finish: null };
     sys.finish = () => {
     sys.finish = null;
     const left = 18 + indent, usable = width - left - 16;
@@ -530,7 +589,8 @@ export class ScoreView {
         const two = wrapName(words); two.forEach((t, n) => ctx.fillText(t, left - (g.length > 1 ? 21 : 14) - ctx.measureText(t).width, mid + 4 + (n - (two.length - 1) / 2) * 14)); ctx.restore();
       }
       if (i === 0 && m > 0) {
-        ctx.save(); ctx.setFont('system-ui, sans-serif', 9); ctx.setFillStyle('#7b7f86'); ctx.fillText(String(m + 1), x + 2, rows[0].y - 8); ctx.restore();
+        ctx.save(); if (page) { ctx.setFont('Academico, serif', 14); ctx.setFillStyle('currentColor'); } else { ctx.setFont('system-ui, sans-serif', 11); ctx.setFillStyle('#7b7f86'); }
+        ctx.fillText(String(m + 1), page ? x : x + 2, rows[0].y - 17); ctx.restore();
       }
 
       const b = build(prep[m].view, beatLen(time), starts[m + 1] - starts[m], fifths, octaves);
@@ -553,7 +613,8 @@ export class ScoreView {
           const stem = it.type < 1920 ? n.getStemExtents() : null, tips = stem ? [stem.topY, stem.baseY] : [];
           spots.set(it.ev!.id, { x: nxAbs + 6, top: Math.min(...ys, ...tips), bottom: Math.max(...ys, ...tips), headTop: Math.min(...ys), headBottom: Math.max(...ys), up: !!stem && n.getStemDirection() === 1, ...markRoom(it.ev!, prep[m].view.voices[v ^ 1].some((q) => q.kind === 'note') ? layerOf(v) === 1 : n.getStemDirection() === 1, layerOf(v) === 1), v, ev: it.ev! });
         }
-        hs.forEach((h, j) => heads.push({ key: noteKey(it.ev!.id, h.p), id: it.ev!.id, p: h.p, v: v as VoiceId, m, tick: it.start, x: nxAbs + 6, y: ys[j] }));
+        const part = (id: unknown) => draw.querySelector(`[id="vf-${id}"]`) ?? undefined, chord = part(n.getAttribute('id'));
+        hs.forEach((h, j) => heads.push({ key: noteKey(it.ev!.id, h.p), id: it.ev!.id, p: h.p, v: v as VoiceId, m, tick: it.start, x: nxAbs + 6, y: ys[j], el: part((n as StaveNote).noteHeads?.[j]?.getAttribute('id')), chord, of: hs.length }));
         const ty = tabTop[staffOf(v)];
         if (ty && it.first) hs.forEach((h) => {
           const f = tab.get(noteKey(it.ev!.id, h.p)); if (!f || h.tieFrom) return;
@@ -596,6 +657,14 @@ export class ScoreView {
       return this.tickX(this.curve(box), tick - starts[box.m]);
     } });
 
+    if (page) {
+      const blank = () => Array.from({ length: to - from }, () => staves.map(() => 0)), r = (sys.real = { tall: blank(), deep: blank() });
+      for (const p of spots.values()) {
+        const q = measureAt(starts, p.ev.start) - from, k = staffOf(p.v), y = rows[k].y; if (!r.tall[q]) continue;
+        const three = prep[from + q].view.voices[p.v].some((x) => x.tuplet) ? 14 : 0;
+        r.tall[q][k] = Math.max(r.tall[q][k], (y - p.top + p.roomAbove + three) / 5); r.deep[q][k] = Math.max(r.deep[q][k], (p.bottom + p.roomBelow - y - 40) / 5);
+      }
+    }
     const svg = draw.querySelector('svg')!;
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
     svg.removeAttribute('width'); svg.removeAttribute('height');
@@ -644,6 +713,31 @@ export class ScoreView {
     }
     return null;
   }
+  /** Where a drag is: which line, how far along it, and on which staff. Past the edges, the nearest there is. */
+  point(clientX: number, clientY: number): Point | null {
+    let best: Point | null = null, far = Infinity;
+    this.systems.forEach((sys, line) => {
+      const r = sys.el.getBoundingClientRect(), d = Math.max(0, r.top - clientY, clientY - r.bottom);
+      if (d >= far) return;
+      const z = this.zoom * sys.scale, y = (clientY - r.top) / z;
+      let staff = 0; while (staff + 1 < sys.rows.length && y > (sys.rows[staff].end + sys.rows[staff + 1].y) / 2) staff++;
+      far = d; best = { line, x: (clientX - r.left) / z, staff };
+    });
+    return best;
+  }
+  /** The notes from one point to another, read like text: along the line and on to the next, on these staves only. */
+  between(a: Point, b: Point, staves: [number, number]): Set<string> {
+    if (a.line > b.line || (a.line === b.line && a.x > b.x)) [a, b] = [b, a];
+    const out = new Set<string>();
+    for (let i = a.line; i <= b.line; i++) {
+      const sys = this.systems[i]; sys.finish?.();
+      for (const h of sys.heads) {
+        const k = staffOf(h.v);
+        if (k >= staves[0] && k <= staves[1] && (i > a.line || h.x > a.x - 9) && (i < b.line || h.x < b.x + 9)) out.add(h.key);
+      }
+    }
+    return out;
+  }
   private curve(b: MeasureBox) {
     const len = this.starts[b.m + 1] - this.starts[b.m];
     return [...b.points, { t: len, x: Math.max(b.x1 - 6, b.points[b.points.length - 1].x + 8) }];
@@ -664,12 +758,44 @@ export class ScoreView {
     return c[i].x + Math.min(1, Math.max(0, f)) * (c[i + 1].x - c[i].x);
   }
 
+  /** Set by overlay: null unless the selection is an unbroken stretch of two notes or more. */
+  stretch: Stretch | null = null;
+  private stretchOf: Set<string> | null = null;
+  private bands: { line: number; staff: number; x0: number; x1: number; y0: number; y1: number }[] = [];
+  /** Works out the band behind the selected notes. Notes picked one by one with others between them get none. */
+  private measureBands(sel: Set<string>) {
+    this.stretch = null; this.bands = [];
+    if (sel.size < 2) return;
+    const all = this.systems.flatMap((sys, line) => sys.heads.map((h) => ({ h, line, staff: staffOf(h.v), on: sel.has(h.key) })));
+    const before = (p: { line: number; h: HeadBox }, q: { line: number; h: HeadBox }) => p.line < q.line || (p.line === q.line && p.h.x < q.h.x - 0.5);
+    for (const staff of new Set(all.filter((q) => q.on).map((q) => q.staff))) {
+      const mine = all.filter((q) => q.staff === staff), on = mine.filter((q) => q.on);
+      const a = on.reduce((p, q) => (before(q, p) ? q : p)), b = on.reduce((p, q) => (before(p, q) ? q : p));
+      if (mine.some((q) => !q.on && !before(q, a) && !before(b, q))) { this.bands = []; return; }
+      for (let line = a.line; line <= b.line; line++) {
+        const sys = this.systems[line], row = sys.rows[staff], here = on.filter((q) => q.line === line).map((q) => q.h); if (!sys.boxes.length) continue;
+        const xs = here.map((h) => h.x), ys = here.map((h) => h.y), first = Math.min(...sys.boxes[0].points.map((p) => p.x)), last = sys.boxes[sys.boxes.length - 1].x1;
+        this.bands.push({ line, staff, x0: line === a.line ? Math.min(...xs) - 15 : first - 15, x1: line === b.line ? Math.max(...xs) + 15 : last - 3, y0: Math.min(row.y, ...ys.map((y) => y - 7)) - 5, y1: Math.max(row.y + 40, ...ys.map((y) => y + 7)) + 5 });
+      }
+    }
+    if (!this.bands.length) return;
+    const p = this.bands.reduce((p, q) => (q.line < p.line || (q.line === p.line && q.x0 < p.x0) ? q : p)), q = this.bands.reduce((p, q) => (q.line > p.line || (q.line === p.line && q.x1 > p.x1) ? q : p));
+    if (p.line === q.line && q.x1 - p.x0 < 34) return void (this.bands = []); // a single chord
+    const staves = this.bands.map((x) => x.staff), sys = this.systems[p.line], z = this.zoom * sys.scale, top = this.bands.filter((x) => x.line === p.line), box = sys.el, end = this.systems[q.line], ez = this.zoom * end.scale;
+    this.stretch = {
+      a: { line: p.line, x: p.x0 + 15, staff: Math.min(...staves) }, b: { line: q.line, x: q.x1 - 15, staff: Math.max(...staves) },
+      left: p.x0 * z, right: Math.max(...top.map((x) => x.x1)) * z, top: box.offsetTop + Math.min(...top.map((x) => x.y0)) * z, bottom: end.el.offsetTop + Math.max(...this.bands.filter((x) => x.line === q.line).map((x) => x.y1)) * ez,
+    };
+  }
+
   /** Paint the cursor, selection and take highlight over the music. */
   overlay(o: { cursor: number | null; staves: [number, number] | null; sel: Set<string>; fresh?: Set<string>; playhead?: boolean }): HTMLElement | null {
     const last = this.starts.length - 2;
     const cm = o.cursor === null ? -1 : Math.min(measureAt(this.starts, o.cursor), last);
     let caret: HTMLElement | null = null;
-    for (const sys of this.systems) {
+    const old = this.systems.some((x) => x.shown !== o.sel && !x.finish);
+    if (old || this.stretchOf !== o.sel) { this.stretchOf = o.sel; this.measureBands(o.sel); }
+    for (const [line, sys] of this.systems.entries()) {
       const z = this.zoom * sys.scale, parts: HTMLElement[] = [];
       const add = (cls: string, x: number, y: number, w: number, h: number) => {
         const d = document.createElement('div');
@@ -682,13 +808,29 @@ export class ScoreView {
         const x = this.tickX(this.curve(box), o.cursor - this.starts[cm]);
         const [a, b] = o.staves ?? [0, sys.rows.length - 1];
         const y0 = sys.rows[Math.min(a, sys.rows.length - 1)].y - 12, y1 = sys.rows[Math.min(b, sys.rows.length - 1)].end + 12;
+        if (!o.playhead) add('here', box.x0, sys.rows[Math.min(a, sys.rows.length - 1)].y - 7, box.x1 - box.x0, y1 - y0 - 10);
         caret = add(o.playhead ? 'caret playhead' : 'caret', x - 3, y0, 2, y1 - y0);
       }
+      const bands = this.bands.filter((b) => b.line === line);
+      for (const b of bands) add('band', b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+      const grip = (cls: string, x: number, bs: typeof bands) => { const y = (Math.min(...bs.map((b) => b.y0)) + Math.max(...bs.map((b) => b.y1))) / 2 * z; add('grip ' + cls, x, 0, 0, 0).style.top = y + 'px'; };
+      const { stretch } = this;
+      if (stretch?.a.line === line) grip('first', stretch.a.x - 15, bands);
+      if (stretch?.b.line === line) grip('last', stretch.b.x + 15, bands);
       if (o.sel.size || o.fresh?.size) for (const h of sys.heads) {
-        if (o.sel.has(h.key)) add('halo', h.x - 11, h.y - 9, 22, 18);
+        if (o.sel.has(h.key)) add(bands.length ? 'halo in' : 'halo', h.x - 10, h.y - 8, 20, 16);
         else if (o.fresh?.has(h.id)) add('halo fresh', h.x - 9, h.y - 7, 18, 14);
       }
       sys.overlay.replaceChildren(...parts);
+      if (sys.shown !== o.sel && !sys.finish) {
+        sys.shown = o.sel;
+        for (const e of sys.lit ?? []) e.classList.remove('chosen');
+        const on = sys.heads.filter((h) => h.el && o.sel.has(h.key)), count = new Map<Element, number>();
+        for (const h of on) if (h.chord) count.set(h.chord, (count.get(h.chord) ?? 0) + 1);
+        // A whole chord turns blue with its stem and signs; one note out of it, just the head. Over a band the heads are enough.
+        sys.lit = on.flatMap((h) => (h.chord && !this.stretch && count.get(h.chord) === h.of ? [h.chord] : [h.el!]));
+        for (const e of sys.lit) e.classList.add('chosen');
+      }
     }
     return caret;
   }

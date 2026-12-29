@@ -52,6 +52,42 @@ describe('telling the hands apart', () => {
     expect(e.filter((x) => x.v === 0).map((x) => x.dur)).toEqual([480, 480, 480, 480]);
   });
 });
+describe('two hands that are not quite together', () => {
+  // Both parts as the player means them; the left hand comes late or early, and no two notes are perfectly even.
+  const human = (left: Part, right: Part, late: number, shake: number, bpm: number): Played[] => {
+    let seed = 9; const wobble = () => (((seed = (seed * 48271) % 2147483647) / 2147483647) * 2 - 1) * shake;
+    const out: Played[] = [];
+    for (const [part, by] of [[left, late], [right, 0]] as const) {
+      let t = 1;
+      for (const [ps, d] of part) { const on = (t * 60) / bpm + by + wobble(); for (const p of [ps].flat()) if (p) out.push({ p, on: on + Math.abs(wobble()) * 0.3, off: on + (d * 0.88 * 60) / bpm }); t += d; }
+    }
+    const zero = Math.min(...out.map((n) => n.on));
+    return out.map((n) => ({ ...n, on: n.on - zero, off: n.off - zero })).sort((a, b) => a.on - b.on);
+  };
+  const write = (l: Part, r: Part, late: number, shake: number, bpm = 88) => {
+    const g = quantize(human(l, r, late, shake, bpm), { num: 4, den: 4, startPos: 0, bpm: 92, sure: 0.25, finest: 120, triplets: true, hands: true });
+    const e = toEvents(g, 0, { voice: 0, splitHeld: false, splitHands: true, beat: 480, pos: 0 });
+    return [2, 0].map((v) => e.filter((x) => x.v === v).sort((a, b) => a.start - b.start).map((x) => [x.start, x.dur]));
+  };
+  const beats = (p: Part) => { let t = 0; return p.flatMap(([ps, d]) => { const x = [t * 480, d * 480]; t += d; return ps ? [x] : []; }); };
+  const tune: Part = [[72, 1], [74, 0.5], [76, 0.5], [79, 1], [76, 1]];
+  for (const late of [-0.06, -0.03, 0.03, 0.06]) it(`one hand ${late * 1000} ms off the other`, () => {
+    const low = arp(53, 60, 64, 60, 55, 59, 62, 59);
+    expect(write(low, tune, late, 0.012)).toEqual([beats(low), beats(tune)]);
+  });
+  it('a hand that lets go early gets a rest, not a longer note', () => {
+    const low: Part = [[48, 1], [55, 1], [0, 2]];
+    expect(write(low, tune, 0.03, 0.01)).toEqual([[[0, 480], [480, 480]], beats(tune)]);
+  });
+  it('a bass note held under the tune stays one long note', () => {
+    expect(write([[[43, 50], 4]], tune, 0.04, 0.01)).toEqual([[[0, 1920]], beats(tune)]);
+  });
+  it('quick notes shared between the hands are not run together', () => {
+    const l: Part = [[48, 0.25], [0, 0.25], [50, 0.25], [0, 0.25], [52, 0.25], [0, 0.25], [53, 0.25], [0, 0.25]], r: Part = [[0, 0.25], [72, 0.25], [0, 0.25], [74, 0.25], [0, 0.25], [76, 0.25], [0, 0.25], [77, 0.25]];
+    const g = quantize(human(l, r, 0, 0.004, 80), { num: 4, den: 4, startPos: 0, bpm: 80, sure: 0.16, finest: 120, triplets: true, hands: true });
+    expect(g.slots.length).toBe(8);
+  });
+});
 describe('moving between clefs', () => {
   const ev = (v: number, start: number, dur: number, ...ps: number[]): M.Ev => ({ id: `${v}-${start}`, v: v as M.VoiceId, start, dur, notes: ps.map((p) => ({ p })) });
   const s = M.placeEvents(M.newScore(), [ev(0, 0, 480, 48, 72), ev(0, 480, 480, 50, 74), ev(2, 480, 960, 36)]);

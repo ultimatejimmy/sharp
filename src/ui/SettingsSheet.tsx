@@ -11,6 +11,8 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
       <div class="field">Shortest note<Pick label="Shortest note" value={q.finest} options={[[240, '8th'], [120, '16th'], [60, '32nd']]} set={(v) => s.change({ finest: v })} /></div>
       <Switch on={q.triplets} set={(v) => s.change({ triplets: v })}>Look for triplets</Switch>
       <Switch on={q.splitHeld} set={(v) => s.change({ splitHeld: v })}>Put held-down notes in their own voice</Switch>
+      <h3>Selecting notes</h3>
+      <Switch on={q.dragAll} set={(v) => s.change({ dragAll: v })}>Drag across more than one staff at once</Switch>
       <h3>Look</h3>
       <div class="field">Theme<Pick label="Theme" value={q.theme} options={[['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']]} set={(v) => s.change({ theme: v })} /></div>
       <p class="soft">Piano sound: Salamander Grand Piano by Alexander Holm, CC BY 3.0. Notation: VexFlow.</p>

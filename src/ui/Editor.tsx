@@ -1,19 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { ArrowLeft, Cable, ClipboardPaste, Copy, FileMusic, Pause, Printer, Play, Plus, Redo2, Settings, Share, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
+import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileMusic, Pause, Printer, Play, Plus, Redo2, Settings, Share, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
 import { store } from '../store';
-import { ScoreView } from '../render';
+import { type Point, ScoreView } from '../render';
 import { noteKey, onlyPart, partName, partsOf } from '../model';
 import { toMidi } from '../export/midi';
 import { toMusicXML } from '../export/musicxml';
 import { Sheet, Switch, KeySelect, TempoField, TimeSelect, useStore } from './parts';
-import { Dock } from './Dock';
+import { Dock, Keyboard } from './Dock';
 import { Heading } from './Heading';
 import { Instruments } from './Instruments';
 import { Keys } from './Keys';
 import { SettingsSheet } from './SettingsSheet';
 import { download, safeName } from './files';
 
-const MIDI_TEXT = { on: 'Connected', none: 'Plug in keyboard', off: 'Connect keyboard', denied: 'Keyboard blocked', unsupported: 'No keyboard support' };
 type Panel = 'measure' | 'share' | 'settings' | 'parts' | null;
 
 export function Editor() {
@@ -75,20 +74,21 @@ export function Editor() {
     } catch { s.say('Sharp couldn’t make the PDF. You can use Print instead and choose “Save as PDF”.'); }
     setMaking(false);
   };
+  useEffect(() => { const old = document.title; document.title = `${score.title} · Sharp`; return () => { document.title = old; }; }, [score.title]);
   const pct = Math.round(s.speed * 100);
   return (
     <div class="editor">
       <header>
         <button class="icon plain" aria-label="All arrangements" onClick={() => history.back()}><ArrowLeft /></button>
         <input class="title" aria-label="Title" value={score.title} onChange={(e) => s.retitle({ title: e.currentTarget.value.trim() || 'Untitled' })} />
-        <button class="icon" aria-label="Undo" disabled={!s.canUndo} onClick={() => s.undo()}><Undo2 /></button>
+        <button class="btn undo" aria-label="Undo" disabled={!s.canUndo} onClick={() => s.undo()}><Undo2 /><span>Undo</span></button>
         <button class="icon" aria-label="Redo" disabled={!s.canRedo} onClick={() => s.redo()}><Redo2 /></button>
         <button class="icon" aria-label="Copy" title="Copy the selected notes" onClick={() => s.copy()}><Copy /></button>
         <button class="icon" aria-label="Paste" title="Paste at the marker" onClick={() => s.paste()}><ClipboardPaste /></button>
         <button class="btn play" onClick={() => s.togglePlay()}>{s.playing ? <Pause /> : <Play />}<span>{s.playing ? 'Stop' : 'Play'}</span></button>
         <select class="speed" aria-label="Playback speed" value={pct} onChange={(e) => { s.speed = +e.currentTarget.value / 100; if (s.playing) s.halt(); s.emit(); }}>{[50, 60, 75, 90, 100, 125].map((x) => <option key={x} value={x}>Speed {x}%</option>)}</select>
-        <button class="btn" title="Tempo, time signature and key" onClick={() => setPanel('measure')}>Tempo ♩ = {bpm}<span class="soft">measure {m + 1}</span></button>
-        <button class={'btn midi ' + s.midi} aria-label={MIDI_TEXT[s.midi]} onClick={() => { if (s.midi === 'on') s.say(`${s.midiName || 'Keyboard'} is connected.`); else { void s.connect().then(() => { if (s.midi === 'denied') s.say('Keyboard access is blocked. Allow MIDI in this site’s settings in Chrome.'); if (s.midi === 'unsupported') s.say('This browser cannot read keyboards. Use Chrome or Edge.'); }); } }}><Cable /><span>{MIDI_TEXT[s.midi]}</span></button>
+        <button class="btn" aria-label={`Tempo ${bpm}, measure ${m + 1}`} title="Tempo, time signature, key and measures" onClick={() => setPanel('measure')}>♩ = {bpm}<span class="soft">measure {m + 1}</span></button>
+        <Keyboard />
         <button class="icon" aria-label="Print or export" onClick={() => setPanel('share')}><Share /></button>
         <button class="icon" aria-label="Settings" onClick={() => setPanel('settings')}><Settings /></button>
       </header>
@@ -154,7 +154,7 @@ function Page({ printing, only }: { printing: boolean; only: number }) {
     if (!width) return;
     const was = drawn.current !== zoom && !printing ? middle() : null, by = zoom / drawn.current; drawn.current = zoom;
     host.current!.style.transform = '';
-    view.current!.render(single ? onlyPart(score, only) : score, zoom, s.cursor, printing ? 980 : undefined);
+    view.current!.render(single ? onlyPart(score, only) : score, zoom, s.cursor, printing ? 1100 : undefined);
     const top = was && view.current!.topOf(was.m);
     if (was && top != null) scroller.current!.scrollTop += top - (was.y - (was.y - was.top) * by);
   }, [score, width, zoom, printing, single, only]);
@@ -188,11 +188,21 @@ function Page({ printing, only }: { printing: boolean; only: number }) {
     return () => { box.removeEventListener('touchstart', start); box.removeEventListener('touchmove', move); box.removeEventListener('touchend', end); box.removeEventListener('touchcancel', end); box.removeEventListener('wheel', wheel); };
   }, []);
 
+  // The little toolbar sits just above the selected stretch, or under it when there is no room above.
+  const bar = useRef<HTMLDivElement>(null);
+  const place = () => {
+    const el = bar.current, at = view.current?.stretch, box = scroller.current!, music = host.current!; if (!el) return;
+    el.hidden = !at || !!drag.current || s.playing; if (!at || el.hidden) return;
+    const above = at.top - el.offsetHeight - 14, seen = box.scrollTop - box.querySelector<HTMLElement>('.paper')!.offsetTop;
+    el.style.top = (above > seen + 4 ? above : at.bottom + 14) + 'px';
+    el.style.left = music.offsetLeft + Math.max(0, Math.min(music.clientWidth - el.offsetWidth, (at.left + at.right - el.offsetWidth) / 2)) + 'px';
+  };
   const lastTop = useRef('');
   const paint = () => {
     if (!view.current || printing) return;
     const play = s.playing && s.playhead !== null;
     const caret = view.current.overlay({ cursor: play ? s.playhead : s.sel.size ? null : s.cursor, staves: play ? null : s.reach, sel: s.sel, fresh: s.review?.ids, playhead: play });
+    place();
     if (!caret) return;
     // Follow the music, but only when the line changes.
     const box = scroller.current!, r = caret.getBoundingClientRect(), b = box.getBoundingClientRect();
@@ -207,7 +217,9 @@ function Page({ printing, only }: { printing: boolean; only: number }) {
   const press = useRef<{ x: number; y: number; timer: number; long: boolean; t: number } | null>(null), lastTap = useRef(0);
   const down = (e: PointerEvent) => {
     if (e.button || pinch.current) return;
-    const { clientX: x, clientY: y } = e;
+    const { clientX: x, clientY: y } = e, grip = (e.target as Element).closest('.grip'), at = view.current!.stretch;
+    // Pulling the ring at one end keeps the other end where it is.
+    if (grip && at) { const g = grip.classList.contains('first'); return startDrag(e, g ? at.b : at.a, [at.a.staff, at.b.staff], new Set()); }
     const p = { x, y, long: false, t: performance.now(), timer: window.setTimeout(() => {
       p.long = true;
       const h = view.current!.hit(x, y);
@@ -215,8 +227,44 @@ function Page({ printing, only }: { printing: boolean; only: number }) {
     }, 480) };
     press.current = p;
   };
-  const move = (e: PointerEvent) => { const p = press.current; if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10) { clearTimeout(p.timer); press.current = null; } };
+  // Drag along the notes to select them, as you would words. A finger moving up or down still scrolls.
+  const drag = useRef<{ from: Point; staves: [number, number]; keep: Set<string>; x: number; y: number; timer: number } | null>(null);
+  const reach = () => {
+    const d = drag.current, to = d && view.current!.point(d.x, d.y); if (!d || !to) return;
+    const all = s.set.dragAll, n = view.current!.between(d.from, to, all ? [Math.min(d.staves[0], to.staff), Math.max(d.staves[1], to.staff)] : d.staves);
+    for (const k of d.keep) n.add(k);
+    if (n.size !== s.sel.size || [...n].some((k) => !s.sel.has(k))) s.select(n);
+  };
+  const stopDrag = () => { if (drag.current) clearInterval(drag.current.timer); drag.current = null; host.current?.classList.remove('dragging'); };
+  useEffect(() => stopDrag, []);
+  const move = (e: PointerEvent) => {
+    if (drag.current) { if (pinch.current) return stopDrag(); drag.current.x = e.clientX; drag.current.y = e.clientY; return reach(); }
+    const p = press.current; if (!p) return;
+    const dx = Math.abs(e.clientX - p.x), dy = Math.abs(e.clientY - p.y), touch = e.pointerType === 'touch';
+    if (Math.hypot(dx, dy) <= (touch ? 10 : 5)) return;
+    clearTimeout(p.timer); press.current = null;
+    const from = view.current!.point(p.x, p.y);
+    if (p.long || !from || (touch && dy > dx)) return;
+    startDrag(e, from, [from.staff, from.staff], s.multi || e.shiftKey || e.ctrlKey || e.metaKey ? s.sel : new Set());
+  };
+  const startDrag = (e: PointerEvent, from: Point, staves: [number, number], keep: Set<string>) => {
+    try { host.current!.setPointerCapture(e.pointerId); } catch { /* already lifted */ }
+    host.current!.classList.add('dragging');
+    drag.current = { from, staves, keep, x: e.clientX, y: e.clientY, timer: window.setInterval(() => {
+      // Held near the top or bottom, the page moves along.
+      const d = drag.current, box = scroller.current!, b = box.getBoundingClientRect(); if (!d) return;
+      const by = d.y < b.top + 36 ? -14 : d.y > b.bottom - 36 ? 14 : 0;
+      if (by) { box.scrollTop += by; reach(); }
+    }, 30) };
+    reach();
+  };
   const up = (e: PointerEvent) => {
+    if (drag.current) {
+      stopDrag();
+      const first = score.events.filter((x) => s.selIds.has(x.id)).reduce<typeof score.events[0] | null>((a, b) => (a && a.start <= b.start ? a : b), null);
+      if (first) { s.cursor = first.start; s.voice = first.v; s.hands &&= s.staff.n > 1; s.emit(); }
+      return;
+    }
     const p = press.current; press.current = null;
     if (!p) return; clearTimeout(p.timer);
     if (p.long) return;
@@ -242,7 +290,14 @@ function Page({ printing, only }: { printing: boolean; only: number }) {
     <div class={'scroller' + (printing ? ' printing' : '')} ref={scroller}>
       <div class="paper">
         <Heading part={single ? partName(score, only) : ''} />
-        <div class="music" ref={host} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { if (press.current) clearTimeout(press.current.timer); press.current = null; }} onContextMenu={(e) => e.preventDefault()} />
+        <div class="music" ref={host} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { stopDrag(); if (press.current) clearTimeout(press.current.timer); press.current = null; }} onContextMenu={(e) => e.preventDefault()} />
+        {!printing && s.sel.size > 1 && <div class="floatbar" ref={bar} role="toolbar" aria-label="Selected notes" hidden>
+          <button aria-label="Delete selected" title="Delete" onClick={() => s.backspace()}><Delete /></button>
+          <button aria-label="Cut selected" title="Cut" onClick={() => s.copy(true)}><Scissors /></button>
+          <button aria-label="Copy selected" title="Copy" onClick={() => s.copy()}><Copy /></button>
+          <button aria-label="Paste here" title="Paste over the selection" onClick={() => s.paste()}><ClipboardPaste /></button>
+          <button aria-label="Repeat selected" title="Write these again right after" onClick={() => s.repeat()}><CopyPlus /></button>
+        </div>}
         {score.head?.copyright && <p class="rights">{score.head.copyright}</p>}
         {!printing && <div class="more">{[1, 4].map((n) => <button key={n} class="btn" onClick={() => s.measure('append', 0, n)}><Plus />{n === 1 ? 'Add a measure' : `Add ${n} measures`}</button>)}</div>}
       </div>
