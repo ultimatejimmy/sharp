@@ -14,11 +14,17 @@ export const Mark = () => (
     <path d="M9 4v17M15 3v17" stroke-width="2" /><path d="M5 9.5l14-3M5 17.5l14-3" stroke-width="3" />
   </svg>
 );
+/** Password managers put their box on the page, where an open sheet would block it. So the sheet stops being in charge for as long as f takes. */
+export async function aside<T>(f: () => Promise<T>): Promise<T> {
+  const d = document.querySelector<HTMLDialogElement>('dialog.sheet[open]');
+  d?.close(); d?.show();
+  try { return await f(); } finally { if (d?.isConnected && d.open) { d.close(); d.showModal(); } }
+}
 export function Sheet({ title, onClose, children, actions }: { title: string; onClose: () => void; children: ComponentChildren; actions?: ComponentChildren }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { ref.current!.showModal(); }, []);
   return (
-    <dialog ref={ref} class="sheet" aria-label={title} onClose={onClose} onClick={(e) => { if (e.target === ref.current) ref.current!.close(); }}>
+    <dialog ref={ref} class="sheet" aria-label={title} onClose={() => { if (!ref.current?.open) onClose(); /* else it was only set aside */ }} onClick={(e) => { if (e.target === ref.current) ref.current!.close(); }}>
       <div class="sheet-in">
         <div class="titled"><h2>{title}</h2><button class="icon plain push" aria-label="Close" onClick={() => ref.current!.close()}><X /></button></div>
         {children}

@@ -3,7 +3,7 @@ import { Cloud, CloudAlert, CloudCheck, CloudOff, Fingerprint, LogOut, RefreshCw
 import { type Account, call, type OldVersion, Said } from '../cloud';
 import type { Score } from '../model';
 import { store } from '../store';
-import { Sheet, useStore } from './parts';
+import { aside, Sheet, useStore } from './parts';
 
 const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} minute${m === 1 ? '' : 's'} ago` : new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
 const things = (n: number) => `${n} change${n === 1 ? '' : 's'}`;
@@ -23,17 +23,21 @@ export function AccountButton({ open }: { open: () => void }) {
 /** Runs something that talks to the server, and shows what went wrong. */
 function useAsk() {
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const run = async (f: () => Promise<void>) => {
+  const run = async (f: () => Promise<void>, refused = 'The passkey was not used.') => {
     if (busy) return; setBusy(true); setError('');
     try { await f(); } catch (e) {
       const name = (e as Error).name;
-      setError(e instanceof Said ? e.message : name === 'NotAllowedError' || name === 'AbortError' ? 'The passkey was not used.' : name === 'InvalidStateError' ? 'This device already has a passkey for your account.' : 'That didn’t work. Try again in a moment.');
+      setError(e instanceof Said ? e.message : name === 'NotAllowedError' || name === 'AbortError' ? refused : name === 'InvalidStateError' ? 'This device already has a passkey for your account.' : 'That didn’t work. Try again in a moment.');
     }
     setBusy(false);
   };
   return { busy, error, run, note: error ? <p class="wrong" role="alert">{error}</p> : null };
 }
 const passkeys = typeof PublicKeyCredential !== 'undefined';
+/** Whether a passkey has worked here before. Without one, asking only leads to a prompt for a USB key. */
+const KNOWN = 'sharp-passkey';
+const known = () => { try { return !!localStorage.getItem(KNOWN); } catch { return false; } };
+const know = (yes: boolean) => { try { if (yes) localStorage.setItem(KNOWN, '1'); else localStorage.removeItem(KNOWN); } catch { /* private mode */ } };
 const device = () => { const u = navigator.userAgent; return /Android/.test(u) ? 'Android' : /CrOS/.test(u) ? 'Chromebook' : /Windows/.test(u) ? 'Windows' : /iPhone|iPad/.test(u) ? 'iPhone or iPad' : /Mac/.test(u) ? 'Mac' : 'This device'; };
 const day = (t: number) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
@@ -44,8 +48,9 @@ function SignIn({ onClose }: { onClose: () => void }) {
   const enter = async (a: Account) => { s.say('You’re signed in.'); await s.cloud.welcome(a); void s.cloud.refresh().catch(() => {}); void navigator.storage?.persist?.(); };
   const withKey = () => run(async () => {
     const { startAuthentication } = await import('@simplewebauthn/browser'), q = await call('key/ask', {}) as { ticket: string; options: never };
-    await enter(await call('key/enter', { ticket: q.ticket, response: await startAuthentication({ optionsJSON: q.options }) }) as Account);
-  });
+    const response = await aside(() => startAuthentication({ optionsJSON: q.options }));
+    try { const a = await call('key/enter', { ticket: q.ticket, response }) as Account; know(true); await enter(a); } catch (e) { if (e instanceof Said && e.status === 404) know(false); throw e; }
+  }, 'No passkey was used. If you haven’t added one yet, sign in with an emailed code first.');
   if (ticket) return (
     <Sheet key="code" title="Check your email" onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); void run(async () => enter(await call('enter', { ticket, code }) as Account)); }}>
@@ -64,7 +69,8 @@ function SignIn({ onClose }: { onClose: () => void }) {
         <label class="stack">Email<input type="email" required autocomplete="email" value={email} onInput={(e) => setEmail(e.currentTarget.value)} /></label>
         {note}
         <button class="btn main" disabled={busy || !email.trim()}>Email me a code</button>
-        {passkeys && <button type="button" class="btn" disabled={busy} onClick={withKey}><Fingerprint />Use a passkey</button>}
+        {passkeys && (known() ? <button type="button" class="btn" disabled={busy} onClick={withKey}><Fingerprint />Use your passkey</button>
+          : <p class="soft">After you sign in, you can add a passkey to skip the code next time. Already added one? <button type="button" class="text" disabled={busy} onClick={withKey}>Sign in with a passkey</button></p>)}
         <p class="soft">{s.scores.length > 0 && `The ${s.scores.length === 1 ? 'score' : `${s.scores.length} scores`} on this device will be added to your account. `}Under 13? Ask a parent to sign in with their email. <a href="./privacy.html" target="_blank" rel="noopener">What we keep</a></p>
       </form>
     </Sheet>
@@ -76,8 +82,8 @@ function Mine({ onClose }: { onClose: () => void }) {
   useEffect(() => { void c.refresh().catch(() => {}); }, []);
   const addKey = () => run(async () => {
     const { startRegistration } = await import('@simplewebauthn/browser'), q = await call('key/new', {}) as { ticket: string; options: never };
-    c.me = await call('key/add', { ticket: q.ticket, name: device(), response: await startRegistration({ optionsJSON: q.options }) }) as Account; s.say('Next time you can sign in with this passkey.');
-  });
+    c.me = await call('key/add', { ticket: q.ticket, name: device(), response: await aside(() => startRegistration({ optionsJSON: q.options })) }) as Account; know(true); s.say('Next time you can sign in with this passkey.');
+  }, 'No passkey was added. If you were asked for a USB key, this browser found no other place to keep one. Emailed codes still work.');
   const back = <button class="btn" onClick={() => setPage('main')}>Back</button>;
   if (page === 'deleted') return <Sheet key="deleted" title="Recently deleted" onClose={onClose} actions={back}><p class="soft">Deleted scores can be brought back for 30 days.</p><Versions empty="Nothing has been deleted in the last 30 days." revive={(_, data) => { s.revive(data); onClose(); }} /></Sheet>;
   if (page === 'leave') return (

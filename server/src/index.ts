@@ -115,7 +115,7 @@ async function newKey(env: Env, req: Request, { user }: Who) {
   const have = await env.DB.prepare('SELECT id, transports FROM passkeys WHERE user = ?').bind(user.id).all<Key>();
   if (have.results.length >= 20) throw new Refusal(400, 'That’s as many passkeys as an account can have. Remove one first.');
   const options = await generateRegistrationOptions({
-    rpName: 'Sharp Composer', rpID: place(req).id, userName: user.email, userID: new TextEncoder().encode(user.id), attestationType: 'none',
+    rpName: 'Sharp Composer', rpID: place(req).id, userName: user.email, userDisplayName: user.email, userID: new TextEncoder().encode(user.id), attestationType: 'none', supportedAlgorithmIDs: [-7, -257, -8], // the kind every password manager knows comes first
     excludeCredentials: have.results.map((k) => ({ id: k.id, transports: JSON.parse(k.transports) })), authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
   });
   return json({ ticket: await ticket(env, 'add', user.id, options.challenge, 5 * MINUTE), options });
