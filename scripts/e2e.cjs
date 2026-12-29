@@ -297,6 +297,20 @@ function fakeMidi() {
       assert.ok((await box('.dock')).height < 70); await reachable(page, 'with Record');
       return errors;
     },
+    async fingers() {
+      const { ctx, page, errors } = await start({ hasTouch: true }, 'Five fingers');
+      await input(page, 'Note by note'); await page.getByRole('button', { name: 'On-screen piano' }).click(); await page.waitForTimeout(200);
+      const cdp = await ctx.newCDPSession(page), lit = () => page.locator('.board .on').count(), send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+      const at = await page.evaluate(() => [48, 52, 55, 60, 64].map((p, id) => { const r = document.querySelector(`.white[data-p="${p}"]`).getBoundingClientRect(); return { id, x: r.x + r.width / 2, y: r.bottom - 20 }; }));
+      for (let i = 1; i <= 5; i++) { await send('touchStart', at.slice(0, i)); assert.equal(await lit(), i); }
+      await send('touchMove', at.map((t) => ({ ...t, x: t.x + 3 }))); assert.equal(await lit(), 5);
+      await send('touchEnd', []); assert.equal(await lit(), 0);
+      const s = await saved(page); assert.deepEqual(s.events.map((e) => e.notes.map((n) => n.p)), [[48, 52, 55, 60, 64]]);
+      // When the tablet takes the touch away, nothing keeps sounding, and Sharp says why.
+      await send('touchStart', at.slice(0, 3)); await send('touchCancel', []); assert.equal(await lit(), 0);
+      await page.getByText('Your device took over that touch').waitFor();
+      return errors;
+    },
     async editing() {
       const { page, errors } = await start({}, 'Editing');
       await page.evaluate(() => playPhrase([[72, .5], [74, .5], [76, .5], [77, .5], [79, 1], [76, 1]], 100)); await written(page);

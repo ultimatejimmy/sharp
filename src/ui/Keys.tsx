@@ -4,6 +4,9 @@ import { stringsOf } from '../model';
 import { store } from '../store';
 import { useStore } from './parts';
 
+let told = false;
+/** Fewer notes than fingers is the screen's or the system's doing, and looks like a fault here. So say which it is, once. */
+const tell = (text: string) => { if (!told) { told = true; store.say(text); } };
 const BLACK = new Set([1, 3, 6, 8, 10]);
 /** Keys or frets under the fingers. Each finger holds one note, and sliding moves to the next. */
 function useFingers() {
@@ -18,9 +21,13 @@ function useFingers() {
   };
   const up = (e: PointerEvent) => set(e.pointerId, null, e.timeStamp);
   return {
-    onPointerDown: (e: PointerEvent) => { e.preventDefault(); (e.target as HTMLElement).releasePointerCapture?.(e.pointerId); set(e.pointerId, at(e), e.timeStamp); },
+    onPointerDown: (e: PointerEvent) => { e.preventDefault(); (e.target as HTMLElement).releasePointerCapture?.(e.pointerId); set(e.pointerId, at(e), e.timeStamp);
+      if (e.pointerType === 'touch' && held.current.size === 2 && navigator.maxTouchPoints === 2) tell('This screen can only feel two fingers at a time. For bigger chords, plug in a keyboard.');
+    },
     onPointerMove: (e: PointerEvent) => { if (held.current.has(e.pointerId)) { const n = at(e); if (n) set(e.pointerId, n, e.timeStamp); } },
-    onPointerUp: up, onPointerCancel: up, onPointerLeave: up,
+    onPointerUp: up, onPointerLeave: up,
+    onPointerCancel: (e: PointerEvent) => { if (held.current.size > 1) tell('Your device took over that touch. To play bigger chords, turn off its three-finger gestures, such as the one for screenshots.'); up(e); },
+    onContextMenu: (e: Event) => e.preventDefault(), // a long hold is a long note
   };
 }
 
