@@ -1,30 +1,30 @@
 // The last step for every importer: put notes in voices, hang symbols on them.
-import { newScore, tidyClefs, uid, type ClefChange, type Dyn, type Ev, type KeySig, type Line, type LineKind, type Note, type Score, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
+import { layout, newScore, staffOf, tidyClefs, uid, type ClefChange, type Dyn, type Ev, type KeySig, type Line, type LineKind, type Note, type Part, type Score, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
 import { spell } from '../notate';
 import { joinTies, seat, settle, type Loose } from './tidy';
 
 export interface Imported { score: Score; notes: string[] }
 /** Something at a moment on a staff. any: fall back to the other staff's notes. */
-export interface Mark0 { t: number; staff: 0 | 1; any?: boolean }
+export interface Mark0 { t: number; staff: number; any?: boolean }
 export interface Span0 extends Mark0 { kind: LineKind; end?: number }
 export interface Parts {
-  title: string; composer: string; measures: number;
+  title: string; composer: string; measures: number; parts?: Part[];
   times: TimeSig[]; keys: KeySig[]; tempos: Tempo[]; signs: Sign[]; clefs: ClefChange[];
   raws: Loose[]; dyns: (Mark0 & { dyn: Dyn })[]; spans: Span0[]; aTempos: Mark0[]; slurs: { a: string; b: string }[];
 }
 
 export function assemble(x: Parts): { score: Score; lost: number; odd: number[] } {
   const { events, lost, as } = seat(x.raws), { times, keys, tempos, signs } = x;
-  const score = newScore({ title: x.title, composer: x.composer, measures: x.measures });
+  const score = newScore({ title: x.title, composer: x.composer, measures: x.measures, parts: x.parts });
   score.times = times.length ? times : score.times;
   score.keys = keys[0]?.m === 0 ? keys : [{ m: 0, fifths: 0 }, ...keys];
   score.tempos = tempos[0]?.m === 0 ? tempos : [{ m: 0, bpm: 100 }, ...tempos];
   score.events = events;
-  score.clefs = tidyClefs(x.clefs);
+  score.clefs = tidyClefs(x.clefs, score);
   const fine = signs.some((s) => s.kind === 'fine'), coda = signs.some((s) => s.kind === 'coda');
   if (signs.length) score.signs = signs.map((s) => (s.kind === 'dc' || s.kind === 'ds' ? { ...s, kind: (s.kind + (fine ? 'Fine' : coda ? 'Coda' : '')) as SignKind } : s)).sort((a, b) => a.m - b.m);
 
-  const onStaff = [0, 1].map((s) => events.filter((e) => e.v >> 1 === s));
+  const onStaff = layout(score).map((s) => events.filter((e) => staffOf(e.v) === s.i));
   const from = (q: Mark0, end = Infinity) => { const f = (l: Ev[]) => l.find((e) => e.start >= q.t && e.start < end); return f(onStaff[q.staff]) ?? (q.any ? f(events) : undefined); };
   const lines: Line[] = [];
   const line = (kind: LineKind, a: string, b: string) => { if (!lines.some((l) => l.kind === kind && l.a === a && l.b === b)) lines.push({ id: uid(), kind, a, b }); };
@@ -32,7 +32,7 @@ export function assemble(x: Parts): { score: Score; lost: number; odd: number[] 
   for (const q of x.aTempos) { const e = from({ ...q, any: true }); if (e) e.aTempo = true; }
   for (const s of x.spans) {
     const a = from(s, s.end); if (!a) continue;
-    const pool = onStaff[a.v >> 1].filter((e) => e.start >= a.start && e.start < s.end!);
+    const pool = onStaff[staffOf(a.v)].filter((e) => e.start >= a.start && e.start < s.end!);
     const b = pool.reduce((q, e) => (e.v === a.v && e.start >= q.start ? e : e.start > q.start ? e : q), a);
     line(s.kind, a.id, b.id);
   }

@@ -1,11 +1,12 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useReducer, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useReducer, useRef } from 'preact/hooks';
 import { X } from 'lucide-preact';
 import { store } from '../store';
 
 export function useStore() {
   const [, bump] = useReducer((n: number) => n + 1, 0);
-  useEffect(() => store.subscribe(() => bump(0)), []);
+  // Not useEffect: that waits for the next frame, and scores can finish loading before then without anyone hearing about it.
+  useLayoutEffect(() => store.subscribe(() => bump(0)), []);
   return store;
 }
 export const Mark = () => (

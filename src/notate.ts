@@ -1,5 +1,5 @@
 // Turns the note timeline into written notation for one measure.
-import { PPQ, SMALLEST, at, clefAt, findTies, noteKey, placedLines, beatLen, endOf, isCompound, layerOf, measureLen, staffOf, type Ev, type Clef, type Note, type Score, type Ties, type VoiceId, VOICES } from './model';
+import { PPQ, SMALLEST, at, clefAt, findTies, noteKey, placedLines, beatLen, endOf, isCompound, layerOf, measureLen, staffOf, type Ev, type Clef, type Note, type Score, type Ties, layout, voicesOf } from './model';
 
 export interface Spelled { step: string; alter: number; octave: number }
 export interface Head extends Spelled {
@@ -227,18 +227,19 @@ function coveredBy(evs: Ev[], a: number, b: number): boolean {
 
 export interface MeasureView {
   voices: Item[][]; // indexed by VoiceId
-  clefs: [Clef, Clef]; // at the start of the measure
-  ends: [Clef | null, Clef | null]; // a change to print at the end, for what comes next
+  clefs: Clef[]; // of each staff, at the start of the measure
+  ends: (Clef | null)[]; // a change to print at the end, for what comes next
 }
 
 /** What a measure needs to know about the rest of the piece. */
 export interface Context { ties: Ties; shift: (e: Ev) => number }
 export const OCTAVES: Record<string, number> = { '8va': 1, '15ma': 2, '8vb': -1, '15mb': -2 };
 export function context(s: Score): Context {
-  const oct = placedLines(s).filter((l) => OCTAVES[l.kind]);
+  const oct = placedLines(s).filter((l) => OCTAVES[l.kind]), home = layout(s).map((x) => x.octave);
   return {
     ties: findTies(s.events),
-    shift: !oct.length ? () => 0 : (e) => { const l = oct.find((x) => x.staff === staffOf(e.v) && e.start >= x.start && e.start < x.end); return l ? OCTAVES[l.kind] : 0; },
+    // Guitars, basses and piccolos are written an octave away from where they sound.
+    shift: (e) => { const k = staffOf(e.v), l = oct.find((x) => x.staff === k && e.start >= x.start && e.start < x.end); return (home[k] ?? 0) + (l ? OCTAVES[l.kind] : 0); },
   };
 }
 
@@ -249,17 +250,18 @@ export function notateMeasure(s: Score, m: number, start: number, evs = s.events
   const mid = !compound && len === 1920 ? 960 : 0;
   const meter: Meter = { len, beat, compound, mid };
   const here = evs.filter((e) => e.start < start + len && endOf(e) > start);
-  const voices = VOICES.map((v: VoiceId) =>
-    layoutVoice(here.filter((e) => e.v === v), start, meter, here.filter((e) => e.v === ((v ^ 1) as VoiceId)), layerOf(v) === 1, !!s.showAllRests, ctx.ties, ctx.shift));
+  const staves = layout(s).map((x) => x.i);
+  const voices = voicesOf(s).map((v) =>
+    layoutVoice(here.filter((e) => e.v === v), start, meter, here.filter((e) => e.v === (v ^ 1)), layerOf(v) === 1, !!s.showAllRests, ctx.ties, ctx.shift));
 
   // Spelling and accidentals, per staff, in reading order.
-  for (const staff of [0, 1]) {
+  for (const staff of staves) {
     const state = new Map<string, number>();
     const items = voices.flatMap((x, v) => (staffOf(v) === staff ? x : [])).filter((i) => i.kind === 'note');
     items.sort((a, b) => a.start - b.start);
     for (const it of items) {
       if (it.first && it.ev!.grace) it.grace = it.ev!.grace.notes.map((p) => {
-        const x = spell(p, fifths), k = x.step + x.octave, accidental = (state.get(k) ?? keyAlter(x.step, fifths)) === x.alter ? null : ACC[x.alter];
+        const x = spell(p - 12 * ctx.shift(it.ev!), fifths), k = x.step + x.octave, accidental = (state.get(k) ?? keyAlter(x.step, fifths)) === x.alter ? null : ACC[x.alter];
         if (accidental) state.set(k, x.alter);
         return { step: x.step, octave: x.octave, accidental };
       });
@@ -274,8 +276,8 @@ export function notateMeasure(s: Score, m: number, start: number, evs = s.events
     }
   }
   // Clefs. A change is printed before the next thing written on its staff, or else at the end of the measure.
-  const clefs: MeasureView['clefs'] = [clefAt(s, 0, start), clefAt(s, 1, start)], ends: MeasureView['ends'] = [null, null];
-  for (const staff of [0, 1]) {
+  const clefs: MeasureView['clefs'] = staves.map((x) => clefAt(s, x, start)), ends: MeasureView['ends'] = staves.map(() => null);
+  for (const staff of staves) {
     const items = voices.flatMap((x, v) => (staffOf(v) === staff ? x : [])).sort((a, b) => a.start - b.start);
     let was = clefs[staff];
     for (const it of items) {

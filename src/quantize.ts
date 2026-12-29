@@ -6,7 +6,7 @@
 import { leftHand } from './hands';
 import { PPQ, beatLen, isCompound, measureLen, mergeNotes, uid, type Ev, type VoiceId } from './model';
 
-export interface Played { p: number; on: number; off: number } // seconds
+export interface Played { p: number; on: number; off: number; str?: number } // seconds
 export interface QuantizeOptions {
   num: number;
   den: number;
@@ -177,6 +177,7 @@ export function quantize(played: Played[], o: QuantizeOptions): Guess {
   }
 }
 
+/** voice: where it goes. With splitHands, that is the right hand's staff and the left hand is the staff below. */
 export interface TakeOptions { voice: VoiceId; splitHeld: boolean; splitHands: boolean }
 
 /** Turn a guess into score events at an absolute position. */
@@ -185,14 +186,14 @@ export function toEvents(g: Guess, at: number, t: TakeOptions): Ev[] {
   const push = (v: VoiceId, s: Slot) => lanes.set(v, [...(lanes.get(v) ?? []), s]);
   const left = t.splitHands ? leftHand(g.slots) : null;
   for (const s of g.slots) {
-    const hands: [VoiceId, Played[]][] = left
-      ? [[0, s.notes.filter((n) => !left.has(n))], [2, s.notes.filter((n) => left.has(n))]]
+    const right = t.voice & ~1, hands: [VoiceId, Played[]][] = left
+      ? [[right, s.notes.filter((n) => !left.has(n))], [right + 2, s.notes.filter((n) => left.has(n))]]
       : [[t.voice, s.notes]];
     for (const [v, notes] of hands) if (notes.length) push(v, { ...s, notes });
   }
   const out: Ev[] = [];
   const emit = (v: VoiceId, start: number, dur: number, notes: Played[]) =>
-    out.push({ id: uid(), v, start: at + start, dur, notes: mergeNotes([], notes.map((n) => ({ p: n.p }))) });
+    out.push({ id: uid(), v, start: at + start, dur, notes: mergeNotes([], notes.map((n) => ({ p: n.p, ...(n.str === undefined ? {} : { str: n.str }) }))) });
 
   for (const [v, slots] of lanes) {
     // When hands are split, each fills the time until its own next note.
@@ -202,7 +203,7 @@ export function toEvents(g: Guess, at: number, t: TakeOptions): Ev[] {
       return { ...s, dur: heldTo(s, next) };
     });
     if (!t.splitHeld) { for (const s of lane) emit(v, s.start, s.dur, s.notes); continue; }
-    const second = (v | 1) as VoiceId, first = (v & 2) as VoiceId;
+    const second = v | 1, first = v & ~1;
     let busy = 0;
     const heldEvents: { start: number; dur: number; notes: Played[] }[] = [];
     lane.forEach((s, i) => {

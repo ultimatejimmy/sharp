@@ -1,21 +1,23 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { ArrowLeft, Cable, ClipboardPaste, Copy, FileMusic, Minus, Pause, Play, Plus, Redo2, Settings, Share, Undo2 } from 'lucide-preact';
+import { ArrowLeft, Cable, ClipboardPaste, Copy, FileMusic, Pause, Play, Plus, Redo2, Settings, Share, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
+import { store } from '../store';
 import { ScoreView } from '../render';
-import { staffOf, noteKey, type VoiceId } from '../model';
+import { noteKey, onlyPart, partName, partsOf } from '../model';
 import { toMidi } from '../export/midi';
 import { toMusicXML } from '../export/musicxml';
 import { Sheet, Switch, KeySelect, TempoField, TimeSelect, useStore } from './parts';
 import { Dock } from './Dock';
+import { Instruments } from './Instruments';
 import { Keys } from './Keys';
 import { SettingsSheet } from './SettingsSheet';
 import { download, safeName } from './files';
 
 const MIDI_TEXT = { on: 'Connected', none: 'Plug in keyboard', off: 'Connect keyboard', denied: 'Keyboard blocked', unsupported: 'No keyboard support' };
-type Panel = 'measure' | 'share' | 'settings' | null;
+type Panel = 'measure' | 'share' | 'settings' | 'parts' | null;
 
 export function Editor() {
   const s = useStore(), score = s.score!;
-  const [panel, setPanel] = useState<Panel>(null), [printing, setPrinting] = useState(false);
+  const [panel, setPanel] = useState<Panel>(null), [printing, setPrinting] = useState(false), [only, setOnly] = useState(-1);
   const { m, bpm } = s.here();
 
   useEffect(() => {
@@ -54,11 +56,12 @@ export function Editor() {
     return () => window.removeEventListener('keydown', key);
   }, []);
 
+  const part = only < partsOf(score).length && partsOf(score).length > 1 ? only : -1;
   const print = () => {
     setPanel(null); setPrinting(true); s.halt();
     const done = () => { setPrinting(false); window.removeEventListener('afterprint', done); };
     window.addEventListener('afterprint', done);
-    const old = document.title; document.title = safeName(score.title);
+    const old = document.title; document.title = safeName(score.title + (part >= 0 ? ` (${partName(score, part)})` : ''));
     setTimeout(() => { window.print(); document.title = old; }, 250);
   };
   const pct = Math.round(s.speed * 100);
@@ -72,19 +75,25 @@ export function Editor() {
         <button class="icon" aria-label="Copy" title="Copy the selected notes" onClick={() => s.copy()}><Copy /></button>
         <button class="icon" aria-label="Paste" title="Paste at the marker" onClick={() => s.paste()}><ClipboardPaste /></button>
         <button class="btn play" onClick={() => s.togglePlay()}>{s.playing ? <Pause /> : <Play />}<span>{s.playing ? 'Stop' : 'Play'}</span></button>
-        <select class="speed" aria-label="Playback speed" value={pct} onChange={(e) => { s.speed = +e.currentTarget.value / 100; if (s.playing) s.halt(); s.emit(); }}>{[50, 60, 75, 90, 100, 125].map((x) => <option key={x} value={x}>{x}%</option>)}</select>
+        <select class="speed" aria-label="Playback speed" value={pct} onChange={(e) => { s.speed = +e.currentTarget.value / 100; if (s.playing) s.halt(); s.emit(); }}>{[50, 60, 75, 90, 100, 125].map((x) => <option key={x} value={x}>Speed {x}%</option>)}</select>
         <button class="btn" title="Tempo, time signature and key" onClick={() => setPanel('measure')}>Tempo ♩ = {bpm}<span class="soft">measure {m + 1}</span></button>
         <button class={'btn midi ' + s.midi} aria-label={MIDI_TEXT[s.midi]} onClick={() => { if (s.midi === 'on') s.say(`${s.midiName || 'Keyboard'} is connected.`); else { void s.connect().then(() => { if (s.midi === 'denied') s.say('Keyboard access is blocked. Allow MIDI in this site’s settings in Chrome.'); if (s.midi === 'unsupported') s.say('This browser cannot read keyboards. Use Chrome or Edge.'); }); } }}><Cable /><span>{MIDI_TEXT[s.midi]}</span></button>
         <button class="icon" aria-label="Print or export" onClick={() => setPanel('share')}><Share /></button>
         <button class="icon" aria-label="Settings" onClick={() => setPanel('settings')}><Settings /></button>
       </header>
-      <Page printing={printing} />
-      <div class="zoom"><button class="icon" aria-label="Smaller music" onClick={() => s.change({ zoom: Math.max(0.6, +(s.set.zoom - 0.15).toFixed(2)) })}><Minus /></button><button class="icon" aria-label="Bigger music" onClick={() => s.change({ zoom: Math.min(2.2, +(s.set.zoom + 0.15).toFixed(2)) })}><Plus /></button></div>
-      <div class="dock"><Dock openTempo={() => setPanel('measure')} />{s.set.piano && <Keys />}</div>
+      <Page printing={printing} only={part} />
+      <div class="zoom">
+        {s.set.zoom !== 1.15 && <button class="btn" onClick={() => s.setZoom(1.15)}>Normal size</button>}
+        <button class="icon" aria-label="Smaller music" title="Smaller music" disabled={s.set.zoom <= 0.6} onClick={() => s.setZoom(s.set.zoom - 0.15)}><ZoomOut /></button>
+        <button class="icon" aria-label="Bigger music" title="Bigger music" disabled={s.set.zoom >= 2.2} onClick={() => s.setZoom(s.set.zoom + 0.15)}><ZoomIn /></button>
+      </div>
+      <div class="dock"><Dock openTempo={() => setPanel('measure')} openParts={() => setPanel('parts')} />{s.set.piano && <Keys />}</div>
       {panel === 'settings' && <SettingsSheet onClose={() => setPanel(null)} />}
+      {panel === 'parts' && <Instruments onClose={() => setPanel(null)} />}
       {panel === 'measure' && <MeasureSheet m={m} onClose={() => setPanel(null)} />}
       {panel === 'share' && <Sheet title="Print or export" onClose={() => setPanel(null)}>
         <label class="stack">Composer or movie<input value={score.composer} onChange={(e) => s.retitle({ composer: e.currentTarget.value })} /></label>
+        {partsOf(score).length > 1 && <label class="field">Print<select aria-label="Print" value={part} onChange={(e) => setOnly(+e.currentTarget.value)}><option value={-1}>All instruments</option>{partsOf(score).map((_, i) => <option key={i} value={i}>Only {partName(score, i)}</option>)}</select></label>}
         <div class="choicebtns">
           <button class="btn" onClick={print}><FileMusic />Print or save as PDF</button>
           <button class="btn" onClick={() => download(safeName(score.title) + '.musicxml', toMusicXML(score), 'application/vnd.recordare.musicxml+xml')}><FileMusic />MusicXML<small>Opens in MuseScore, flat.io and others</small></button>
@@ -106,7 +115,7 @@ function MeasureSheet({ m, onClose }: { m: number; onClose: () => void }) {
       <div class="links">
         <button class="btn" onClick={() => s.measure('insert', m)}>Insert a measure here</button>
         <button class="btn danger" onClick={() => s.measure('delete', m)}>Delete measure {m + 1}</button>
-        <button class="btn" onClick={() => s.measure('append', m)}>Add 4 measures at the end</button>
+        <button class="btn" onClick={() => s.measure('append', m, 4)}>Add 4 measures at the end</button>
         <button class="btn" onClick={() => { s.selectAll(); onClose(); }}>Select every note</button>
       </div>
       <Switch on={!!s.score!.showAllRests} set={() => s.toggleRests()}>Show rests in voices that aren't playing</Switch>
@@ -114,8 +123,9 @@ function MeasureSheet({ m, onClose }: { m: number; onClose: () => void }) {
   );
 }
 
-function Page({ printing }: { printing: boolean }) {
-  const s = useStore(), score = s.score!;
+/** only: print just this instrument. */
+function Page({ printing, only }: { printing: boolean; only: number }) {
+  const s = useStore(), score = s.score!, single = printing && only >= 0;
   const scroller = useRef<HTMLDivElement>(null), host = useRef<HTMLDivElement>(null), view = useRef<ScoreView | undefined>(undefined);
   const [width, setWidth] = useState(0), paintRef = useRef(() => {});
   useLayoutEffect(() => {
@@ -126,13 +136,52 @@ function Page({ printing }: { printing: boolean }) {
   }, []);
 
   const zoom = printing ? 1 : s.set.zoom;
-  useLayoutEffect(() => { if (width) view.current!.render(score, zoom, s.cursor, printing ? 980 : undefined); }, [score, width, zoom, printing]);
+  // Changing the size keeps the measure in the middle of the screen where it was.
+  const drawn = useRef(zoom);
+  const middle = () => { const b = scroller.current!.getBoundingClientRect(), y = pinch.current?.y ?? b.top + b.height / 2, h = view.current!.hit(b.left + b.width / 2, y); return h && { m: h.m, top: view.current!.topOf(h.m)!, y }; };
+  useLayoutEffect(() => {
+    if (!width) return;
+    const was = drawn.current !== zoom && !printing ? middle() : null, by = zoom / drawn.current; drawn.current = zoom;
+    host.current!.style.transform = '';
+    view.current!.render(single ? onlyPart(score, only) : score, zoom, s.cursor, printing ? 980 : undefined);
+    const top = was && view.current!.topOf(was.m);
+    if (was && top != null) scroller.current!.scrollTop += top - (was.y - (was.y - was.top) * by);
+  }, [score, width, zoom, printing, single, only]);
+
+  // Two fingers, or Ctrl and the wheel (also what a touchpad pinch sends), change the size of the music.
+  const pinch = useRef<{ d: number; y: number; r: number } | null>(null);
+  useEffect(() => {
+    const box = scroller.current!, music = host.current!;
+    const gap = (e: TouchEvent) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    const start = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      e.preventDefault(); if (press.current) { clearTimeout(press.current.timer); press.current = null; }
+      const y = (e.touches[0].clientY + e.touches[1].clientY) / 2, r = music.getBoundingClientRect();
+      pinch.current = { d: Math.max(20, gap(e)), y, r: 1 };
+      music.style.transformOrigin = `${(e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left}px ${y - r.top}px`;
+    };
+    const move = (e: TouchEvent) => {
+      const p = pinch.current; if (!p || e.touches.length !== 2) return;
+      if (e.cancelable) e.preventDefault();
+      p.r = Math.min(2.2 / store.set.zoom, Math.max(0.6 / store.set.zoom, gap(e) / p.d));
+      music.style.transform = `scale(${p.r})`;
+    };
+    const end = () => {
+      const p = pinch.current; if (!p) return;
+      music.style.transform = ''; store.setZoom(store.set.zoom * p.r);
+      setTimeout(() => { pinch.current = null; });
+    };
+    const wheel = (e: WheelEvent) => { if (e.ctrlKey) { e.preventDefault(); store.setZoom(store.set.zoom * Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) / 300)); } };
+    const on = { passive: false };
+    box.addEventListener('touchstart', start, on); box.addEventListener('touchmove', move, on); box.addEventListener('touchend', end); box.addEventListener('touchcancel', end); box.addEventListener('wheel', wheel, on);
+    return () => { box.removeEventListener('touchstart', start); box.removeEventListener('touchmove', move); box.removeEventListener('touchend', end); box.removeEventListener('touchcancel', end); box.removeEventListener('wheel', wheel); };
+  }, []);
 
   const lastTop = useRef('');
   const paint = () => {
     if (!view.current || printing) return;
     const play = s.playing && s.playhead !== null;
-    const caret = view.current.overlay({ cursor: play ? s.playhead : s.sel.size ? null : s.cursor, staff: play || s.hands ? null : staffOf(s.voice), sel: s.sel, fresh: s.review?.ids, playhead: play });
+    const caret = view.current.overlay({ cursor: play ? s.playhead : s.sel.size ? null : s.cursor, staves: play ? null : s.reach, sel: s.sel, fresh: s.review?.ids, playhead: play });
     if (!caret) return;
     // Follow the music, but only when the line changes.
     const box = scroller.current!, r = caret.getBoundingClientRect(), b = box.getBoundingClientRect();
@@ -146,7 +195,7 @@ function Page({ printing }: { printing: boolean }) {
 
   const press = useRef<{ x: number; y: number; timer: number; long: boolean; t: number } | null>(null), lastTap = useRef(0);
   const down = (e: PointerEvent) => {
-    if (e.button) return;
+    if (e.button || pinch.current) return;
     const { clientX: x, clientY: y } = e;
     const p = { x, y, long: false, t: performance.now(), timer: window.setTimeout(() => {
       p.long = true;
@@ -170,18 +219,20 @@ function Page({ printing }: { printing: boolean }) {
       if (s.multi || e.ctrlKey || e.metaKey) { const n = new Set(s.sel); if (!n.delete(k)) n.add(k); s.select(n); }
       else s.select(new Set([k]));
       if (!s.sel.size) return;
-      s.cursor = score.events.find((x) => x.id === h.head!.id)!.start; s.voice = h.head.v; s.emit(); // Both stays on
+      s.cursor = score.events.find((x) => x.id === h.head!.id)!.start; s.voice = h.head.v; s.hands &&= s.staff.n > 1; s.emit(); // Both stays on
     } else {
       s.sel = new Set();
-      if (!s.hands && staffOf(s.voice) !== h.staff) s.voice = (h.staff * 2) as VoiceId;
+      const [a, b] = s.reach;
+      if (h.staff < a || h.staff > b) { s.voice = h.staff * 2; s.hands &&= s.staff.n > 1; }
       s.moveCursor(h.tick);
     }
   };
   return (
     <div class={'scroller' + (printing ? ' printing' : '')} ref={scroller}>
       <div class="paper">
-        <div class="heading"><h1>{score.title}</h1>{score.composer && <p>{score.composer}</p>}</div>
+        <div class="heading"><h1>{score.title}</h1>{single && <p><strong>{partName(score, only)}</strong></p>}{score.composer && <p>{score.composer}</p>}</div>
         <div class="music" ref={host} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { if (press.current) clearTimeout(press.current.timer); press.current = null; }} onContextMenu={(e) => e.preventDefault()} />
+        {!printing && <div class="more">{[1, 4].map((n) => <button key={n} class="btn" onClick={() => s.measure('append', 0, n)}><Plus />{n === 1 ? 'Add a measure' : `Add ${n} measures`}</button>)}</div>}
       </div>
     </div>
   );

@@ -5,12 +5,14 @@
 // derived from that timeline and never written back to it. That is what
 // guarantees that editing one note cannot alter the rhythm of another.
 
+import { TUNINGS, instrument, type Clef, type Instrument } from './instruments';
+export type { Clef } from './instruments';
+
 export const PPQ = 480;
 export const SMALLEST = 30; // 64th note
 
-/** 0 = right hand voice 1, 1 = right hand voice 2, 2 = left 1, 3 = left 2 */
-export type VoiceId = 0 | 1 | 2 | 3;
-export const VOICES: VoiceId[] = [0, 1, 2, 3];
+/** Two voices per staff, counting staves from the top of the page: on a piano 0 and 1 are the right hand, 2 and 3 the left. */
+export type VoiceId = number;
 export const staffOf = (v: number) => v >> 1;
 export const layerOf = (v: number) => v & 1;
 
@@ -19,6 +21,7 @@ export interface Note {
   color?: string;
   flip?: boolean; // use the other enharmonic spelling
   tie?: boolean; // held into the same pitch right after it
+  str?: number; // the string it must be played on, 0 = top line of the tab
 }
 export interface Ev {
   id: string;
@@ -49,9 +52,10 @@ export interface Sign { m: number; kind: SignKind; n?: number; to?: number }
 export interface TimeSig { m: number; num: number; den: number }
 export interface KeySig { m: number; fifths: number }
 export interface Tempo { m: number; bpm: number } // quarter notes per minute
-export type Clef = 'treble' | 'bass';
-/** From tick t on, this hand is written in this clef. Kept in ticks so it stays with the notes. */
-export interface ClefChange { t: number; staff: 0 | 1; clef: Clef }
+/** From tick t on, this staff is written in this clef. Kept in ticks so it stays with the notes. */
+export interface ClefChange { t: number; staff: number; clef: Clef }
+/** One instrument in the score. staves: when it has more or fewer than usual, like an organ without pedals. */
+export interface Part { inst: string; name?: string; staves?: number; tab?: boolean; tuning?: string; level?: number }
 export interface Score {
   format: 1;
   id: string;
@@ -64,10 +68,92 @@ export interface Score {
   events: Ev[];
   lines?: Line[];
   signs?: Sign[];
-  clefs?: ClefChange[]; // sorted; none means treble over bass throughout
+  clefs?: ClefChange[]; // sorted; none means every staff keeps its usual clef
+  parts?: Part[]; // top to bottom; none means one piano
   showAllRests?: boolean;
   created: number;
   updated: number;
+}
+
+// ------------------------------------------------------------- instruments ---
+
+/** One staff on the page. i counts from the top of the page, k from the top of its instrument, which has n staves from first on. */
+export interface Staff { i: number; k: number; n: number; first: number; pi: number; part: Part; inst: Instrument; clef: Clef; octave: number; label: string }
+const PIANO: Part[] = [{ inst: 'piano' }];
+export const partsOf = (s: Pick<Score, 'parts'>): Part[] => (s.parts?.length ? s.parts : PIANO);
+export const MAX_STAVES = 32;
+/** The open strings, as tuned, from the top line of the tab down. */
+export function stringsOf(p: Part): number[] | undefined {
+  const usual = instrument(p.inst).strings;
+  return usual?.length === 6 && p.tuning ? TUNINGS[p.tuning]?.strings ?? usual : usual;
+}
+const layouts = new WeakMap<Part[], Staff[]>();
+/** Every staff in the score, top to bottom. */
+export function layout(s: Pick<Score, 'parts'>): Staff[] {
+  const parts = partsOf(s), old = layouts.get(parts); if (old) return old;
+  const out: Staff[] = [];
+  parts.forEach((part, pi) => {
+    const inst = instrument(part.inst), n = part.staves ?? inst.staves.length, first = out.length;
+    for (let k = 0; k < n; k++) {
+      const d = inst.staves[k] ?? { clef: 'bass' as const, octave: 0, label: '' };
+      out.push({ i: first + k, k, n, first, pi, part, inst, clef: d.clef, octave: d.octave, label: d.label || (n > 1 ? `Staff ${k + 1}` : '') });
+    }
+  });
+  layouts.set(parts, out);
+  return out;
+}
+export const staffInfo = (s: Pick<Score, 'parts'>, staff: number): Staff => layout(s)[staff] ?? layout(s)[0];
+export const voicesOf = (s: Pick<Score, 'parts'>): VoiceId[] => layout(s).flatMap((x) => [x.i * 2, x.i * 2 + 1]);
+/** What an instrument is called in this score. Two violins become Violin 1 and Violin 2. */
+export function partName(s: Pick<Score, 'parts'>, pi: number, short = false): string {
+  const parts = partsOf(s), p = parts[pi], inst = instrument(p.inst);
+  if (p.name) return short && p.name.length > 9 ? p.name.slice(0, 8).trim() + '.' : p.name;
+  const same = parts.flatMap((x, i) => (x.inst === p.inst && !x.name ? [i] : [])), base = short ? inst.short : inst.name;
+  return same.length > 1 ? `${base} ${same.indexOf(pi) + 1}` : base;
+}
+/** A single ordinary piano is stored the way it always was. */
+export const plainParts = (parts: Part[]): Part[] | undefined => (parts.length === 1 && parts[0].inst === 'piano' && Object.keys(parts[0]).every((k) => k === 'inst') ? undefined : parts);
+
+/** Swap in a new list of instruments. from[i] is where the new list's staff i comes from; staves nothing comes from start empty. */
+function rearrange(s: Score, parts: Part[], from: (number | null)[]): Score {
+  const to = new Map(from.flatMap((x, i) => (x === null ? [] : [[x, i] as const])));
+  const next: Score = { ...s, parts: plainParts(parts) };
+  if (!next.parts) delete next.parts;
+  const events = s.events.flatMap((e) => { const n = to.get(staffOf(e.v)); return n === undefined ? [] : [n === staffOf(e.v) ? e : { ...e, v: n * 2 + layerOf(e.v) }]; });
+  next.clefs = s.clefs && tidyClefs(s.clefs.flatMap((c) => { const n = to.get(c.staff); return n === undefined ? [] : [{ ...c, staff: n }]; }), next);
+  return withEvents(next, events);
+}
+const range = (a: number, n: number) => Array.from({ length: n }, (_, i) => a + i);
+const stavesOf = (s: Pick<Score, 'parts'>, pi: number) => layout(s).filter((x) => x.pi === pi).map((x) => x.i);
+export function addPart(s: Score, p: Part): Score {
+  const parts = [...partsOf(s), p], n = layout(s).length;
+  return rearrange(s, parts, [...range(0, n), ...range(0, layout({ parts }).length - n).map(() => null)]);
+}
+export function removePart(s: Score, pi: number): Score {
+  return rearrange(s, partsOf(s).filter((_, i) => i !== pi), layout(s).filter((x) => x.pi !== pi).map((x) => x.i));
+}
+export function movePart(s: Score, pi: number, to: number): Score {
+  const order = range(0, partsOf(s).length).filter((i) => i !== pi); order.splice(to, 0, pi);
+  return rearrange(s, order.map((i) => partsOf(s)[i]), order.flatMap((i) => stavesOf(s, i)));
+}
+/** Change an instrument, or how many staves it has. Staves with music on them are never dropped. */
+export function changePart(s: Score, pi: number, p: Part): Score {
+  const own = stavesOf(s, pi), full = own.reduce((n, i, k) => (s.events.some((e) => staffOf(e.v) === i) ? k + 1 : n), 0);
+  const want = p.staves ?? instrument(p.inst).staves.length, n = Math.max(want, full), usual = n === instrument(p.inst).staves.length;
+  const { staves: _, ...rest } = p, part: Part = usual ? rest : { ...rest, staves: n };
+  if (!instrument(p.inst).strings) delete part.tab;
+  const parts = partsOf(s).map((x, i) => (i === pi ? part : x));
+  return rearrange(s, parts, parts.flatMap((_, i) => (i === pi ? range(0, n).map((k) => own[k] ?? null) : stavesOf(s, i))));
+}
+/** The same score with only one of its instruments, for printing a part. */
+export function onlyPart(s: Score, pi: number): Score {
+  const own = stavesOf(s, pi), one = rearrange(s, [{ ...partsOf(s)[pi], name: partName(s, pi) }], own);
+  return { ...one, measures: s.measures };
+}
+/** Notes this instrument cannot play, as selection keys. */
+export function outOfRange(s: Score, pi: number): string[] {
+  const own = new Set(stavesOf(s, pi)), part = partsOf(s)[pi], open = stringsOf(part), [usual, hi] = instrument(part.inst).range, lo = open ? Math.min(...open) : usual;
+  return s.events.flatMap((e) => (own.has(staffOf(e.v)) ? e.notes.filter((n) => n.p < lo || n.p > hi).map((n) => noteKey(e.id, n.p)) : []));
 }
 
 let counter = 0;
@@ -86,6 +172,7 @@ export function newScore(p: Partial<Score> & { num?: number; den?: number; fifth
     keys: [{ m: 0, fifths: p.fifths ?? 0 }],
     tempos: [{ m: 0, bpm: p.bpm ?? 100 }],
     events: [],
+    ...(p.parts && plainParts(p.parts) ? { parts: p.parts } : {}),
     created: now,
     updated: now,
   };
@@ -190,7 +277,7 @@ export function clearRange(s: Score, v: VoiceId, from: number, to: number): Scor
 /** Put events in the score, replacing only what they cover in their own voice. */
 export function placeEvents(s: Score, evs: Ev[]): Score {
   let out = s;
-  for (const v of VOICES) {
+  for (const v of new Set(evs.map((e) => e.v))) {
     const mine = evs.filter((e) => e.v === v);
     if (!mine.length) continue;
     const from = Math.min(...mine.map((e) => e.start));
@@ -212,29 +299,28 @@ export function mergeNotes(a: Note[], b: Note[]): Note[] {
 
 // ------------------------------------------------------------------ clefs ---
 
-export const homeClef = (staff: number): Clef => (staff ? 'bass' : 'treble');
-/** The clef a hand is written in at a tick. */
-export function clefAt(s: Pick<Score, 'clefs'>, staff: number, t: number): Clef {
-  let r = homeClef(staff);
+/** The clef a staff is written in at a tick. */
+export function clefAt(s: Pick<Score, 'clefs' | 'parts'>, staff: number, t: number): Clef {
+  let r = staffInfo(s, staff).clef;
   for (const c of s.clefs ?? []) if (c.staff === staff && c.t <= t) r = c.clef;
   return r;
 }
 /** Sort, and drop changes that change nothing. Of two at one moment, the later in the list wins. */
-export function tidyClefs(list: ClefChange[]): ClefChange[] | undefined {
+export function tidyClefs(list: ClefChange[], s: Pick<Score, 'parts'>): ClefChange[] | undefined {
   const out: ClefChange[] = [];
-  for (const staff of [0, 1] as const) {
+  for (const { i: staff, clef: home } of layout(s)) {
     const at = new Map(list.filter((c) => c.staff === staff).map((c) => [c.t, c]));
-    let now = homeClef(staff);
+    let now = home;
     for (const c of [...at.values()].sort((a, b) => a.t - b.t)) if (c.clef !== now) { out.push(c); now = c.clef; }
   }
   return out.length ? out.sort((a, b) => a.t - b.t || a.staff - b.staff) : undefined;
 }
-/** Write a hand in this clef from one tick to another, or until its next clef change. */
-export function setClef(s: Score, staff: 0 | 1, from: number, to: number | null, clef: Clef): Score {
+/** Write a staff in this clef from one tick to another, or until its next clef change. */
+export function setClef(s: Score, staff: number, from: number, to: number | null, clef: Clef): Score {
   const list = s.clefs ?? [], end = to ?? from + 1;
   const kept = list.filter((c) => c.staff !== staff || c.t < from || c.t >= end);
   const back: ClefChange[] = to === null ? [] : [{ t: to, staff, clef: clefAt(s, staff, to) }];
-  return { ...s, clefs: tidyClefs([...kept, { t: from, staff, clef }, ...back]) };
+  return { ...s, clefs: tidyClefs([...kept, { t: from, staff, clef }, ...back], s) };
 }
 
 // ---------------------------------------------------------------- lengths ---
@@ -305,7 +391,7 @@ export function scaleTime(s: Score, ids: Set<string>, factor: number, shift: boo
   if (!picked.length) return s;
   if (factor < 1 && picked.some((e) => e.dur * factor < SMALLEST || !Number.isInteger(e.dur * factor))) return null;
   const s0 = Math.min(...picked.map((e) => e.start));
-  for (const v of VOICES) {
+  for (const v of new Set(picked.map((e) => e.v))) {
     const mine = picked.filter((e) => e.v === v);
     if (!mine.length) continue;
     const ch = new Map(mine.map((e) => [e.id, { start: s0 + (e.start - s0) * factor, dur: e.dur * factor }]));
@@ -367,19 +453,19 @@ export function moveToVoice(s: Score, sel: Sel, v: VoiceId): { score: Score; sel
   return { score: withEvents(s, out.events), sel: next };
 }
 
-/** Move the selected notes to the other clef, using its free voice if one is taken. */
-export function moveToStaff(s: Score, sel: Sel, staff: 0 | 1): { score: Score; sel: Sel } | null {
+/** Move the selected notes to another staff, using its free voice if one is taken. */
+export function moveToStaff(s: Score, sel: Sel, staff: number): { score: Score; sel: Sel } | null {
   let out = s;
   const next: Sel = new Set();
   const voiceOf = new Map(s.events.map((e) => [e.id, e.v]));
   const from = (k: string) => voiceOf.get(k.slice(0, k.lastIndexOf(':')));
   for (const k of sel) if (staffOf(from(k) ?? 0) === staff) next.add(k);
-  for (const v of VOICES) {
+  for (const v of voicesOf(s)) {
     if (staffOf(v) === staff) continue;
     const mine = new Set([...sel].filter((k) => from(k) === v));
     if (!mine.size) continue;
-    const to = (v ^ 2) as VoiceId;
-    const r = moveToVoice(out, mine, to) ?? moveToVoice(out, mine, (to ^ 1) as VoiceId);
+    const to = staff * 2 + layerOf(v);
+    const r = moveToVoice(out, mine, to) ?? moveToVoice(out, mine, to ^ 1);
     if (!r) return null;
     out = r.score;
     for (const k of r.sel) next.add(k);
@@ -435,7 +521,7 @@ export function deleteMeasure(s: Score, m: number): Score {
     return [...byM.values()].sort((x, y) => x.m - y.m);
   };
   // The clef in force after the deleted measure stays in force.
-  const clefs = s.clefs && tidyClefs(s.clefs.map((c) => (c.t <= a ? c : { ...c, t: Math.max(a, c.t - (b - a)) })));
+  const clefs = s.clefs && tidyClefs(s.clefs.map((c) => (c.t <= a ? c : { ...c, t: Math.max(a, c.t - (b - a)) })), s);
   return withEvents({ ...s, clefs, ...moveSigns(s, (x) => (x === m ? null : x > m ? x - 1 : x)), measures: s.measures - 1, times: drop(s.times), keys: drop(s.keys), tempos: drop(s.tempos) }, events);
 }
 
@@ -504,8 +590,9 @@ const FAMILY: LineKind[][] = [['slur'], ['cresc', 'dim'], ['pedal'], ['8va', '15
 export function toggleLine(s: Score, a: Ev, b: Ev, kind: LineKind): Score {
   const family = FAMILY.find((f) => f.includes(kind))!;
   const placed = placedLines(s), end = endOf(b);
-  const anywhere = family[0] === 'pedal' || family[0] === 'rit'; // these belong to the whole piano
-  const hits = placed.filter((l) => family.includes(l.kind) && (anywhere || l.staff === staffOf(a.v)) && l.start < end && l.end > a.start);
+  // Tempo belongs to everyone, and a pedal to the whole instrument.
+  const together = (x: number) => family[0] === 'rit' || x === staffOf(a.v) || (family[0] === 'pedal' && staffInfo(s, x).pi === staffInfo(s, staffOf(a.v)).pi);
+  const hits = placed.filter((l) => family.includes(l.kind) && together(l.staff) && l.start < end && l.end > a.start);
   const same = hits.find((l) => l.kind === kind && l.start === a.start && l.end === end && (kind !== 'slur' || l.from.v === a.v));
   if (same) return { ...s, lines: s.lines!.filter((l) => l.id !== same.id) };
   // Slurs may nest and overlap; the others replace what was there.

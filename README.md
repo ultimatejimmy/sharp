@@ -6,12 +6,15 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 - **Play it in:** play a phrase at any speed and pause. Sharp guesses the rhythm; one tap makes the whole phrase shorter, longer, or exactly 1, 2 or 4 measures. An optional click gives a count-in.
 - **Note by note:** pick a length, press keys.
 - **Both hands at once:** choose Both and Sharp sorts the notes onto the two staves, or move any notes between hands afterwards.
+- **Instruments:** about fifty, alone or together in one score. Pipe organ has a pedal staff, guitars and other fretted instruments have tab (with alternate tunings for guitar) and an on-screen fretboard. Print all the instruments or just one.
 - **Two voices per hand**, with no rests shown for a voice that isn't playing.
 - **Notation:** down to 64ths, ties, triplets, duplets, quintuplets, grace notes, articulations, ornaments, dynamics, slurs, hairpins, pedal, 8va and 15ma, rit. and accel., repeats, endings, D.C., D.S. and codas. All of it plays back and exports.
-- **Clef changes** for either hand, for a few notes or from a point onward.
+- **Clef changes** (treble, bass, alto) on any staff, for a few notes or from a point onward.
 - **Tempo, key and time signature** anywhere, note colors, copy and paste, undo.
-- **Import** PDFs exported from flat.io, MuseScore and similar apps (real notation, not scans), plus MusicXML and MIDI. It tells you which measures to double-check.
+- **Import** PDFs exported from flat.io, MuseScore and similar apps (real notation, not scans), plus MusicXML and MIDI, with all their instruments. It tells you which measures to double-check.
 - **Export** to PDF (through Print), MusicXML and MIDI.
+
+Not there yet: drums and other unpitched percussion, chord symbols, guitar bends and slides. Clarinet, saxophone, trumpet and other transposing instruments are written at the pitch they sound.
 
 Scores are stored on the device. Use "Back up all" to move them.
 
@@ -20,6 +23,8 @@ Scores are stored on the device. Use "Back up all" to move them.
 Notes live on a plain timeline (`src/model.ts`). Written notation is worked out from that timeline each time (`src/notate.ts`) and never stored, so editing one note cannot change the length of another. The rhythm guesser is `src/quantize.ts`. `src/perform.ts` turns the written score into what is heard, taking repeats and shaping dynamics, for both playback and MIDI export.
 
 Import is in `src/import`: `pdf.ts` pulls shapes and characters out of the file, `glyphs.ts` names the music symbols, `page.ts` works out staves, chords and symbols from their positions, `timing.ts` finds the rhythm that makes each measure add up, and `assemble.ts` builds the score.
+
+Instruments are listed in `src/instruments.ts`. A score has a list of parts, and `layout()` in `src/model.ts` turns that into staves. `src/tab.ts` picks strings and frets. Sounds in `public/sounds` are small files of looped recordings, fetched the first time an instrument is used and kept for offline use.
 
 ## Development
 
@@ -33,4 +38,4 @@ GitHub Pages serves the `docs/` folder, so commit it after building.
 
 ## Credits
 
-Piano: Salamander Grand Piano V3 by Alexander Holm, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Notation: [VexFlow](https://github.com/vexflow/vexflow) (MIT).
+Piano: Salamander Grand Piano V3 by Alexander Holm, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Other instruments: MuseScore_General by S. Christian Collins, FluidR3Mono by Michael Cowgill and FluidR3 by Frank Wen (MIT; full notice in [`public/sounds/LICENSE.txt`](public/sounds/LICENSE.txt)). Notation: [VexFlow](https://github.com/vexflow/vexflow) (MIT).

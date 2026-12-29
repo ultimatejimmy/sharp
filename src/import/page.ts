@@ -1,7 +1,8 @@
 // Reads sheet music from a PDF that holds real shapes (flat.io, MuseScore and most
 // notation apps), as opposed to a scan. It goes from positions on the page to music:
 // staves, measures, chords, lengths, and then who starts when.
-import { DYNS, PPQ, measureLen, uid, type ClefChange, type Dyn, type KeySig, type LineKind, type Mark, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
+import { guessInstrument, instrument } from '../instruments';
+import { DYNS, PPQ, layout, measureLen, partName, uid, type ClefChange, type Dyn, type KeySig, type LineKind, type Mark, type Part, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
 import { keyAlter } from '../notate';
 import { assemble, isATempo, jumpFrom, lineFrom, written, type Imported, type Mark0, type Span0 } from './assemble';
 import { BY_CODE, recognise } from './glyphs';
@@ -77,17 +78,23 @@ function findStaves(shapes: Shape[]): { staves: Staff[]; sp: number } {
   return { staves, sp: gaps.length ? median(gaps) : 0 };
 }
 
-export function fromPages(pages: Page[], name = ''): Imported {
+/** few: the lines do not all have the same staves, so only follow the piano (or the top ones). */
+export function fromPages(pages: Page[], name = '', few = false): Imported {
   const systems: Sys[] = [], odd = new Set<number>(), strange = new Set<number>(), notes: string[] = [];
-  let title = '', composer = '', sp = 0, time = { num: 4, den: 4 }, fifths = 0, clef: number[] = [], m = 0, base = 0, dropped = 0, uses: number[] | null = null, extra = false, shown: number | null = null;
+  let forOrgan = false, title = '', composer = '', sp = 0, time = { num: 4, den: 4 }, fifths = 0, clef: number[] = [], m = 0, base = 0, dropped = 0, uses: number[] | null = null, extra = false, shown: number | null = null;
   const miscount: number[] = [];
   const clefAt: number[] = [];
   const times: TimeSig[] = [], keys: KeySig[] = [], tempos: Tempo[] = [], signs: Sign[] = [], own: number[] = [], clefs: ClefChange[] = [];
-  let oddClef = false;
+  let oddClef = false, uneven = false;
+  /** The instruments, as rows of the page and the name printed beside them; and which clefs carry a little 8. */
+  let groups0: { rows: number[]; name: string }[] = [];
+  const eighth = new Map<number, number>();
   const dyns: (Mark0 & { dyn: Dyn })[] = [], spans: (Span0 & { row: number })[] = [], aTempos: Mark0[] = [], slurs: { a: string; b: string }[] = [];
   const open = new Map<string, Span0 & { row: number }>(), looseSlur = new Map<number, Chord>();
-  /** Which of Sharp's hands a staff on the page belongs to. */
-  const hand = (row: number): 0 | 1 => { const i = uses!.indexOf(row); return i <= 0 ? 0 : 1; };
+  /** Which of Sharp's staves a staff on the page becomes. */
+  const hand = (row: number): number => Math.max(0, uses!.indexOf(row));
+  /** The bottom staff of the instrument this one belongs to, where the pedal line goes. */
+  const lowest = (row: number): number => hand(groups0.find((g) => g.rows.includes(row))?.rows.at(-1) ?? row);
 
   pages.forEach((page, pi) => {
     const found = findStaves(page.shapes); if (!found.staves.length) return;
@@ -127,6 +134,7 @@ export function fromPages(pages: Page[], name = ''): Imported {
     }
     if (!title && !systems.length) {
       const above = texts.filter((t) => t.y < stafs[0].top && !/^\d+$/.test(t.s) && !/free version of flat|musescore\.com|copyright/i.test(t.s));
+      forOrgan = /\borgan\b/i.test(above.map((t) => t.s).join(' '));
       const big = [...above].sort((a, b) => b.size - a.size)[0];
       if (big && big.size > sp * 2.4) {
         title = above.filter((t) => Math.abs(t.size - big.size) < 0.2).map((t) => t.s).join(' ');
@@ -178,10 +186,19 @@ export function fromPages(pages: Page[], name = ''): Imported {
       const under = (y: number, usual: boolean) => { const i = sys.findLastIndex((q) => y > q.at(-1)!.top + 4 * sp); return i >= 0 && (i + 1 >= sys.length || y < sys[i + 1][0].top - sp * 0.5) ? i === si : usual; };
       const row = systems.length; systems.push(S);
       if (!uses) {
-        // Three staves are two hands and pedals (organ), unless a brace says which two are the piano.
-        const br = braces.filter((b) => b.y1 > top && b.y0 < foot).map((b) => staves.flatMap((s, i) => (s.top + 2 * sp > b.y0 && s.top + 2 * sp < b.y1 ? [i] : []))).filter((l) => l.length > 1).sort((a, b) => b.length - a.length)[0];
-        uses = br ?? staves.map((_, i) => i).slice(0, 3); uses = uses.slice(0, 3); extra = staves.length > uses.length;
-      }
+        // A brace joins the staves of one instrument. With nothing to go by, two staves are a piano and three an organ.
+        const all = staves.map((_, i) => i), br = braces.filter((b) => b.y1 > top && b.y0 < foot).map((b) => staves.flatMap((s, i) => (s.top + 2 * sp > b.y0 && s.top + 2 * sp < b.y1 ? [i] : []))).filter((l) => l.length > 1).sort((a, b) => b.length - a.length);
+        const says = (l: number[]) => mine(texts).filter((t) => !/^\d+$/.test(t.s) && t.x1 < x0 + sp && t.y > staves[l[0]].top - sp && t.y < staves[l.at(-1)!].top + 5.5 * sp).sort((a, b) => a.y - b.y).map((t) => t.s).join(' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+        const singles = all.map((i) => says([i])), taken = new Set<number>();
+        for (const l of br) if (!l.some((i) => taken.has(i))) { l.forEach((i) => taken.add(i)); groups0.push({ rows: l, name: says(l) }); }
+        if (!br.length && staves.length <= 3 && singles.filter(Boolean).length < 2) groups0 = [{ rows: all, name: says(all) }];
+        else for (const i of all) if (!taken.has(i)) groups0.push({ rows: [i], name: singles[i] });
+        groups0.sort((a, b) => a.rows[0] - b.rows[0]);
+        // Organ music braces the two manuals and leaves the pedals on their own below.
+        if (staves.length === 3 && groups0.length === 2 && groups0[0].rows.length === 2 && (!groups0[1].name || /^ped/i.test(groups0[1].name))) groups0 = [{ rows: all, name: groups0[0].name || 'Organ' }];
+        if (few) groups0 = groups0.filter((g) => g.rows.length > 1).slice(0, 1).concat(groups0).slice(0, 1);
+        uses = groups0.flatMap((g) => g.rows); extra = staves.length > uses.length;
+      } else if (!few && staves.length !== systems[0].staves.length) uneven = true;
 
       const heads = homes.filter((h) => h.sys === si).map((h) => h.g), ledgers = mine(hs).filter((h) => h.x1 - h.x0 < sp * 5);
       const placed: Head[] = homes.filter((h) => h.sys === si).map((h) => ({ g: h.g, dia: 0, acc: null, tie: false, alter: 0, chord: null as never, staff: h.staff }) as Head & { staff: number });
@@ -313,12 +330,12 @@ export function fromPages(pages: Page[], name = ''): Imported {
       const clefGlyphs = gs.filter((g) => CLEF[g.name] !== undefined).sort((a, b) => a.x0 - b.x0);
       const accs = gs.filter((g) => ALTER[g.name] !== undefined);
       const setClef = (g: Glyph) => { const s = nearStaff(g.y); clef[s] = CLEF[g.name]; clefAt[s] = g.y - staves[s].top; };
-      /** Three staves share two, so the lower pair stays in bass clef. */
       const keepClef = (g: Glyph, t: number) => {
-        const s = nearStaff(g.y), row = uses!.indexOf(s); if (row < 0) return;
-        const kind = /^clef[GF]/.test(g.name) ? (g.name[4] === 'G' ? 'treble' : 'bass') : null;
-        if (kind && (row === 0 || uses!.length < 3)) clefs.push({ t, staff: hand(s), clef: kind });
-        if (g.name.length > 5 || !kind || (row > 0 && uses!.length > 2 && kind === 'treble')) oddClef = true;
+        const s = nearStaff(g.y); if (!uses!.includes(s)) return;
+        const kind = g.name[4] === 'G' ? 'treble' : g.name[4] === 'F' ? 'bass' : Math.abs(g.y - staves[s].top - 2 * sp) < sp * 0.5 ? 'alto' : null, oct = g.name.endsWith('va') ? 1 : g.name.endsWith('vb') ? -1 : 0;
+        if (kind) clefs.push({ t, staff: hand(s), clef: kind });
+        if (!eighth.has(hand(s))) eighth.set(hand(s), oct); else if (eighth.get(hand(s)) !== oct) oddClef = true;
+        if (!kind) oddClef = true;
       };
       const dia = (s: number, y: number) => (clef[s] ?? (s ? 24 : 32)) - Math.round(((y - staves[s].top - (clefAt[s] ?? (s ? sp : 3 * sp))) / sp) * 2);
 
@@ -445,9 +462,9 @@ export function fromPages(pages: Page[], name = ''): Imported {
       // Pedal, octave lines, and words.
       let ped: number | null = null;
       for (const g of gs.filter((q) => q.name.startsWith('pedal')).sort((a, b) => a.x0 - b.x0)) {
-        if (g.name === 'pedal') ped = onward(g.x0); else { const t = after(g.x0), o = open.get('pedal'); if (ped !== null) spans.push({ kind: 'pedal', t: ped, end: t, staff: 1, any: true, row }); else if (o) o.end = t; ped = null; open.delete('pedal'); }
+        if (g.name === 'pedal') ped = onward(g.x0); else { const t = after(g.x0), o = open.get('pedal'); if (ped !== null) spans.push({ kind: 'pedal', t: ped, end: t, staff: lowest(above(g.y)), any: true, row }); else if (o) o.end = t; ped = null; open.delete('pedal'); }
       }
-      if (ped !== null) { const o: Span0 & { row: number } = { kind: 'pedal', t: ped, end: base, staff: 1, any: true, row }; spans.push(o); open.set('pedal', o); }
+      if (ped !== null) { const o: Span0 & { row: number } = { kind: 'pedal', t: ped, end: base, staff: lowest(staves.length - 1), any: true, row }; spans.push(o); open.set('pedal', o); }
       const eights = [...gs.filter((g) => /^(8|8va|8vb|15ma|15mb)$/.test(g.name)).map((g) => ({ s: g.name, x0: g.x0, x1: g.x1, y: g.cy })), ...mine(texts).filter((t) => /^\(?(8va|8vb|15ma|15mb|8|15)\)?$/.test(t.s) && t.x0 > x0 + sp * 3 && !nums.some((n) => Math.abs(n.x - (t.x0 + t.x1) / 2) < sp && chords.some((c) => c.tuplet))).map((t) => ({ s: t.s.replace(/[()]/g, ''), x0: t.x0, x1: t.x1, y: t.y - t.size * 0.3 }))];
       for (const o of eights) {
         const dash = [...hs, ...slants.map((q) => ({ y: q.y0, x0: q.x0, x1: q.x1 }))].filter((h) => Math.abs(h.y - o.y) < sp * 1.4 && h.x0 > o.x0).sort((a, b) => a.x0 - b.x0);
@@ -484,7 +501,9 @@ export function fromPages(pages: Page[], name = ''): Imported {
   });
 
   if (!systems.length) throw new NotVector('No staves');
+  if (uneven) return fromPages(pages, name, true);
   if (!uses) uses = [0, 1];
+  const { parts, unsure } = instrumentsFrom(groups0, forOrgan), staffs = layout({ parts });
 
   // ------------------------------------------------------ ties and slurs ---
   // A curve between two neighbouring notes of one pitch is a tie; anything else is a slur.
@@ -516,7 +535,8 @@ export function fromPages(pages: Page[], name = ''): Imported {
 
   // ------------------------------------------------------------- pitches ---
   const raws: Loose[] = [], keyAt = (q: number) => keys.findLast((k) => k.m <= q)?.fifths ?? 0;
-  const third = new Set<string>();
+  /** Guitars and basses sound an octave from where they are written, even when the clef does not say so. */
+  const octaves = staffs.map((x) => (eighth.get(x.i) || x.inst.id === 'tenor-sax' ? 0 : x.octave * 12));
   let away = 0;
   for (const s of systems) for (const me of s.measures) {
     const f = keyAt(me.m), here = s.chords.filter((c) => c.m === me.m && !c.rest && c.x > me.x0 && c.x < Math.max(me.x1, me.x0 + 1)).sort((a, b) => a.x - b.x);
@@ -525,7 +545,7 @@ export function fromPages(pages: Page[], name = ''): Imported {
       const k = c.staff + '/' + h.dia, step = LETTERS[mod7(h.dia)];
       if (h.acc !== null) state.set(k, h.acc);
       h.alter = h.acc ?? (h.from && !state.has(k) ? h.from.alter : state.get(k) ?? keyAlter(step, f));
-      return { p: 12 + Math.floor(h.dia / 7) * 12 + WHITE[mod7(h.dia)] + h.alter + c.shift, step };
+      return { p: 12 + Math.floor(h.dia / 7) * 12 + WHITE[mod7(h.dia)] + h.alter + c.shift + (octaves[hand(c.staff)] ?? 0), step };
     };
     for (const c of here) {
       const grace: number[] = []; let slash = false;
@@ -533,38 +553,43 @@ export function fromPages(pages: Page[], name = ''): Imported {
       const row = uses.indexOf(c.staff), ns = c.heads.map((h) => { const { p, step } = pitch(h, c), color = h.g.color; return { ...written(p, step, f), ...(h.tie ? { tie: true } : {}), ...(color && /^#[0-9a-f]{6}$/.test(color) && parseInt(color.slice(1, 3), 16) + parseInt(color.slice(3, 5), 16) + parseInt(color.slice(5), 16) > 90 ? { color } : {}) }; }).filter((n, i, l) => n.p >= 0 && n.p < 128 && l.findIndex((q) => q.p === n.p) === i).sort((a, b) => a.p - b.p);
       if (row < 0) { away += ns.length; continue; }
       if (c.voice < 0 || !ns.length) continue;
-      if (row === 2) third.add(c.id);
       const start = c.at, dur = Math.round(c.t + c.dur) - Math.round(c.t);
-      raws.push({ id: c.id, staff: row ? 1 : 0, rank: row === 2 ? 1 : c.voice, start, dur, notes: ns, ...(c.tuplet === 2 || c.tuplet === 4 ? { duplet: true } : {}), ...(marksOf(c.marks)), ...(grace.length ? { grace: { notes: grace.slice(0, 8), slash } } : {}) });
+      raws.push({ id: c.id, staff: row, rank: c.voice, start, dur, notes: ns, ...(c.tuplet === 2 || c.tuplet === 4 ? { duplet: true } : {}), ...(marksOf(c.marks)), ...(grace.length ? { grace: { notes: grace.slice(0, 8), slash } } : {}) });
     }
   }
-  if (uses.length === 3) {
-    // Two bass staves share one: whichever is higher in a measure takes the upper voice. Tied notes keep theirs.
-    const st = [0]; for (const s of systems) for (const q of s.measures) st.push(st.at(-1)! + q.len);
-    const in3 = raws.filter((e) => e.staff === 1), avg = (m0: number, low: boolean) => { const ps = in3.filter((e) => third.has(e.id) === low && e.start >= st[m0] && e.start < st[m0 + 1]).flatMap((e) => e.notes.map((n) => n.p)); return ps.length ? ps.reduce((a, b) => a + b, 0) / ps.length : null; };
-    let swap = false, wasTied = false;
-    for (let q = 0; q < m; q++) {
-      const a = avg(q, false), b = avg(q, true);
-      if (!wasTied) swap = a !== null && b !== null ? b > a : b !== null;
-      const here = in3.filter((e) => e.start >= st[q] && e.start < st[q + 1]);
-      if (swap) for (const e of here) e.rank = third.has(e.id) ? 0 : 1;
-      wasTied = here.some((e) => e.start + e.dur >= st[q + 1] && e.notes.some((n) => n.tie));
-    }
-  }
-  const { score, lost, odd: near } = assemble({ title: title || name || 'Untitled', composer, measures: m, times, keys, tempos, signs, clefs, raws, dyns, spans, aTempos, slurs });
+  const { score, lost, odd: near } = assemble({ title: title || name || 'Untitled', composer, measures: m, parts, times, keys, tempos, signs, clefs, raws, dyns, spans, aTempos, slurs });
 
   const pages1 = (l: number[], text: string) => { if (l.length) notes.push(text.replace('#', list(l))); };
   pages1([...odd].sort((a, b) => a - b), 'Please check #. The rhythm on the page didn\'t quite add up there.');
   pages1(near.filter((q) => !odd.has(q)), 'Please check the rhythm in #. It uses something Sharp can\'t write exactly, so it\'s very close rather than exact.');
   pages1([...strange].filter((q) => !odd.has(q)).sort((a, b) => a - b), 'There was a symbol Sharp didn\'t recognize in #.');
   if (miscount.length) notes.push(`The measure numbers on the page don't match around ${list(miscount)}, so a measure may be missing or split there.`);
-  if (lost + dropped) notes.push(`${lost + dropped} ${lost + dropped === 1 ? 'note' : 'notes'} didn't fit, because Sharp has two voices for each hand.`);
-  if (uses.length === 3) notes.push('This score has three staves. The bottom two were put together on the bass clef as separate voices.');
-  if (extra && away) notes.push(`Only the ${uses.length === 1 ? 'top staff' : 'piano staves'} came in. The other staves were left out.`);
+  if (lost + dropped) notes.push(`${lost + dropped} ${lost + dropped === 1 ? 'note' : 'notes'} didn't fit, because Sharp has two voices for each staff.`);
+  if (parts.length > 1) notes.push(`This score has ${parts.length} instruments: ${parts.map((_, i) => partName({ parts }, i)).join(', ')}.`);
+  if (unsure) notes.push('Sharp couldn\'t tell what every staff is for. You can choose the right sounds under Instruments.');
+  const own2 = parts.map((p, i) => [instrument(p.inst), i] as const).filter(([x]) => /clarinet|sax|trumpet|horn/.test(x.id));
+  if (own2.length) notes.push(`${own2.map(([, i]) => partName({ parts }, i)).join(', ')}: parts like this are often printed in their own key. If it clashes with the rest, select its notes and move them up or down.`);
+  if (extra && away) notes.push(`The number of staves changes from line to line, so only the ${uses.length === 1 ? 'top staff' : 'piano staves'} came in.`);
   if (oddClef) notes.push('Some notes are written in a clef Sharp doesn\'t use there. They have the right pitch but may sit on extra lines.');
   if (!tempos.length) notes.push('There was no tempo on the page, so it\'s set to 100. You can change it with the Tempo button.');
   pages1(own, 'In #, the notes don\'t add up to the time signature, so it got its own.');
   return { score, notes };
+}
+
+/** Name the instruments from what is printed beside them. */
+function instrumentsFrom(groups: { rows: number[]; name: string }[], forOrgan: boolean): { parts: Part[]; unsure: boolean } {
+  let unsure = false;
+  const parts = groups.map(({ rows, name }): Part => {
+    const n = rows.length, seen = name ? guessInstrument(name) : null;
+    if (!seen && (groups.length > 1 && n === 1)) unsure = true;
+    // Apps without an organ of their own print "Piano" beside three staves, but the heading says what it is.
+    const inst = seen && !(seen.id === 'piano' && n === 3 && forOrgan) ? seen : instrument(n === 3 ? 'organ' : 'piano');
+    const p: Part = { inst: inst.id };
+    if (n !== inst.staves.length && !(groups.length === 1 && n === 1 && !seen)) p.staves = n;
+    if (name && groups.length > 1 && name.toLowerCase() !== inst.name.toLowerCase() && !(inst.id === 'organ' && seen?.id === 'piano')) p.name = name;
+    return p;
+  });
+  return { parts, unsure };
 }
 
 function marksOf(m: Set<string>): { marks?: Mark[] } {

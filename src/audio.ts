@@ -1,5 +1,6 @@
-// Built-in piano, playback and metronome.
-import { measureLen, measureStarts, beatLen, at, type Score } from './model';
+// Built-in instruments, playback and metronome.
+import { instrument } from './instruments';
+import { measureLen, measureStarts, beatLen, at, layout, partsOf, type Score } from './model';
 import { perform } from './perform';
 
 const NAMES: [string, number][] = [];
@@ -7,30 +8,52 @@ for (let o = 0; o <= 8; o++) for (const [n, d] of [['C', 0], ['Ds', 3], ['Fs', 6
   const midi = (o + 1) * 12 + d;
   if (midi >= 21 && midi <= 108) NAMES.push([`${n}${o}`, midi]);
 }
-interface Sounding { gain: GainNode; src: AudioScheduledSourceNode }
+interface Sounding { gain: GainNode; srcs: AudioScheduledSourceNode[]; fade: number }
+/** lowest and highest key, the key it was recorded at, recording, loop start and end (s), level, attack, hold, decay (s), sustain level, release (s), filter (Hz), left to right */
+type Zone = [number, number, number, number, number, number, number, number, number, number, number, number, number, number];
+interface Bank { gain: number; zones: Zone[]; buffers: AudioBuffer[] }
+/** These sound the same however hard a key is struck. */
+const EVEN = new Set(['organ', 'drawbar', 'rock-organ', 'reed-organ', 'harpsichord', 'accordion', 'bagpipe']);
 
-export class Piano {
+const BOOST = 4, TRIM = 0.9;
+/** How loud a key press is. AKM320-style small keys rarely send high numbers, so gentle playing is still easy to hear. */
+const loudness = (vel: number) => Math.pow(vel / 127, 1.25) * 0.94 + 0.06;
+
+export class Band {
   ctx!: AudioContext;
   private out!: GainNode;
+  private master!: GainNode;
   private buffers = new Map<number, AudioBuffer>();
+  private banks = new Map<string, Bank>();
+  private files = new Map<string, Promise<ArrayBuffer>>();
+  private loading = new Map<string, Promise<void>>();
+  private wanted = new Set<string>();
   private live = new Map<number, Sounding>();
   private pedalled = new Set<number>();
   private pedalDown = false;
   private volume = 0.8;
+  /** What the keyboard plays. */
+  inst = 'piano';
+  /** Called with the instrument when its sound cannot be fetched. */
+  onMissing: (id: string) => void = () => {};
 
   /** Browsers only allow sound after a tap, so this is called from one. */
   start(): void {
     if (this.ctx) { if (this.ctx.state !== 'running') void this.ctx.resume(); return; }
     this.ctx = new AudioContext({ latencyHint: 'interactive' });
-    const comp = this.ctx.createDynamicsCompressor();
-    comp.threshold.value = -14; comp.ratio.value = 4;
-    this.out = this.ctx.createGain();
-    this.out.gain.value = this.volume;
-    this.out.connect(comp).connect(this.ctx.destination);
+    // The recordings are quiet, so they are turned up a long way, and big chords are held just under the limit.
+    this.out = this.ctx.createGain(); this.out.gain.value = BOOST;
+    const comp = this.ctx.createDynamicsCompressor(), cap = this.ctx.createDynamicsCompressor(), trim = this.ctx.createGain();
+    comp.threshold.value = -10; comp.ratio.value = 2.5; comp.knee.value = 10; comp.attack.value = 0.005; comp.release.value = 0.2;
+    trim.gain.value = TRIM; // compressors here add their own gain back; this leaves room for the peaks
+    cap.threshold.value = -3; cap.ratio.value = 20; cap.knee.value = 0; cap.attack.value = 0.001; cap.release.value = 0.08;
+    this.master = this.ctx.createGain(); this.master.gain.value = this.volume;
+    this.out.connect(comp).connect(trim).connect(cap).connect(this.master).connect(this.ctx.destination);
     void this.load();
+    for (const id of this.wanted) void this.bank(id);
   }
   get ready() { return !!this.ctx && this.ctx.state === 'running'; }
-  setVolume(v: number) { this.volume = v; if (this.out) this.out.gain.value = v; }
+  setVolume(v: number) { this.volume = v; if (this.master) this.master.gain.value = v; }
 
   private async load() {
     // Middle of the keyboard first, so playing sounds right soonest.
@@ -44,9 +67,73 @@ export class Piano {
     for (let i = 0; i < order.length; i += 4) await Promise.all(order.slice(i, i + 4).map(one));
   }
 
-  private voice(p: number, vel: number, when: number): Sounding {
+  /** Fetch these instruments now, so they are ready to play and stay on the device. */
+  want(ids: string[]) {
+    for (const id of ids) {
+      if (!instrument(id).sound || this.wanted.has(id)) continue;
+      this.wanted.add(id);
+      if (this.ctx) void this.bank(id); else this.file(id).catch(() => { this.wanted.delete(id); this.onMissing(id); });
+    }
+  }
+  private file(id: string): Promise<ArrayBuffer> {
+    const { sound } = instrument(id);
+    let f = this.files.get(sound);
+    if (!f) {
+      f = fetch(`${import.meta.env.BASE_URL}sounds/${sound}.snd`).then((r) => { if (!r.ok) throw new Error('missing'); return r.arrayBuffer(); });
+      this.files.set(sound, f);
+      f.catch(() => this.files.delete(sound)); // try again next time
+    }
+    return f;
+  }
+  private bank(id: string): Promise<void> {
+    const { sound } = instrument(id);
+    if (!sound || this.banks.has(sound)) return Promise.resolve();
+    let p = this.loading.get(sound);
+    if (!p) {
+      p = this.file(id).then(async (data) => {
+        const n = new DataView(data).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, n))) as { gain: number; sizes: number[]; zones: Zone[] };
+        let pos = 4 + n;
+        const buffers = await Promise.all(head.sizes.map((size) => { const part = data.slice(pos, pos + size); pos += size; return this.ctx.decodeAudioData(part); }));
+        this.banks.set(sound, { gain: head.gain, zones: head.zones, buffers });
+        this.files.delete(sound); // the recordings are all that is needed now
+      }).catch(() => { this.wanted.delete(id); this.onMissing(id); }).finally(() => this.loading.delete(sound));
+      this.loading.set(sound, p);
+    }
+    return p;
+  }
+
+  private voice(inst: string, p: number, vel: number, when: number, part = 1): Sounding {
+    const bank = this.banks.get(instrument(inst).sound), zones = bank?.zones.filter((z) => p >= z[0] && p <= z[1]) ?? [];
+    if (EVEN.has(inst)) vel = 84;
+    return zones.length ? this.sampled(bank!, zones, p, vel, when, part) : this.pianoNote(p, vel, when, part);
+  }
+  private sampled(bank: Bank, zones: Zone[], p: number, vel: number, when: number, part: number): Sounding {
+    const gain = this.ctx.createGain(), srcs: AudioScheduledSourceNode[] = [];
+    gain.gain.value = loudness(vel) * bank.gain * part;
+    let fade = 0.03;
+    for (const [, , root, n, loopA, loopB, level, attack, hold, decay, sustain, release, cut, pan] of zones) {
+      const src = this.ctx.createBufferSource(), env = this.ctx.createGain(), g = env.gain;
+      src.buffer = bank.buffers[n];
+      src.playbackRate.value = Math.pow(2, (p - root) / 12);
+      if (loopB > loopA) { src.loop = true; src.loopStart = loopA; src.loopEnd = loopB; }
+      const floor = Math.max(sustain, 1e-4), top = when + Math.max(0.002, attack);
+      g.setValueAtTime(0, when); g.linearRampToValueAtTime(level, top);
+      // Decay is given as the time to fall by 100 dB.
+      if (floor < 1 && decay > 0.01) { g.setValueAtTime(level, top + hold); g.exponentialRampToValueAtTime(level * floor, top + hold + decay * (-20 * Math.log10(floor)) / 100); }
+      let end: AudioNode = env;
+      src.connect(env);
+      if (cut) { const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = cut; f.Q.value = 0; end.connect(f); end = f; }
+      if (pan) { const s = this.ctx.createStereoPanner(); s.pan.value = pan; end.connect(s); end = s; }
+      end.connect(gain);
+      src.start(when); srcs.push(src);
+      fade = Math.max(fade, release / 9);
+    }
+    gain.connect(this.out);
+    return { gain, srcs, fade };
+  }
+  private pianoNote(p: number, vel: number, when: number, part: number): Sounding {
     const gain = this.ctx.createGain();
-    const level = Math.pow(vel / 127, 1.6) * 0.9 + 0.04;
+    const level = loudness(vel) * part;
     let root = -1;
     for (const m of this.buffers.keys()) if (root < 0 || Math.abs(m - p) < Math.abs(root - p)) root = m;
     let src: AudioScheduledSourceNode;
@@ -66,17 +153,17 @@ export class Piano {
       o.frequency.value = 440 * Math.pow(2, (p - 69) / 12);
       o.connect(gain);
       gain.gain.setValueAtTime(level * 0.5, when);
-      gain.gain.exponentialRampToValueAtTime(0.001, when + 2.5);
+      if (level) gain.gain.exponentialRampToValueAtTime(level * 0.001, when + 2.5);
       src = o;
     }
     gain.connect(this.out);
     src.start(when);
-    return { gain, src };
+    return { gain, srcs: [src], fade: 0.09 };
   }
   private release(s: Sounding, when: number) {
     s.gain.gain.cancelScheduledValues(when);
-    s.gain.gain.setTargetAtTime(0, when, 0.09);
-    try { s.src.stop(when + 0.7); } catch { /* already stopped */ }
+    s.gain.gain.setTargetAtTime(0, when, s.fade);
+    for (const x of s.srcs) try { x.stop(when + s.fade * 7.5); } catch { /* already stopped */ }
   }
 
   noteOn(p: number, vel = 80) {
@@ -84,7 +171,7 @@ export class Piano {
     const old = this.live.get(p);
     if (old) this.release(old, this.ctx.currentTime);
     this.pedalled.delete(p);
-    this.live.set(p, this.voice(p, vel, this.ctx.currentTime));
+    this.live.set(p, this.voice(this.inst, p, vel, this.ctx.currentTime));
   }
   noteOff(p: number) {
     if (this.pedalDown) { this.pedalled.add(p); return; }
@@ -99,7 +186,7 @@ export class Piano {
   tick(when: number, strong: boolean) {
     const o = this.ctx.createOscillator(), g = this.ctx.createGain();
     o.frequency.value = strong ? 1760 : 1175;
-    g.gain.setValueAtTime(strong ? 0.35 : 0.2, when);
+    g.gain.setValueAtTime(strong ? 0.13 : 0.075, when);
     g.gain.exponentialRampToValueAtTime(0.0008, when + 0.05);
     o.connect(g).connect(this.out);
     o.start(when); o.stop(when + 0.06);
@@ -119,23 +206,31 @@ export class Piano {
 
   play(s: Score, from: number, speed: number, onTick: (tick: number) => void, onEnd: () => void) {
     this.start(); this.stop();
-    const perf = perform(s), p0 = perf.performed(from);
+    const need = partsOf(s).map((p) => p.inst).filter((id) => { const { sound } = instrument(id); return sound && !this.banks.has(sound); });
+    if (!need.length) return this.run(s, from, speed, onTick, onEnd);
+    // Give sounds that are still on their way a moment to arrive.
+    let off = false;
+    this.stopFn = () => { off = true; };
+    void Promise.race([Promise.all(need.map((id) => this.bank(id))), new Promise((ok) => setTimeout(ok, 6000))]).then(() => { if (!off) this.run(s, from, speed, onTick, onEnd); });
+  }
+  private run(s: Score, from: number, speed: number, onTick: (tick: number) => void, onEnd: () => void) {
+    const perf = perform(s), p0 = perf.performed(from), staves = layout(s);
     const t0 = this.ctx.currentTime + 0.12, s0 = perf.toSec(p0);
-    // The pedal holds whatever is sounding until it comes up.
-    const rings = (t: number, end: number) => perf.pedals.reduce((e, p) => (t < p.b && e > p.a && e < p.b ? p.b : e), end);
-    const list = perf.strikes.filter((x) => x.t + x.d > p0).map((x) => ({
-      a: Math.max(0, perf.toSec(x.t) - s0) / speed, b: (perf.toSec(rings(x.t, x.t + x.d)) - s0) / speed, p: x.p, vel: x.vel,
+    // The pedal holds whatever its instrument is sounding until it comes up.
+    const rings = (pi: number, t: number, end: number) => perf.pedals.reduce((e, p) => (p.part === pi && t < p.b && e > p.a && e < p.b ? p.b : e), end);
+    const list = perf.strikes.filter((x) => x.t + x.d > p0 && staves[x.staff].part.level !== 0).map((x) => ({
+      a: Math.max(0, perf.toSec(x.t) - s0) / speed, b: (perf.toSec(rings(staves[x.staff].pi, x.t, x.t + x.d)) - s0) / speed, p: x.p, vel: x.vel, st: staves[x.staff],
     })).sort((x, y) => x.a - y.a);
     const end = list.reduce((x, y) => Math.max(x, y.b), 0);
     const sounding = new Set<Sounding>();
     let i = 0, raf = 0, stopped = false;
     const pump = () => {
       while (i < list.length && t0 + list[i].a < this.ctx.currentTime + 0.25) {
-        const { a, b, p, vel } = list[i++];
-        const v = this.voice(p, vel, t0 + a);
+        const { a, b, p, vel, st } = list[i++];
+        const v = this.voice(st.inst.id, p, vel, t0 + a, st.part.level);
         sounding.add(v);
         this.release(v, t0 + Math.max(a + 0.04, b - 0.02));
-        v.src.onended = () => sounding.delete(v);
+        v.srcs[0].onended = () => sounding.delete(v);
       }
     };
     pump();
@@ -151,7 +246,7 @@ export class Piano {
     this.stopFn = () => {
       stopped = true; clearInterval(timer); cancelAnimationFrame(raf);
       const now = this.ctx.currentTime;
-      for (const v of sounding) { v.gain.gain.cancelScheduledValues(now); v.gain.gain.setTargetAtTime(0, now, 0.03); try { v.src.stop(now + 0.2); } catch { /* done */ } }
+      for (const v of sounding) { v.gain.gain.cancelScheduledValues(now); v.gain.gain.setTargetAtTime(0, now, 0.03); for (const x of v.srcs) try { x.stop(now + 0.2); } catch { /* done */ } }
     };
   }
 

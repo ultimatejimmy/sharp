@@ -10,12 +10,13 @@ const offline = (): Plugin => ({
   closeBundle() {
     const root = join(import.meta.dirname, 'docs');
     const walk = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
-    const files = walk(root).filter((f) => !/sw\.js$|\.nojekyll$/.test(f)).sort();
+    const files = walk(root).filter((f) => !/sw\.js$|\.nojekyll$/.test(f)).sort(), sounds = files.filter((f) => /[\\/]sounds[\\/]/.test(f));
     const hash = createHash('sha256');
     for (const f of files) hash.update(relative(root, f)).update(readFileSync(f));
-    const list = ['./', ...files.map((f) => './' + relative(root, f).replaceAll('\\', '/'))];
+    // Instruments other than the piano are kept once they have been used, not fetched up front.
+    const paths = (l: string[]) => l.map((f) => './' + relative(root, f).replaceAll('\\', '/')), list = ['./', ...paths(files.filter((f) => !sounds.includes(f)))];
     const sw = join(root, 'sw.js');
-    writeFileSync(sw, readFileSync(sw, 'utf8').replace('__VERSION__', hash.digest('hex').slice(0, 12)).replace("['__FILES__']", JSON.stringify(list)));
+    writeFileSync(sw, readFileSync(sw, 'utf8').replace('__VERSION__', hash.digest('hex').slice(0, 12)).replace("['__FILES__']", JSON.stringify(list)).replace("['__SOUNDS__']", JSON.stringify(paths(sounds.filter((f) => f.endsWith('.snd'))))));
   },
 });
 

@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
-import { DYNS, type Dyn, type LineKind, type Mark, type SignKind } from '../model';
+import { DYNS, partName, partsOf, staffInfo, type Dyn, type LineKind, type Mark, type SignKind } from '../model';
 import { DYN_GLYPH } from '../render';
 import { Lengths } from './Dock';
 import { Pick, useStore } from './parts';
@@ -30,8 +30,9 @@ export function Symbols({ openTempo }: { openTempo: () => void }) {
   const t = s.targets, ids = new Set(t.map((e) => e.id)), [from, to] = s.signSpan, grace = s.graceFor;
   const lit = new Set((s.score!.lines ?? []).filter((l) => ids.has(l.a) || ids.has(l.b)).map((l) => l.kind));
   const line = (k: LineKind, name: string, icon: ComponentChildren, label?: string) => <Sym key={k} on={lit.has(k)} go={() => s.line(k)} name={name} label={label}>{icon}</Sym>;
-  const { staffs, to: until } = s.clefSpan, hand = staffs.length === 2 ? 'both hands' : staffs[0] ? 'the left hand' : 'the right hand';
-  const clefHint = !staffs.length ? 'Tap a note in the hand you want to change.' : until !== null ? `For the selected notes in ${hand}, then it changes back.` : `For ${hand}, from ${s.sel.size ? 'this note' : 'the marker'} on. Or select a few notes first.`;
+  const { staffs, to: until } = s.clefSpan, one = staffInfo(s.score!, staffs[0] ?? 0), who = partsOf(s.score!).length > 1 ? partName(s.score!, one.pi) + (one.label ? `, ${one.label.toLowerCase()}` : '') : `the ${one.label.toLowerCase() || 'staff'}`;
+  const hand = staffs.length > 1 ? (one.n === 2 && partsOf(s.score!).length === 1 ? 'both hands' : 'these staves') : who;
+  const clefHint = !staffs.length ? 'Tap a note on the staff you want to change.' : until !== null ? `For the selected notes in ${hand}, then it changes back.` : `For ${hand}, from ${s.sel.size ? 'this note' : 'the marker'} on. Or select a few notes first.`;
   if (grace) {
     const g = s.score!.events.find((e) => e.id === grace.id)?.grace;
     return <div class="line"><span class="pulse" /><strong>Play the grace notes{g ? `: ${g.notes.length} so far` : ''}</strong><span class="soft">Backspace takes the last one off.</span><button class="btn main push" onClick={() => s.startGrace(grace.slash)}>Done</button></div>;
@@ -76,6 +77,7 @@ export function Symbols({ openTempo }: { openTempo: () => void }) {
       {tab === 'clefs' && <div class="syms">
         <Sym music on={s.hasClef('treble')} go={() => s.clef('treble')} name="Treble clef">{'\uE050'}</Sym>
         <Sym music on={s.hasClef('bass')} go={() => s.clef('bass')} name="Bass clef">{'\uE062'}</Sym>
+        <Sym music on={s.hasClef('alto')} go={() => s.clef('alto')} name="Alto clef">{'\uE05C'}</Sym>
       </div>}
       {tab === 'repeats' && <div class="syms">
         {SIGN.map(([k, g, name, music, n]) => <Sym key={k + (n ?? '')} music={music} on={s.hasSign(k, n)} go={() => s.sign(k, n)} name={name} label={/^al /.test(name) ? `${g} ${name}` : undefined}>{g}</Sym>)}

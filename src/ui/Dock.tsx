@@ -1,15 +1,27 @@
 import { useState } from 'preact/hooks';
-import { ArrowDown, ArrowUp, Music4, Delete, Ear, Hand, ListPlus, Mic, Piano, RotateCcw, Scissors, SkipForward, X, Split, Square } from 'lucide-preact';
+import { ChevronsUpDown, ArrowDown, ArrowUp, Music4, Delete, Ear, Hand, ListPlus, Mic, Piano, RotateCcw, Scissors, SkipForward, X, Split, Square } from 'lucide-preact';
 import { store, type Mode } from '../store';
-import { staffOf, type VoiceId } from '../model';
+import { fingering, FRETS } from '../tab';
+import { layerOf, layout, noteKey, partName, partsOf, staffInfo, staffOf, stringsOf, type Staff, type VoiceId } from '../model';
 import { Pick, Switch, useStore } from './parts';
 import { Symbols } from './Symbols';
 
 const GLYPH: [number, string, string][] = [[1920, '\uE1D2', 'Whole note'], [960, '\uE1D3', 'Half note'], [480, '\uE1D5', 'Quarter note'], [240, '\uE1D7', 'Eighth note'], [120, '\uE1D9', '16th note'], [60, '\uE1DB', '32nd note'], [30, '\uE1DD', '64th note']];
 export const COLORS: [string, string][] = [['#d3382c', 'Red'], ['#d97706', 'Orange'], ['#b8930a', 'Gold'], ['#1f9254', 'Green'], ['#0e8f9e', 'Teal'], ['#2f6fde', 'Blue'], ['#8b4fd6', 'Purple'], ['#d0468f', 'Pink']];
 
-export function Dock({ openTempo }: { openTempo: () => void }) {
+/** "Right hand" is short enough as "Right" when it stands next to its voice number. */
+const brief = (x: Staff) => x.label.replace(/^(Right|Left|High|Low)\b.*/, '$1') || 'Voice';
+const voiceName = (v: VoiceId, x: Staff) => `${x.label ? x.label + ', voice' : 'Voice'} ${layerOf(v) + 1}`;
+
+export function Dock({ openTempo, openParts }: { openTempo: () => void; openParts: () => void }) {
   const s = useStore();
+  const here = s.staff, own = layout(s.score!).filter((x) => x.pi === here.pi);
+  // Pedals are one line of music nearly always, so they get one button; a second voice is still in the Voice menu.
+  const voices = own.flatMap((x): [string, preact.ComponentChildren, string][] => (x.label === 'Pedals' ? [[String(x.i * 2 + (s.voice === x.i * 2 + 1 ? 1 : 0)), 'Pedals', 'Pedals']]
+    // With three staves there is only room for the voice numbers of the one in use.
+    : own.length > 2 && x.i !== here.i ? [[String(x.i * 2), brief(x), voiceName(x.i * 2, x)]]
+    : [0, 1].map((l) => [String(x.i * 2 + l), <>{brief(x)} <b>{l + 1}</b></>, voiceName(x.i * 2 + l, x)])));
+  if (here.n > 1) voices.push(['both', 'Both', here.label === 'High strings' || !/hand/.test(own[0].label) ? 'Both staves, sorted high and low' : 'Both hands, sorted onto both staves']);
   const [colors, setColors] = useState(false);
   const listening = s.take && s.take.notes.length > 0;
   return (
@@ -22,11 +34,12 @@ export function Dock({ openTempo }: { openTempo: () => void }) {
           : <Idle />}
       </div>
       <div class="line tools">
+        <button class="btn who" title="Instruments: choose, add or change" onClick={openParts}><span>{partName(s.score!, here.pi)}</span>{partsOf(s.score!).length > 1 && <span class="soft">{here.pi + 1} of {partsOf(s.score!).length}</span>}<ChevronsUpDown /></button>
         <Pick label="Which hand" value={s.hands ? 'both' : String(s.voice)} set={(v) => { if (v === 'both') { s.hands = true; s.emit(); } else s.setVoice(+v as VoiceId); }}
-          options={[['0', <>Right <b>1</b></>, 'Right hand, voice 1'], ['1', <>Right <b>2</b></>, 'Right hand, voice 2'], ['2', <>Left <b>1</b></>, 'Left hand, voice 1'], ['3', <>Left <b>2</b></>, 'Left hand, voice 2'], ['both', 'Both', 'Both hands, sorted onto both staves']]} />
+          options={voices} />
         <Pick label="Input" value={s.mode} set={(m: Mode) => s.setMode(m)}
           options={[['play', <><Mic />Play it in</>, 'Play a phrase and Sharp writes the rhythm'], ['step', <><ListPlus />Note by note</>, 'Choose a length, then press a key'], ['listen', <><Ear />Just play</>, 'Play without writing anything']]} />
-        <button class="btn push" title="Delete the last note, or whatever is selected" onClick={() => s.backspace()}><Delete />Backspace</button>
+        <button class={(own.length > 2 ? 'icon' : 'btn') + ' push'} aria-label="Backspace" title="Delete the last note, or whatever is selected" onClick={() => s.backspace()}><Delete />{own.length < 3 && 'Backspace'}</button>
         <button class="btn" aria-pressed={s.symbols} title="Articulation, dynamics, slurs, pedal, repeats and more" onClick={() => { s.symbols = !s.symbols; s.graceFor = null; s.emit(); }}>{s.symbols ? <X /> : <Music4 />}Symbols</button>
         <button class="icon" aria-label="On-screen piano" aria-pressed={s.set.piano} onClick={() => s.change({ piano: !s.set.piano })}><Piano /></button>
       </div>
@@ -71,11 +84,11 @@ function Recording() {
 
 function Review() {
   const s = useStore(), r = s.review!;
-  const n = r.guess.slots.length;
+  const n = r.guess.slots.length, own = layout(r.base).filter((x) => x.pi === staffInfo(r.base, staffOf(r.voice)).pi);
   return (
     <div class="line review">
       <span class="hint"><strong>{n} {n === 1 ? 'note' : 'notes'} written.</strong> Keep playing, or fix:</span>
-      <Pick label="Which hand was it" value={r.hands ? 'both' : staffOf(r.voice) ? 'left' : 'right'} options={[['right', 'Right hand'], ['left', 'Left hand'], ['both', 'Both hands']]} set={(hand: 'right' | 'left' | 'both') => s.again({ hand })} />
+      {own.length > 1 && <Pick label="Which hand was it" value={r.hands ? 'both' : staffOf(r.voice)} options={[...own.map((x): [number | 'both', string] => [x.i, x.label]), ['both', /hand/.test(own[0].label) ? 'Both hands' : 'Both']]} set={(hand: number | 'both') => s.again({ hand })} />}
       <button class="btn" onClick={() => s.again({ factor: 0.5 })} title="Every note half as long"><Glyph g={'\uE1D5'} />→<Glyph g={'\uE1D7'} />Shorter</button>
       <button class="btn" onClick={() => s.again({ factor: 2 })} title="Every note twice as long"><Glyph g={'\uE1D7'} />→<Glyph g={'\uE1D5'} />Longer</button>
       <span class="titled">It was<Pick label="How many measures was it" value={r.length ? Math.round(r.length / barLen()) : null} options={[[1, '1'], [2, '2'], [4, '4']]} set={(b) => s.again({ bars: b })} />measures</span>
@@ -92,6 +105,10 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
   const s = useStore();
   const ev = s.score!.events.find((e) => s.selIds.has(e.id));
   const staffs = new Set(s.score!.events.filter((e) => s.selIds.has(e.id)).map((e) => staffOf(e.v)));
+  const all = layout(s.score!), info = staffInfo(s.score!, ev ? staffOf(ev.v) : 0), own = all.filter((x) => x.pi === info.pi);
+  const near = own.filter((x) => [...staffs].some((k) => Math.abs(k - x.i) === 1 && all[k].pi === x.pi));
+  const single = s.sel.size === 1 ? ev?.notes.find((n) => s.sel.has(noteKey(ev.id, n.p))) : undefined;
+  const strings = info.part.tab && stringsOf(info.part);
   const cur = ev?.notes.find((n) => s.sel.has(`${ev.id}:${n.p}`))?.color;
   return (
     <div class="line wrapline">
@@ -110,13 +127,13 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
         <button class="icon" aria-label="Cut" onClick={() => s.copy(true)}><Scissors /></button>
       </span>
       <span class="group">
-        {staffs.has(0) && <button class="btn" onClick={() => s.toStaff(1)}><ArrowDown />To left hand</button>}
-        {staffs.has(1) && <button class="btn" onClick={() => s.toStaff(0)}><ArrowUp />To right hand</button>}
-        {s.sel.size > 1 && <button class="btn" title="Low notes to the left hand, high notes to the right" onClick={() => s.splitHands()}><Split />Split hands</button>}
+        {[...near].reverse().map((x) => <button key={x.i} class="btn" onClick={() => s.toStaff(x.i)}>{[...staffs].some((k) => k < x.i) ? <ArrowDown /> : <ArrowUp />}To {x.label.toLowerCase()}</button>)}
+        {s.sel.size > 1 && own.length > 1 && <button class="btn" title="Low notes to the left hand, high notes to the right" onClick={() => s.splitHands()}><Split />Split hands</button>}
       </span>
       <Switch on={s.set.shift} set={(v) => s.change({ shift: v })}>Move later notes</Switch>
       <Switch on={s.multi} set={(v) => { s.multi = v; s.emit(); }}>Pick several</Switch>
-      <label class="titled mv"><Hand />Voice<select aria-label="Move to voice" value={ev ? String(ev.v) : ''} onChange={(e) => s.toVoice(+e.currentTarget.value as VoiceId)}><option value="0">Right 1</option><option value="1">Right 2</option><option value="2">Left 1</option><option value="3">Left 2</option></select></label>
+      <label class="titled mv"><Hand />Voice<select aria-label="Move to voice" value={ev ? String(ev.v) : ''} onChange={(e) => s.toVoice(+e.currentTarget.value as VoiceId)}>{partsOf(s.score!).map((_, pi) => { const list = all.filter((x) => x.pi === pi).flatMap((x) => [0, 1].map((l) => <option key={x.i * 2 + l} value={x.i * 2 + l}>{brief(x)} {l + 1}</option>)); return partsOf(s.score!).length > 1 ? <optgroup key={pi} label={partName(s.score!, pi)}>{list}</optgroup> : list; })}</select></label>
+      {single && strings && <label class="titled mv">String<select aria-label="String" value={String(fingering(s.score!).get(noteKey(ev!.id, single.p))?.string ?? '')} onChange={(e) => s.setString(noteKey(ev!.id, single.p), +e.currentTarget.value)}>{strings.map((open, k) => (single.p >= open && single.p - open <= FRETS ? <option key={k} value={k}>{k + 1}, fret {single.p - open}</option> : null))}</select></label>}
       <button class="btn push" onClick={() => s.select(new Set())}>Done</button>
       {colors && <div class="colors" role="group" aria-label="Note color">
         <button aria-label="No color" aria-pressed={!cur} style={{ background: 'var(--ink)' }} onClick={() => s.color()} />

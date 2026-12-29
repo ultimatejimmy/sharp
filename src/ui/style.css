@@ -49,18 +49,27 @@ header{display:flex;align-items:center;gap:8px;min-height:60px;padding:max(6px,e
 .editor{height:100dvh;display:flex;flex-direction:column;position:relative}
 .editor header{padding-left:4px;border-bottom:1px solid var(--bd)}
 .title{flex:1;border:1px solid transparent;background:none;font-size:20px;font-weight:650;border-radius:8px;min-height:48px;padding:0 8px;text-overflow:ellipsis}.title:hover,.title:focus{border-color:var(--bd);background:var(--sf)}
-.speed{width:86px}
+.speed{width:150px}
 .btn.midi svg{color:var(--mu)}.btn.midi.on svg{color:var(--ac)}.btn.midi.off,.btn.midi.none,.btn.midi.denied{border-color:var(--mark)}
 .scroller{flex:1;overflow:auto;padding:12px;min-height:0}
 .paper{background:var(--sf);border:1px solid var(--bd);border-radius:16px;padding:22px 12px 40px;max-width:1500px;margin:auto;min-height:100%}
 .heading{text-align:center;margin-bottom:6px}.heading p{color:var(--mu)}
+/* Pinching the page itself could leave it stuck, blown up. In the music a pinch changes the size of the music instead. */
+html{touch-action:pan-x pan-y;-webkit-tap-highlight-color:transparent}
+.more{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;padding:6px 0 14px}
 .music{user-select:none;-webkit-user-select:none;touch-action:pan-y;cursor:pointer}
 .system{position:relative;contain:layout style;content-visibility:auto}.ink{position:relative;height:100%;pointer-events:none}.ink svg{display:block}.overlay{position:absolute;inset:0;pointer-events:none}.overlay>*{position:absolute}
 .caret{background:var(--mark);border-radius:2px}.caret::before{content:'';position:absolute;left:-4px;top:-5px;width:10px;height:10px;border-radius:50%;background:var(--mark)}.playhead{background:var(--ac)}.playhead::before{background:var(--ac)}
 .halo{border-radius:50%;background:color-mix(in srgb,var(--mark) 45%,transparent)}.halo.fresh{background:color-mix(in srgb,var(--ac) 22%,transparent)}
-.zoom{position:absolute;right:22px;top:76px;display:flex;gap:6px;opacity:.85}.zoom .icon{width:44px;min-height:44px}
+.zoom{position:absolute;right:22px;top:76px;display:flex;gap:6px;opacity:.85}.zoom .icon{width:44px;min-height:44px}.zoom .btn{min-height:44px;padding:0 12px}
 .dock{background:var(--sf);border-top:1px solid var(--bd);padding:8px 12px max(8px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px}
 .line{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}.review{gap:8px 9px}.review .btn{padding:4px 11px}.review .switch{font-size:15px}.context{min-height:48px;display:grid;align-items:center}
+.tools{gap:8px}.tools .pick button{padding-inline:10px}.tools .btn{padding-inline:12px}
+.who{max-width:230px}.who span{overflow:hidden;text-overflow:ellipsis}.who .soft{flex-shrink:0}
+.partlist{list-style:none;margin:0;padding:0;border:1px solid var(--bd);border-radius:12px}.partlist li{display:flex;flex-direction:column;gap:10px;padding:4px 6px 4px 14px;border-left:5px solid transparent}.partlist li+li{border-top:1px solid var(--bd)}.partlist li.on{border-left-color:var(--ac);padding-bottom:14px}.partlist li.on>:not(:first-child){margin-right:8px}
+.partlist .open{flex:1;min-height:48px;border:0;background:none;text-align:left;cursor:pointer;display:flex;flex-direction:column;justify-content:center;padding:0;overflow-wrap:anywhere}.partlist .group{gap:0}.partlist .field input:not([type]){flex:1;max-width:70%}
+.adder select{flex:1}
+.frets{flex:1;display:grid;touch-action:none;user-select:none;-webkit-user-select:none;border-radius:6px;overflow:hidden;background:light-dark(#e9d9bd,#4a3b28);color:light-dark(#3d2f1c,#f0e3cc)}.frets>div{height:28px;position:relative;display:grid;place-items:center;border-right:2px solid light-dark(#a8987c,#8d7a5c);font-size:13px}.frets>div::before{content:'';position:absolute;left:0;right:0;top:50%;height:var(--th,1px);background:light-dark(#6b5a40,#c9b795)}.frets>div.nut{border-right:6px solid light-dark(#3d2f1c,#f0e3cc);background:var(--bg);color:var(--ink);font-weight:600}.frets>div span{position:relative;pointer-events:none}.frets>div.nut span{background:var(--bg);padding:0 6px}.frets>div.dot::after{content:'';position:absolute;width:11px;height:11px;border-radius:50%;background:light-dark(#b9a47c,#77633f);bottom:-6px}.frets>div.on{background:var(--mark)}.frets .num{height:18px;border:0;background:var(--sf);color:var(--mu)}.frets .num::before{display:none}.keys .turn{flex-direction:column;width:auto;padding:4px 10px;align-self:stretch}
 .hint{font-size:17px}.group{display:inline-flex;gap:6px}
 .lengths{display:inline-flex;gap:4px;flex-wrap:wrap}.note{width:48px;height:48px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);cursor:pointer;padding:0;overflow:hidden;position:relative}
 .note span{font:27px/1 Bravura;position:absolute;left:0;right:0;bottom:8px;line-height:0;text-align:center}.note em{font-size:21px;font-weight:700}
@@ -82,5 +91,5 @@ header{display:flex;align-items:center;gap:8px;min-height:60px;padding:max(6px,e
 @media(max-height:620px){.board{height:96px}.paper{padding-top:10px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 @page{margin:12mm}
-@media print{:root{color-scheme:light!important}html,body,#root,.editor{height:auto;display:block;background:#fff}.editor header,.dock,.zoom,.toast,.overlay,dialog{display:none!important}.scroller{overflow:visible;padding:0}.paper{border:0;padding:0;border-radius:0;background:#fff}.system{content-visibility:visible;break-inside:avoid;height:auto!important}.ink{height:auto}.ink svg{height:auto!important}}
+@media print{:root{color-scheme:light!important}html,body,#root,.editor{height:auto;display:block;background:#fff}.editor header,.dock,.zoom,.more,.toast,.overlay,dialog{display:none!important}.scroller{overflow:visible;padding:0}.paper{border:0;padding:0;border-radius:0;background:#fff}.system{content-visibility:visible;break-inside:avoid;height:auto!important}.ink{height:auto}.ink svg{height:auto!important}}
 .import{width:100%}.notes{margin:0;padding-left:20px;display:grid;gap:8px}

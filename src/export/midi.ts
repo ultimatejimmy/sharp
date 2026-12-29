@@ -1,5 +1,5 @@
-// Standard MIDI file (format 1): conductor track, right hand, left hand.
-import { PPQ, at, type Score } from '../model';
+// Standard MIDI file (format 1): a conductor track, then one track for each staff.
+import { PPQ, at, layout, partName, type Score } from '../model';
 import { perform } from '../perform';
 
 const vlq = (n: number): number[] => {
@@ -33,16 +33,21 @@ export function toMidi(s: Score): Uint8Array {
     if (`${time.num}/${time.den}` !== sig) { sig = `${time.num}/${time.den}`; head.push({ t, order: 1, data: [0xff, 0x58, 4, time.num, Math.log2(time.den), 24, 8] }); }
     if (f !== key) { key = f; head.push({ t, order: 1, data: [0xff, 0x59, 2, f & 255, 0] }); }
   }
-  const hands = [0, 1].map((staff) => {
-    const name = text(staff ? 'Left hand' : 'Right hand');
+  const staves = layout(s), solo = staves.every((x) => x.pi === 0);
+  // Each staff gets its own channel while there are enough of them; channel 10 is for drums.
+  const own = staves.length <= 15;
+  const tracks = staves.map((st) => {
+    const nth = (own ? st.i : st.pi) % 15, staff = nth >= 9 ? nth + 1 : nth;
+    const name = text(solo && st.label ? st.label : partName(s, st.pi) + (st.label ? `: ${st.label}` : ''));
     const msgs: Msg[] = [
       { t: 0, order: 0, data: [0xff, 0x03, ...vlq(name.length), ...name] },
-      { t: 0, order: 1, data: [0xc0 | staff, 0] },
+      { t: 0, order: 1, data: [0xc0 | staff, st.inst.gm] },
     ];
-    for (const p of perf.pedals) msgs.push({ t: p.a, order: 4, data: [0xb0 | staff, 64, 127] }, { t: p.b, order: 1, data: [0xb0 | staff, 64, 0] });
+    if (st.part.level !== undefined) msgs.push({ t: 0, order: 1, data: [0xb0 | staff, 7, Math.round(st.part.level * 127)] });
+    for (const p of perf.pedals) if (p.part === st.pi) msgs.push({ t: p.a, order: 4, data: [0xb0 | staff, 64, 127] }, { t: p.b, order: 1, data: [0xb0 | staff, 64, 0] });
     // Both voices share a channel, so merge overlapping copies of one pitch.
     const byPitch = new Map<number, { a: number; b: number; vel: number }[]>();
-    for (const x of perf.strikes) if (x.staff === staff) byPitch.set(x.p, [...(byPitch.get(x.p) ?? []), { a: x.t, b: x.t + x.d, vel: x.vel }]);
+    for (const x of perf.strikes) if (x.staff === st.i) byPitch.set(x.p, [...(byPitch.get(x.p) ?? []), { a: x.t, b: x.t + x.d, vel: x.vel }]);
     for (const [p, list] of byPitch) list.forEach((x, i) => {
       const next = list[i + 1];
       if (next && next.a === x.a) { next.b = Math.max(next.b, x.b); return; }
@@ -50,5 +55,5 @@ export function toMidi(s: Score): Uint8Array {
     });
     return track(msgs);
   });
-  return new Uint8Array([...text('MThd'), ...u32(6), 0, 1, 0, 3, PPQ >> 8, PPQ & 255, ...track(head), ...hands[0], ...hands[1]]);
+  return new Uint8Array([...text('MThd'), ...u32(6), 0, 1, 0, staves.length + 1, PPQ >> 8, PPQ & 255, ...track(head), ...tracks.flat()]);
 }

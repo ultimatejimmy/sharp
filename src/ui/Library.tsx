@@ -1,6 +1,8 @@
 import { useRef, useState } from 'preact/hooks';
 import { Copy, Download, FileInput, FolderOpen, Plus, Settings, Trash2 } from 'lucide-preact';
-import type { Score } from '../model';
+import { partName, partsOf, type Score } from '../model';
+import { InstrumentOptions } from './Instruments';
+import { instrument } from '../instruments';
 import { store } from '../store';
 import { KeySelect, Mark, Sheet, TempoField, TimeSelect, useStore } from './parts';
 import { download } from './files';
@@ -25,7 +27,7 @@ export function Library() {
         <button class="btn import" onClick={() => pdf.current!.click()}><FileInput />Import a PDF from Flat or MuseScore</button>
         {s.scores.length > 0 && <ul class="card scores">
           {s.scores.map((x) => <li key={x.id}>
-            <button class="open" onClick={() => s.open(x)}><strong>{x.title || 'Untitled'}</strong><span>{[x.composer, `${x.measures} measures`, new Date(x.updated).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })].filter(Boolean).join(' · ')}</span></button>
+            <button class="open" onClick={() => s.open(x)}><strong>{x.title || 'Untitled'}</strong><span>{[x.composer, partsOf(x).length > 1 ? `${partsOf(x).length} instruments` : x.parts && partName(x, 0), `${x.measures} measures`, new Date(x.updated).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })].filter(Boolean).join(' · ')}</span></button>
             <button class="icon plain" aria-label={`Duplicate ${x.title}`} onClick={() => s.duplicate(x)}><Copy /></button>
             <button class="icon plain" aria-label={`Delete ${x.title}`} onClick={() => setDoomed(x)}><Trash2 /></button>
           </li>)}
@@ -48,22 +50,23 @@ export function Library() {
 
 function NewScore({ onClose }: { onClose: () => void }) {
   const [title, setTitle] = useState(''), [composer, setComposer] = useState('');
-  const [time, setTime] = useState('4/4'), [fifths, setFifths] = useState(0), [bpm, setBpm] = useState(100);
+  const [time, setTime] = useState('4/4'), [fifths, setFifths] = useState(0), [bpm, setBpm] = useState(100), [inst, setInst] = useState('piano');
   const go = (e: Event) => {
     e.preventDefault();
     const [num, den] = time.split('/').map(Number);
     void store.connect();
-    store.create({ title: title.trim() || 'Untitled', composer: composer.trim(), num, den, fifths, bpm });
+    store.create({ title: title.trim() || 'Untitled', composer: composer.trim(), num, den, fifths, bpm, parts: [{ inst, ...(instrument(inst).strings ? { tab: true } : {}) }] });
   };
   return (
     <Sheet title="New arrangement" onClose={onClose}>
       <form onSubmit={go}>
         <label class="stack">Title<input autofocus value={title} onInput={(e) => setTitle(e.currentTarget.value)} placeholder="Untitled" /></label>
         <label class="stack">Composer or movie<input value={composer} onInput={(e) => setComposer(e.currentTarget.value)} /></label>
+        <label class="field">Instrument<select aria-label="Instrument" value={inst} onChange={(e) => setInst(e.currentTarget.value)}><InstrumentOptions /></select></label>
         <TempoField value={bpm} set={setBpm} />
         <TimeSelect value={time} set={setTime} />
         <KeySelect value={fifths} set={setFifths} />
-        <p class="soft">You can change any of these later, even part way through the piece.</p>
+        <p class="soft">You can change any of these later, and add more instruments.</p>
         <button class="btn main">Start</button>
       </form>
     </Sheet>

@@ -1,14 +1,14 @@
 // Turns the score into what a pianist would actually do: repeats taken, dynamics
 // shaped, staccatos short, trills shaken, tempo stretched. Playback and MIDI
 // export both use this, so what you hear is what you export.
-import { PPQ, at, endOf, findTies, measureLen, measureStarts, noteKey, placedLines, staffOf, type Dyn, type Ev, type Score } from './model';
+import { PPQ, at, endOf, findTies, measureLen, measureStarts, noteKey, layout, placedLines, staffOf, type Dyn, type Ev, type Score } from './model';
 import { keyAlter, spell } from './notate';
 
 export interface Strike { t: number; d: number; p: number; vel: number; staff: number } // t, d in performed ticks
 export interface Performance {
   strikes: Strike[];
   tempo: { t: number; bpm: number }[];
-  pedals: { a: number; b: number }[];
+  pedals: { a: number; b: number; part: number }[];
   measures: { m: number; t: number }[];
   length: number;
   toSec(t: number): number;
@@ -60,9 +60,9 @@ const LEVEL: Record<Dyn, number> = { ppp: 28, pp: 38, p: 50, mp: 64, mf: 78, f: 
 
 function loudness(s: Score) {
   const lines = placedLines(s).filter((l) => l.kind === 'cresc' || l.kind === 'dim');
-  const own = [0, 1].map((k) => s.events.some((e) => e.dyn && staffOf(e.v) === k) || lines.some((l) => l.staff === k));
-  // One set of dynamics between the staves speaks for both hands.
-  const source = (staff: number) => (own[staff] ? staff : own[1 - staff] ? 1 - staff : staff);
+  const staves = layout(s), own = staves.map(({ i: k }) => s.events.some((e) => e.dyn && staffOf(e.v) === k) || lines.some((l) => l.staff === k));
+  // One set of dynamics between the staves speaks for the whole instrument.
+  const source = (staff: number) => (own[staff] ? staff : staves.find((x) => x.pi === staves[staff].pi && own[x.i])?.i ?? staff);
   const make = (staff: number) => {
     const dyns = s.events.filter((e) => e.dyn && e.dyn !== 'sfz' && staffOf(e.v) === staff).map((e) => ({ t: e.start, v: LEVEL[e.dyn!] })).sort((a, b) => a.t - b.t);
     const pts: { a: number; b: number; from: number; to: number }[] = [];
@@ -82,7 +82,7 @@ function loudness(s: Score) {
       return v;
     };
   };
-  const f = [make(source(0)), make(source(1))];
+  const f = staves.map((x) => make(source(x.i)));
   return (staff: number, t: number) => f[staff](t);
 }
 
@@ -198,7 +198,7 @@ export function perform(s: Score): Performance {
   const secs = [0];
   for (let i = 1; i < clean.length; i++) secs.push(secs[i - 1] + ((clean[i].t - clean[i - 1].t) / PPQ) * (60 / clean[i - 1].bpm));
   const pedals = segs.flatMap((g) => placedLines(s).filter((l) => l.kind === 'pedal' && l.start < g.to && l.end > g.from)
-    .map((l) => ({ a: g.at + Math.max(l.start, g.from) - g.from, b: g.at + Math.min(l.end, g.to) - g.from }))).sort((a, b) => a.a - b.a);
+    .map((l) => ({ part: layout(s)[l.staff].pi, a: g.at + Math.max(l.start, g.from) - g.from, b: g.at + Math.min(l.end, g.to) - g.from }))).sort((a, b) => a.a - b.a);
   const seg = (x: number) => { let r = segs[0]; for (const g of segs) if (g.at <= x) r = g; return r; };
   return {
     strikes, tempo: clean, pedals, measures, length,

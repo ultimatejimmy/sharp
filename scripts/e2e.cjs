@@ -27,6 +27,10 @@ function fakeMidi() {
       t += len;
     }
   };
+  // What the app asks the speakers for: looped recordings, plain recordings, or the stand-in tone.
+  window.heard = [];
+  const rec = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (...a) { window.heard.push({ loop: this.loop, rate: this.playbackRate.value }); return rec.apply(this, a); };
+  const osc = OscillatorNode.prototype.start; OscillatorNode.prototype.start = function (...a) { window.heard.push({ tone: true }); return osc.apply(this, a); };
   window.unplug = () => { input.state = 'disconnected'; access.onstatechange?.(); };
 }
 
@@ -39,7 +43,7 @@ function fakeMidi() {
   const url = `http://localhost:${server.address().port}/`;
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
 
-  async function start(opts = {}, title = 'Test piece') {
+  async function start(opts = {}, title = 'Test piece', inst = '') {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: true, ...opts });
     ctx.setDefaultTimeout(8000);
     const page = await ctx.newPage();
@@ -48,6 +52,7 @@ function fakeMidi() {
     await page.goto(url);
     await page.getByRole('button', { name: /Start an arrangement|New arrangement/ }).click();
     await page.getByLabel('Title').fill(title);
+    if (inst) await page.getByLabel('Instrument', { exact: true }).selectOption({ label: inst });
     await page.getByRole('button', { name: 'Start', exact: true }).click();
     await page.getByRole('button', { name: 'Connected' }).waitFor();
     return { ctx, page, errors };
@@ -334,6 +339,103 @@ function fakeMidi() {
       await page.getByRole('button', { name: 'OK' }).click();
       return errors;
     },
+    async sizes() {
+      const { page, ctx, errors } = await start({ isMobile: true }, 'Zoom');
+      const cdp = await ctx.newCDPSession(page), staff = () => page.evaluate(() => document.querySelector('.system').getBoundingClientRect().height);
+      const pinch = async (x, y, k) => {
+        const a = k > 1 ? 50 : 50 / k, at = (d) => [{ x: x - d, y, id: 0 }, { x: x + d, y, id: 1 }], send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+        await send('touchStart', at(a)); for (let i = 1; i <= 10; i++) { await send('touchMove', at(a * (1 + ((k - 1) * i) / 10))); await page.waitForTimeout(16); } await send('touchEnd', []); await page.waitForTimeout(300);
+      };
+      const scale = () => page.evaluate(() => visualViewport.scale), h0 = await staff();
+      // Fingers on the buttons must not blow up the page, which nothing in the music could undo.
+      const dock = await page.locator('.dock').boundingBox(); await pinch(300, dock.y + dock.height - 30, 1.8); assert.equal(await scale(), 1); assert.equal(await staff(), h0);
+      await pinch(500, 250, 1.6); assert.equal(await scale(), 1); const h1 = await staff(); assert.ok(h1 > h0 * 1.4, 'pinching makes the music bigger');
+      await page.getByRole('button', { name: 'Smaller music' }).click(); assert.ok(await staff() < h1);
+      await pinch(500, 250, 0.5); assert.ok(await staff() < h0);
+      await page.getByRole('button', { name: 'Normal size' }).click(); assert.ok(Math.abs(await staff() - h0) < 1);
+      // Adding measures, where the music ends.
+      await page.getByRole('button', { name: 'Add a measure' }).click(); assert.equal((await saved(page)).measures, 9);
+      await page.getByRole('button', { name: 'Add 4 measures' }).click(); assert.equal((await saved(page)).measures, 13);
+      // A tap moves the marker and leaves the drawn music alone.
+      await page.evaluate(() => { window.redrawn = 0; new MutationObserver((l) => { redrawn += l.length; }).observe(document.querySelector('.music'), { childList: true, subtree: true, attributes: true }); document.querySelectorAll('.overlay').forEach((o) => { o.dataset.o = '1'; }); });
+      await page.waitForTimeout(100); await page.evaluate(() => { redrawn = 0; });
+      const box = await page.locator('.system').first().boundingBox(); await page.touchscreen.tap(box.x + 400, box.y + 80); await page.waitForTimeout(500);
+      const other = await page.evaluate(() => redrawn); assert.ok(other <= 4, `a tap changed ${other} things in the music`);
+      assert.match(await page.evaluate(() => getComputedStyle(document.querySelector('.music')).webkitTapHighlightColor), /rgba\(0, 0, 0, 0\)/);
+      await reachable(page, 'sizes'); await shot(page, 'sizes');
+      return errors;
+    },
+    async organ() {
+      const { page, errors } = await start({}, 'Toccata', 'Pipe organ');
+      assert.equal((await saved(page)).parts[0].inst, 'organ');
+      await page.waitForFunction(() => performance.getEntriesByType('resource').some((r) => /sounds\/organ\..*snd/.test(r.name) && r.responseEnd));
+      await page.waitForTimeout(500); await page.evaluate(() => { heard.length = 0; });
+      await page.getByRole('radio', { name: 'Pedals' }).click();
+      await page.evaluate(() => playPhrase([[36, 2], [43, 2]], 120)); await written(page);
+      let s = await saved(page); assert.deepEqual(lane(s, 4), [[0, 960], [960, 960]]);
+      assert.ok((await page.evaluate(() => heard)).every((x) => x.loop), 'organ notes must sustain');
+      // It lands on the staff the player says it was for.
+      await page.getByRole('radio', { name: 'Left hand', exact: true }).click(); s = await saved(page); assert.equal(lane(s, 2).length, 2); assert.equal(lane(s, 4).length, 0);
+      await page.getByRole('radio', { name: 'Pedals', exact: true }).first().click(); s = await saved(page); assert.equal(lane(s, 4).length, 2);
+      // Both hands go on the manuals, never the pedals. Tapping the top staff moves there first.
+      const box = await page.locator('.system').first().boundingBox();
+      await page.mouse.click(box.x + 210, box.y + 70);
+      assert.equal(await page.getByRole('radio', { name: 'Right hand, voice 1' }).getAttribute('aria-checked'), 'true');
+      await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft');
+      await page.getByRole('radio', { name: /Both hands/ }).click();
+      await page.evaluate(() => playPhrase([[[48, 55, 72, 76], 2], [[47, 55, 74, 79], 2]], 120)); await written(page);
+      s = await saved(page); assert.equal(lane(s, 0).length, 2); assert.equal(lane(s, 2).length, 2); assert.equal(lane(s, 4).length, 2);
+      await reachable(page, 'organ'); await shot(page, 'organ');
+      return errors;
+    },
+    async guitar() {
+      const { page, errors } = await start({}, 'Campfire', 'Acoustic guitar');
+      await page.getByRole('radio', { name: /Choose a length/ }).click();
+      await page.getByRole('button', { name: 'On-screen piano' }).click();
+      const fret = (s, f) => page.locator(`.frets [data-s="${s}"]`).nth(f);
+      for (const [s, f] of [[5, 3], [4, 2], [1, 5], [0, 3]]) { const b = await fret(s, f).boundingBox(); await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); }
+      let s = await saved(page);
+      assert.deepEqual(s.events.map((e) => [e.notes[0].p, e.notes[0].str]), [[43, 5], [47, 4], [64, 1], [67, 0]]);
+      const tab = () => page.evaluate(() => [...document.querySelectorAll('.ink text')].map((t) => t.textContent).filter((t) => /^\d+$/.test(t) && t.length < 3).join());
+      assert.match(await tab(), /3,2,5,3/);
+      // The same note on another string.
+      const heads = await page.evaluate(() => { const svg = document.querySelector('.ink svg'); return [...svg.querySelectorAll('text')].filter((t) => t.textContent === '5').map((t) => { const r = t.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }); });
+      await page.mouse.click(...heads.at(-1));
+      await page.getByLabel('String', { exact: true }).selectOption({ label: '3, fret 9' }); s = await saved(page); assert.equal(s.events[2].notes[0].str, 2);
+      assert.match(await tab(), /3,2,9,3/);
+      await reachable(page, 'guitar'); await shot(page, 'guitar');
+      return errors;
+    },
+    async band() {
+      const { page, errors } = await start({}, 'Main theme');
+      await page.evaluate(() => playPhrase([[72, 1], [74, 1], [76, 1], [77, 1]], 120)); await written(page);
+      await page.keyboard.press('Control+a'); await page.getByRole('button', { name: 'Copy', exact: true }).click();
+      const open = () => page.getByTitle(/^Instruments/).click(), close = () => page.getByRole('button', { name: 'Close' }).click();
+      const add = async (label) => { await page.getByLabel('Instrument to add').selectOption({ label }); await page.getByRole('button', { name: 'Add', exact: true }).click(); };
+      await open(); await add('Violin'); await add('Bass guitar'); await add('Violin'); await shot(page, 'instruments');
+      let s = await saved(page); assert.deepEqual(s.parts.map((p) => p.inst), ['piano', 'violin', 'bass', 'violin']);
+      // Paste the tune onto the second violin, one staff lower than the bass.
+      await page.getByRole('button', { name: 'Violin 1', exact: true }).click(); await close();
+      await page.keyboard.press('Escape'); for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowLeft');
+      await page.getByRole('button', { name: 'Paste' }).click();
+      s = await saved(page); assert.equal(lane(s, 4).length, 4); assert.equal(lane(s, 0).length, 4);
+      // Everything stays with its instrument when they are moved, removed and brought back.
+      await open(); await page.getByRole('button', { name: 'Move Violin 1 up' }).click();
+      s = await saved(page); assert.deepEqual([lane(s, 0).length, lane(s, 2).length], [4, 4]);
+      await page.getByRole('button', { name: 'Remove Violin 1' }).click(); s = await saved(page); assert.equal(s.events.length, 4);
+      await close(); await page.getByRole('button', { name: 'Undo' }).click(); s = await saved(page); assert.equal(s.events.length, 8);
+      // A piano part with two hands in use keeps both when it becomes a flute.
+      await open(); await page.getByRole('button', { name: 'Violin 1', exact: true }).click(); await page.getByLabel('Instrument', { exact: true }).selectOption({ label: 'Flute' });
+      s = await saved(page); assert.equal(s.parts[0].inst, 'flute'); assert.equal(lane(s, 0).length, 4);
+      await close(); await page.evaluate(() => { heard.length = 0; }); await page.keyboard.press('Home'); await page.getByRole('button', { name: 'Play', exact: true }).click(); await page.waitForTimeout(1500);
+      const h = await page.evaluate(() => heard); assert.ok(h.some((x) => x.loop) && h.some((x) => x.loop === false) && !h.some((x) => x.tone), 'flute and piano together: ' + JSON.stringify(h));
+      await page.getByRole('button', { name: 'Stop' }).click();
+      await reachable(page, 'band'); await shot(page, 'band');
+      await page.getByRole('button', { name: 'Print or export' }).click(); await page.getByLabel('Print', { exact: true }).selectOption({ label: 'Only Flute' });
+      await page.evaluate(() => { window.print = () => { window.rows = document.querySelector('.ink').querySelectorAll('.vf-clef').length; }; });
+      await page.getByRole('button', { name: 'Print or save as PDF' }).click(); await page.waitForFunction(() => window.rows !== undefined); assert.equal(await page.evaluate(() => window.rows), 1);
+      return errors;
+    },
     async offline() {
       const { page, ctx, errors } = await start({}, 'No internet');
       await page.evaluate(() => navigator.serviceWorker.ready);
@@ -342,7 +444,13 @@ function fakeMidi() {
       await ctx.setOffline(true); await page.reload();
       await page.getByText('No internet').click(); await page.locator('.system').first().waitFor();
       const ok = await page.evaluate(async () => (await fetch('./piano/C4.ogg')).ok); assert.ok(ok);
-      return errors.filter((e) => !/ERR_INTERNET_DISCONNECTED/.test(e));
+      // An instrument used once stays on the device; the rest are never fetched up front.
+      await ctx.setOffline(false); await page.getByTitle(/^Instruments/).click(); await page.getByLabel('Instrument to add').selectOption({ label: 'Harp' }); await page.getByRole('button', { name: 'Add', exact: true }).click();
+      await page.waitForFunction(async () => (await (await caches.open('sharp-sounds')).keys()).length === 1);
+      await saved(page); await ctx.setOffline(true); await page.reload(); await page.getByText('No internet').click(); await page.locator('.system').first().waitFor(); await page.waitForTimeout(600);
+      assert.equal(await page.getByText(/Couldn’t load/).count(), 0);
+      await page.getByTitle(/^Instruments/).click(); await page.getByLabel('Instrument to add').selectOption({ label: 'Tuba' }); await page.getByRole('button', { name: 'Add', exact: true }).click(); await page.getByText(/Couldn’t load the tuba sound/).waitFor();
+      return errors.filter((e) => !/ERR_INTERNET_DISCONNECTED|ERR_FAILED/.test(e));
     },
   };
   const list = Object.entries(journeys).filter(([n]) => !only || n === only);

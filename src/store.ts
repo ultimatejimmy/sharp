@@ -1,7 +1,8 @@
 // Everything the app knows, and everything it can do.
 import * as M from './model';
-import type { Ev, Score, Sel, VoiceId } from './model';
-import { Piano } from './audio';
+import type { Ev, Part, Score, Sel, Staff, VoiceId } from './model';
+import { instrument } from './instruments';
+import { Band } from './audio';
 import { connectMidi, midiAllowed, type MidiStatus } from './midi';
 import { leftHand, type Struck } from './hands';
 import { quantize, toEvents, type Guess, type Played } from './quantize';
@@ -13,9 +14,9 @@ export type Tup = 0 | 2 | 3 | 5;
 const TUP: Record<Tup, number> = { 0: 1, 2: 3 / 2, 3: 2 / 3, 5: 4 / 5 };
 interface Settings {
   volume: number; pause: number; finest: 240 | 120 | 60; triplets: boolean; splitHeld: boolean;
-  zoom: number; piano: boolean; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
+  zoom: number; piano: boolean; frets: boolean; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
 }
-const DEFAULTS: Settings = { volume: 0.8, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, click: false, shift: true, theme: 'auto' };
+const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, frets: true, click: false, shift: true, theme: 'auto' };
 
 interface Take { notes: Played[]; open: Map<number, Played>; t0: number | null }
 export interface Review { base: Score; played: Played[]; guess: Guess; at: number; voice: VoiceId; hands: boolean; click: boolean; bpm: number; sure: number; length?: number; ids: Set<string> }
@@ -27,7 +28,7 @@ class Store {
   sel: Sel = new Set();
   cursor = 0;
   voice: VoiceId = 0;
-  hands = false; // sort what is played onto both clefs
+  hands = false; // sort what is played onto both staves of the instrument
   mode: Mode = 'play';
   len = 480; dot = false; tup: Tup = 0;
   symbols = false; // the symbols panel is open
@@ -48,7 +49,7 @@ class Store {
   brought: { title: string; measures: number; notes: string[] } | null = null;
   toast = '';
   set: Settings;
-  readonly piano = new Piano();
+  readonly piano = new Band();
 
   private undoStack: Score[] = [];
   private redoStack: Score[] = [];
@@ -64,10 +65,13 @@ class Store {
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem('sharp-settings') ?? '{}'); } catch { /* start fresh */ }
     this.set = { ...DEFAULTS, ...saved };
+    // Changing any setting used to save the old, quieter usual volume too.
+    try { if (this.set.volume === 0.8 && !localStorage.getItem('sharp-louder')) this.set.volume = 1; localStorage.setItem('sharp-louder', '1'); } catch { /* private mode */ }
     this.piano.setVolume(this.set.volume);
+    this.piano.onMissing = (id) => this.say(`Couldn’t load the ${instrument(id).name.toLowerCase()} sound, so the piano fills in. Connect to the internet once and it stays on this device.`);
   }
   subscribe(f: () => void) { this.listeners.add(f); return () => { this.listeners.delete(f); }; }
-  emit() { for (const f of this.listeners) f(); }
+  emit() { this.piano.inst = this.score ? this.staff.inst.id : 'piano'; for (const f of this.listeners) f(); }
   say(text: string) {
     this.toast = text; clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => { this.toast = ''; this.emit(); }, 3800);
@@ -80,6 +84,8 @@ class Store {
     if (p.theme) this.applyTheme();
     this.emit();
   }
+  /** Size of the music on screen; 1 is print size. */
+  setZoom(z: number) { this.change({ zoom: Math.min(2.2, Math.max(0.6, Math.round(z * 100) / 100)) }); }
   applyTheme() {
     if (this.set.theme === 'auto') delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = this.set.theme;
@@ -99,7 +105,8 @@ class Store {
   }
   open(s: Score) {
     this.score = s; this.undoStack = []; this.redoStack = []; this.sel = new Set();
-    this.cursor = 0; this.voice = 0; this.review = null; this.learned = null; this.take = null;
+    this.cursor = 0; this.voice = 0; this.hands &&= this.staff.n > 1; this.review = null;
+    this.piano.want(M.partsOf(s).map((p) => p.inst)); this.learned = null; this.take = null;
     // Pick up where the music stops.
     if (s.events.length) {
       const end = Math.max(...s.events.filter((e) => e.v === 0).map(M.endOf), 0);
@@ -107,7 +114,7 @@ class Store {
     }
     this.emit();
   }
-  create(p: { title: string; composer: string; num: number; den: number; fifths: number; bpm: number }) {
+  create(p: { title: string; composer: string; num: number; den: number; fifths: number; bpm: number; parts?: Part[] }) {
     const s = M.newScore(p);
     this.scores = [s, ...this.scores];
     this.open(s); this.write(s);
@@ -191,6 +198,7 @@ class Store {
     const ids = new Map(s.events.map((e) => [e.id, e]));
     this.sel = new Set([...this.sel].filter((k) => { const i = k.lastIndexOf(':'); return ids.get(k.slice(0, i))?.notes.some((n) => n.p === +k.slice(i + 1)); }));
     this.show({ ...s, title: this.score.title, composer: this.score.composer });
+    this.steady();
     this.cursor = Math.min(this.cursor, M.measureStarts(s)[s.measures]);
     this.emit();
   }
@@ -206,6 +214,79 @@ class Store {
     if (this.playing) this.togglePlay(true);
     this.emit();
   }
+  /** Undo and changes of instrument can take away the staff being written on. */
+  private steady() {
+    const all = M.layout(this.score!);
+    if (this.voice >= all.length * 2) this.voice = 0;
+    if (this.staff.n < 2) this.hands = false;
+    this.piano.want(M.partsOf(this.score!).map((p) => p.inst));
+  }
+
+  // ----------------------------------------------------------- instruments ---
+  /** The staff being written on, and so the instrument being heard. */
+  get staff(): Staff { return M.staffInfo(this.score!, M.staffOf(this.voice)); }
+  /** Which staves the next notes go to: one, or the two hands of this instrument. */
+  get reach(): [number, number] { const { i, first } = this.staff; return this.hands ? [first, first + 1] : [i, i]; }
+  private inReach(v: VoiceId) { const [a, b] = this.reach; return this.hands ? M.staffOf(v) >= a && M.staffOf(v) <= b : v === this.voice; }
+  private reshape(s: Score, pi: number) {
+    this.commit(s, new Set());
+    this.choosePart(Math.min(pi, M.partsOf(s).length - 1)); this.steady(); this.emit();
+  }
+  choosePart(pi: number) {
+    const first = M.layout(this.score!).find((x) => x.pi === pi)!;
+    if (this.staff.pi !== pi) this.setVoice(first.i * 2);
+  }
+  addPart(id: string) {
+    const s = this.score; if (!s) return;
+    const part: Part = { inst: id, ...(instrument(id).strings ? { tab: true } : {}) };
+    if (M.layout(s).length + instrument(id).staves.length > M.MAX_STAVES) return this.say('That is as many instruments as one score can hold.');
+    this.reshape(M.addPart(s, part), M.partsOf(s).length);
+  }
+  removePart(pi: number) {
+    const s = this.score; if (!s || M.partsOf(s).length < 2) return;
+    const name = M.partName(s, pi);
+    this.reshape(M.removePart(s, pi), pi);
+    this.say(`${name} removed. Undo brings it back.`);
+  }
+  movePart(pi: number, by: number) {
+    const s = this.score; if (!s || pi + by < 0 || pi + by >= M.partsOf(s).length) return;
+    const { pi: mine, k } = this.staff, layer = M.layerOf(this.voice), order = M.partsOf(s).map((_, i) => i);
+    order.splice(pi, 1); order.splice(pi + by, 0, pi);
+    this.commit(M.movePart(s, pi, pi + by), new Set());
+    this.voice = (M.layout(this.score!).find((x) => x.pi === order.indexOf(mine))!.first + k) * 2 + layer; this.emit();
+  }
+  swapPart(pi: number, id: string) {
+    const s = this.score; if (!s) return;
+    const { inst: was, staves: _, name: _n, tab: _t, tuning: _u, ...rest } = M.partsOf(s)[pi]; if (was === id) return;
+    const part: Part = { ...rest, inst: id, ...(instrument(id).strings ? { tab: true } : {}) }, next = M.changePart(s, pi, part);
+    this.reshape(next, pi);
+    if (M.partsOf(next)[pi].staves) this.say('There are notes on more staves than this instrument needs, so they were all kept. Move them together and you can remove the extra staff.');
+  }
+  setStaves(pi: number, n: number) {
+    const s = this.score; if (!s) return;
+    const next = M.changePart(s, pi, { ...M.partsOf(s)[pi], staves: n });
+    if (M.layout(next).filter((x) => x.pi === pi).length !== n) return this.say('That staff still has notes. Move or delete them first.');
+    this.reshape(next, pi);
+  }
+  /** Name, volume and tab. Volume can be dragged, so it does not fill up undo. */
+  tunePart(pi: number, p: Partial<Part>) {
+    const s = this.score; if (!s) return;
+    const parts = M.partsOf(s).map((x, i) => {
+      if (i !== pi) return x;
+      const n = { ...x, ...p }; for (const k of Object.keys(n) as (keyof Part)[]) if (n[k] === undefined || n[k] === '') delete n[k];
+      if (n.level === 1) delete n.level;
+      return n;
+    });
+    const next: Score = { ...s, parts: M.plainParts(parts) };
+    if (!next.parts) delete next.parts;
+    if ('level' in p) this.show(next); else this.commit(next);
+  }
+  /** Play this note on another string. */
+  setString(key: string, str: number) {
+    const s = this.score; if (!s) return;
+    this.touch(M.mapNotes(s, new Set([key]), (n) => ({ ...n, str })).score);
+  }
+
   setVoice(v: VoiceId) { this.voice = v; this.hands = false; this.settle(); this.stepChord = null; this.emit(); }
 
   /** The length the buttons currently describe. */
@@ -254,7 +335,7 @@ class Store {
     if (!this.score || !this.sel.size) return;
     const all = [...this.sel].map((k) => +k.slice(k.lastIndexOf(':') + 1));
     if (Math.min(...all) + d < 21 || Math.max(...all) + d > 108) return;
-    const r = M.mapNotes(this.score, this.sel, ({ flip: _, ...n }) => ({ ...n, p: n.p + d }));
+    const r = M.mapNotes(this.score, this.sel, ({ flip: _, str: _s, ...n }) => ({ ...n, p: n.p + d }));
     this.commit(r.score, r.sel);
     if (this.sel.size === 1) this.blip([...all][0] + d);
   }
@@ -287,8 +368,7 @@ class Store {
     }
     if (this.sel.size) return this.erase();
     this.stepChord = null;
-    const both = this.hands;
-    const mine = this.score.events.filter((e) => (both || e.v === this.voice) && e.start < this.cursor);
+    const mine = this.score.events.filter((e) => this.inReach(e.v) && e.start < this.cursor);
     if (!mine.length) return this.say('Nothing before the marker to delete.');
     const end = Math.max(...mine.map(M.endOf)), start = Math.max(...mine.map((e) => e.start));
     if (end < this.cursor) return this.moveCursor(end); // step back over a gap first
@@ -296,13 +376,14 @@ class Store {
     this.commit({ ...this.score, events: this.score.events.filter((e) => !gone.has(e.id)) }, new Set());
     this.cursor = start; this.emit();
   }
-  toStaff(staff: 0 | 1) {
+  toStaff(staff: number) {
     if (!this.score) return;
     const r = M.moveToStaff(this.score, this.sel, staff);
     if (!r) return this.say('Both voices there already have notes in the way.');
     this.commit(r.score, r.sel);
+    if (staff !== this.staff.i) { this.voice = staff * 2; this.hands &&= this.staff.n > 1; this.emit(); }
   }
-  /** Sort the selected notes onto the two clefs by which hand would play them. */
+  /** Sort the selected notes onto the instrument's two staves by which hand would play them. */
   splitHands() {
     if (!this.score) return;
     const at = new Map<number, { notes: (Struck & { key: string })[] }>();
@@ -315,8 +396,9 @@ class Store {
     const moments = [...at.entries()].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
     const left = leftHand(moments);
     const keys = (l: boolean) => new Set(moments.flatMap((m) => m.notes).filter((n) => left.has(n) === l).map((n) => n.key));
-    const down = M.moveToStaff(this.score, keys(true), 1);
-    const up = down && M.moveToStaff(down.score, keys(false), 0);
+    const { first } = M.staffInfo(this.score, M.staffOf(this.targets[0]?.v ?? this.voice));
+    const down = M.moveToStaff(this.score, keys(true), first + 1);
+    const up = down && M.moveToStaff(down.score, keys(false), first);
     if (!down || !up) return this.say('Both voices there already have notes in the way.');
     if (up.score === this.score) return this.say('Those notes are already sorted between the hands.');
     this.commit(up.score, new Set([...down.sel, ...up.sel]));
@@ -341,11 +423,23 @@ class Store {
     if (!this.score) return;
     if (!this.clip) return this.say('Nothing copied yet. Select some notes and tap Copy.');
     const ids = new Map(this.clip.evs.map((e) => [e.id, M.uid()]));
-    const evs = this.clip.evs.map((e) => ({ ...e, id: ids.get(e.id)!, start: e.start + this.cursor }));
+    const to = this.landing(); if (!to) return this.say('Those notes need more voices than this staff has. Paste them one voice at a time.');
+    const evs = this.clip.evs.map((e) => ({ ...e, v: to.get(e.v)!, id: ids.get(e.id)!, start: e.start + this.cursor }));
     const next = M.placeEvents(this.score, evs);
     const lines = this.clip.lines.map((l) => ({ ...l, id: M.uid(), a: ids.get(l.a)!, b: ids.get(l.b)! }));
     this.commit(lines.length ? { ...next, lines: [...(next.lines ?? []), ...lines] } : next, new Set());
     this.cursor += this.clip.span; this.emit();
+  }
+  /** Where each copied voice goes: onto the staff with the marker, or back where it came from if that is the same instrument. */
+  private landing(): Map<VoiceId, VoiceId> | null {
+    const all = M.layout(this.score!), from = [...new Set(this.clip!.evs.map((e) => e.v))].sort((a, b) => a - b), here = this.staff;
+    const staves = [...new Set(from.map(M.staffOf))], one = staves.length === 1, same = from.every((v) => all[M.staffOf(v)]?.pi === here.pi);
+    if (same && (!one || this.hands)) return new Map(from.map((v) => [v, v]));
+    const base = one ? staves[0] : all[staves[0]]?.pi === all[staves[staves.length - 1]]?.pi ? all[staves[0]]?.first ?? staves[0] : staves[0];
+    const top = one ? here.i : here.first, room = one ? 1 : here.n;
+    // Two hands onto a violin: each line of music becomes one of its voices.
+    if (staves[staves.length - 1] - base >= room) return from.length > 2 ? null : new Map(from.map((v, i) => [v, here.i * 2 + i]));
+    return new Map(from.map((v) => [v, (top + M.staffOf(v) - base) * 2 + M.layerOf(v)]));
   }
   selectAll() { if (this.score) this.select(new Set(this.score.events.flatMap((e) => e.notes.map((n) => M.noteKey(e.id, n.p))))); }
   selectMeasure(m: number, staff: number) {
@@ -369,7 +463,7 @@ class Store {
   get targets(): Ev[] {
     const s = this.score; if (!s) return [];
     if (this.sel.size) { const ids = this.selIds; return s.events.filter((e) => ids.has(e.id)); }
-    const mine = s.events.filter((e) => (this.hands || e.v === this.voice) && e.start < this.cursor);
+    const mine = s.events.filter((e) => this.inReach(e.v) && e.start < this.cursor);
     const last = Math.max(...mine.map((e) => e.start));
     return mine.filter((e) => e.start === last);
   }
@@ -418,16 +512,16 @@ class Store {
     this.touch(M.toggleSign(s, kind, kind === 'ending' || /^(repeatStart|segno|coda)$/.test(kind) ? a : b, b, n));
   }
   /** Where a new clef would go: over several notes, or from one note (or the marker) onward. No hands means nothing to go by. */
-  get clefSpan(): { staffs: (0 | 1)[]; from: number; to: number | null } {
+  get clefSpan(): { staffs: number[]; from: number; to: number | null } {
     const t = this.sel.size ? this.targets : [];
-    if (!t.length) return { staffs: this.hands ? [] : [M.staffOf(this.voice) as 0 | 1], from: this.cursor, to: null };
+    if (!t.length) return { staffs: this.hands ? [] : [M.staffOf(this.voice)], from: this.cursor, to: null };
     const from = Math.min(...t.map((e) => e.start)), many = t.some((e) => e.start !== from);
-    return { staffs: ([0, 1] as const).filter((k) => t.some((e) => M.staffOf(e.v) === k)), from, to: many ? Math.max(...t.map(M.endOf)) : null };
+    return { staffs: [...new Set(t.map((e) => M.staffOf(e.v)))], from, to: many ? Math.max(...t.map(M.endOf)) : null };
   }
   clef(c: M.Clef) {
     const s = this.score; if (!s) return;
     const { staffs, from, to } = this.clefSpan;
-    if (!staffs.length) return this.say('Tap a note first, so Sharp knows which hand to change.');
+    if (!staffs.length) return this.say('Tap a note first, so Sharp knows which staff to change.');
     this.touch(staffs.reduce((x, k) => M.setClef(x, k, from, to, c), s));
   }
   hasClef(c: M.Clef) { const { staffs, from } = this.clefSpan; return !!this.score && staffs.length > 0 && staffs.every((k) => M.clefAt(this.score!, k, from) === c); }
@@ -465,18 +559,19 @@ class Store {
   }
   setMode(m: Mode) { this.graceFor = null; this.stopClick(); this.finishTake(); this.mode = m; this.stepChord = null; this.sel = new Set(); this.emit(); }
 
-  noteOn(p: number, vel: number, time: number) {
+  /** str: the string it was played on, from the on-screen fretboard. */
+  noteOn(p: number, vel: number, time: number, str?: number) {
     this.piano.noteOn(p, vel);
     this.down.add(p);
     if (!this.score) { this.emit(); return; }
     if (this.playing) this.halt();
     if (this.graceFor) this.addGrace(p);
-    else if (this.mode === 'step') this.stepOn(p);
+    else if (this.mode === 'step') this.stepOn(p, str);
     else if (this.mode === 'play' && (!this.set.click || this.recording)) {
       clearTimeout(this.pauseTimer);
       if (this.recording && this.take!.t0! - time > 300) { this.emit(); return; } // still counting in
       if (!this.take) { this.settle(); this.sel = new Set(); this.take = { notes: [], open: new Map(), t0: null }; }
-      const n: Played = { p, on: time / 1000, off: time / 1000 + 0.1 };
+      const n: Played = { p, on: time / 1000, off: time / 1000 + 0.1, ...(str === undefined ? {} : { str }) };
       this.take.notes.push(n); this.take.open.set(p, n);
     }
     this.emit();
@@ -496,12 +591,12 @@ class Store {
     if (!this.down.size && this.stepChord) { this.cursor = this.stepChord.start + this.stepChord.dur; this.stepChord = null; }
     this.emit();
   }
-  private stepOn(p: number) {
-    const s = this.score!;
-    const v: VoiceId = !this.hands ? this.voice : p >= 60 ? 0 : 2;
+  private stepOn(p: number, str?: number) {
+    const s = this.score!, right = this.reach[0] * 2, note: M.Note = str === undefined ? { p } : { p, str };
+    const v: VoiceId = !this.hands ? this.voice : p >= 60 ? right : right + 2;
     const c = this.stepChord, id = c?.ids.get(v);
-    if (id) return this.show(M.addToChord(s, id, [{ p }])); // same chord, same undo step
-    const e: Ev = { id: M.uid(), v, start: c?.start ?? this.cursor, dur: c?.dur ?? this.dur, notes: [{ p }], ...(this.tup === 2 ? { duplet: true } : {}) };
+    if (id) return this.show(M.addToChord(s, id, [note])); // same chord, same undo step
+    const e: Ev = { id: M.uid(), v, start: c?.start ?? this.cursor, dur: c?.dur ?? this.dur, notes: [note], ...(this.tup === 2 ? { duplet: true } : {}) };
     const next = M.placeEvents(s, [e]);
     if (c) { c.ids.set(v, e.id); this.show(next); return; }
     this.commit(next, new Set());
@@ -542,11 +637,11 @@ class Store {
     for (const n of t.open.values()) n.off = Math.max(n.off, now);
     const click = t.t0 !== null;
     const zero = click ? t.t0! / 1000 : t.notes[0].on;
-    const played = t.notes.map((n) => ({ p: n.p, on: n.on - zero, off: n.off - zero }));
+    const played = t.notes.map((n) => ({ ...n, on: n.on - zero, off: n.off - zero }));
     const { bpm } = this.here();
     const learned = click ? null : this.learned;
     const base = this.score;
-    const r: Review = { base, played, guess: null!, at: this.cursor, voice: this.voice, hands: this.hands, click, bpm: learned?.bpm ?? bpm, sure: learned?.sure ?? 0.5, ids: new Set() };
+    const r: Review = { base, played, guess: null!, at: this.cursor, voice: this.hands ? this.reach[0] * 2 : this.voice, hands: this.hands, click, bpm: learned?.bpm ?? bpm, sure: learned?.sure ?? 0.5, ids: new Set() };
     this.commit(this.guess(r), new Set());
     this.review = r; this.cursor = r.at + r.guess.length; this.emit();
   }
@@ -561,12 +656,13 @@ class Store {
     return M.placeEvents(r.base, evs);
   }
   /** Think again about the last phrase with a hint from the player. */
-  again(hint: { factor?: number; bars?: number; hand?: 'right' | 'left' | 'both'; set?: Partial<Settings> }) {
+  again(hint: { factor?: number; bars?: number; hand?: number | 'both'; set?: Partial<Settings> }) {
     const r = this.review; if (!r) return;
     if (hint.set) this.change(hint.set);
-    if (hint.hand) { // and send the next phrase to the same place
+    if (hint.hand !== undefined) { // and send the next phrase to the same place
       r.hands = this.hands = hint.hand === 'both';
-      if (!r.hands) r.voice = this.voice = ((r.voice & 1) | (hint.hand === 'left' ? 2 : 0)) as VoiceId;
+      const info = M.staffInfo(r.base, M.staffOf(r.voice));
+      r.voice = this.voice = hint.hand === 'both' ? info.first * 2 : hint.hand * 2 + M.layerOf(r.voice);
     }
     if (hint.factor) { r.bpm = r.guess.bpm * hint.factor; r.sure = 0.1; r.length = undefined; r.click = false; }
     if (hint.bars) {
@@ -608,9 +704,9 @@ class Store {
   }
 
   // --------------------------------------------------------------- measures ---
-  measure(op: 'insert' | 'delete' | 'append', m: number) {
+  measure(op: 'insert' | 'delete' | 'append', m: number, count = 1) {
     const s = this.score; if (!s) return;
-    if (op === 'append') return this.commit({ ...s, measures: s.measures + 4 });
+    if (op === 'append') return this.commit({ ...s, measures: s.measures + count });
     const n = op === 'insert' ? M.insertMeasure(s, m) : M.deleteMeasure(s, m);
     this.commit(n, new Set());
     this.cursor = M.measureStarts(n)[Math.min(m, n.measures - 1)]; this.emit();

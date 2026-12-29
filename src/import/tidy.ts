@@ -1,14 +1,14 @@
-// Shared by the importers: fit notes into the four voices, and be honest about
+// Shared by the importers: fit notes into two voices per staff, and be honest about
 // anything the page cannot show exactly.
-import { PPQ, SMALLEST, endOf, measureAt, measureStarts, mergeNotes, type Ev, type Score, type VoiceId } from '../model';
+import { PPQ, SMALLEST, endOf, measureAt, measureStarts, mergeNotes, type Ev, type Score } from '../model';
 import { context, notateMeasure } from '../notate';
 
 /** An event on its way in: it knows its staff, and which voice it would like (0 = first choice). */
-export interface Loose extends Omit<Ev, 'v'> { staff: 0 | 1; rank: number }
+export interface Loose extends Omit<Ev, 'v'> { staff: number; rank: number }
 
 /** Give every event a voice. Returns how many notes found no room. */
 export function seat(list: Loose[]): { events: Ev[]; lost: number; as: Map<string, string> } {
-  const lanes: Ev[][] = [[], [], [], []], as = new Map<string, string>();
+  const lanes: Ev[][] = Array.from({ length: 2 * (1 + Math.max(1, ...list.map((x) => x.staff))) }, () => []), as = new Map<string, string>();
   let lost = 0;
   const clash = (lane: Ev[], e: { start: number; dur: number }) => {
     // Lanes stay sorted; only the neighbours can touch.
@@ -18,7 +18,7 @@ export function seat(list: Loose[]): { events: Ev[]; lost: number; as: Map<strin
   };
   for (const x of [...list].sort((a, b) => a.rank - b.rank || a.start - b.start)) {
     const { staff, rank, ...e } = x, want = Math.min(rank, 1);
-    const seats = [want, 1 - want].map((l) => (staff * 2 + l) as VoiceId);
+    const seats = [want, 1 - want].map((l) => staff * 2 + l);
     const free = seats.find((v) => !clash(lanes[v], e).hit);
     if (free !== undefined) { lanes[free].splice(clash(lanes[free], e).i, 0, { ...e, v: free }); continue; }
     const same = seats.map((v) => clash(lanes[v], e).hit!).find((h) => h.start === e.start && h.dur === e.dur);
@@ -52,7 +52,7 @@ export function settle(s: Score): { score: Score; odd: number[] } {
     return { ...r, start, dur: Math.max(SMALLEST, to(endOf(e)) - start) };
   });
   // Rounding must not leave two notes of one voice on top of each other.
-  for (const v of [0, 1, 2, 3]) {
+  for (const v of new Set(events.map((e) => e.v))) {
     const lane = events.filter((e) => e.v === v).sort((a, b) => a.start - b.start);
     lane.forEach((e, i) => { const n = lane[i + 1]; if (n && endOf(e) > n.start) e.dur = Math.max(1, n.start - e.start); });
   }

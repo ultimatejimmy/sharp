@@ -1,4 +1,5 @@
-import { DYNS, LINES, MARKS, SIGNS, tidyClefs, type Score } from './model';
+import { INSTRUMENTS } from './instruments';
+import { DYNS, LINES, MARKS, MAX_STAVES, SIGNS, layout, staffOf, tidyClefs, type Part, type Score } from './model';
 
 const open = () => new Promise<IDBDatabase>((ok, no) => {
   const r = indexedDB.open('sharp', 1);
@@ -26,11 +27,13 @@ export function parseBackup(text: string): Score[] {
   const list: unknown[] = Array.isArray(data?.scores) ? data.scores : [data];
   const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
   const marks = (x: unknown, f: string[]) => Array.isArray(x) && x.length > 0 && x[0].m === 0 && x.every((k) => num(k.m) && f.every((n) => num(k[n])));
+  const part = (p: Part) => !!p && INSTRUMENTS.some((i) => i.id === p.inst) && (p.name === undefined || typeof p.name === 'string') && (p.tuning === undefined || typeof p.tuning === 'string') && (p.staves === undefined || (Number.isInteger(p.staves) && p.staves > 0 && p.staves < 6)) && (p.level === undefined || (num(p.level) && p.level >= 0 && p.level <= 1));
+  const parts = (x: Score) => x.parts === undefined || (Array.isArray(x.parts) && x.parts.length > 0 && x.parts.length <= MAX_STAVES && x.parts.every(part));
   const ok = list.filter((s): s is Score => {
     const x = s as Score;
-    return !!x && x.format === 1 && typeof x.id === 'string' && typeof x.title === 'string' && num(x.measures) && x.measures > 0 && x.measures < 5000 &&
+    return !!x && parts(x) && x.format === 1 && typeof x.id === 'string' && typeof x.title === 'string' && num(x.measures) && x.measures > 0 && x.measures < 5000 &&
       marks(x.times, ['num', 'den']) && marks(x.keys, ['fifths']) && marks(x.tempos, ['bpm']) && Array.isArray(x.events) &&
-      x.events.every((e) => typeof e.id === 'string' && [0, 1, 2, 3].includes(e.v) && num(e.start) && e.start >= 0 && num(e.dur) && e.dur > 0 &&
+      x.events.every((e) => typeof e.id === 'string' && Number.isInteger(e.v) && e.v >= 0 && staffOf(e.v) < layout(x).length && num(e.start) && e.start >= 0 && num(e.dur) && e.dur > 0 &&
         Array.isArray(e.notes) && e.notes.every((n) => num(n.p) && n.p >= 0 && n.p < 128 && (n.color === undefined || /^#[0-9a-f]{6}$/i.test(n.color))));
   });
   // Symbols from a damaged or newer file are dropped rather than trusted.
@@ -41,7 +44,7 @@ export function parseBackup(text: string): Score[] {
       if (e.grace && !(Array.isArray(e.grace.notes) && e.grace.notes.length < 20 && e.grace.notes.every((p) => num(p) && p >= 0 && p < 128))) delete e.grace;
     }
     s.lines = Array.isArray(s.lines) ? s.lines.filter((l) => LINES.includes(l?.kind) && typeof l.id === 'string' && typeof l.a === 'string' && typeof l.b === 'string') : undefined;
-    s.clefs = Array.isArray(s.clefs) ? tidyClefs(s.clefs.filter((c) => (c?.staff === 0 || c?.staff === 1) && (c.clef === 'treble' || c.clef === 'bass') && num(c.t) && c.t >= 0)) : undefined;
+    s.clefs = Array.isArray(s.clefs) ? tidyClefs(s.clefs.filter((c) => Number.isInteger(c?.staff) && c.staff >= 0 && c.staff < layout(s).length && ['treble', 'bass', 'alto'].includes(c.clef) && num(c.t) && c.t >= 0), s) : undefined;
     s.signs = Array.isArray(s.signs) ? s.signs.filter((x) => SIGNS.includes(x?.kind) && num(x.m) && x.m >= 0 && (x.kind !== 'ending' || (num(x.to) && num(x.n) && x.to >= x.m))) : undefined;
   }
   if (!ok.length) throw new Error('No scores found in that file.');
