@@ -81,6 +81,9 @@ async function who(env: Env, req: Request): Promise<Who | null> {
   return { user: { id: r.id, email: r.email }, session: h, ...(old ? { renew: cookie(t, SESSION / 1000) } : {}) };
 }
 
+/** Who may sign in. No list means anyone. */
+const guests = (env: Env) => (env.INVITED ?? '').toLowerCase().split(/[\s,;]+/).filter(Boolean);
+
 async function askCode(env: Env, req: Request, b: { email?: unknown }) {
   const email = typeof b.email === 'string' ? b.email.trim().toLowerCase() : '';
   if (email.length > 200 || !/^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$/.test(email)) throw new Refusal(400, 'That doesn’t look like an email address.');
@@ -88,12 +91,13 @@ async function askCode(env: Env, req: Request, b: { email?: unknown }) {
   await limit(env, `to:${email}`, 6, HOUR, 'That address has been sent several codes already. Wait an hour and try again.');
   const code = digits(), t = secret(), h = await hash(t);
   await env.DB.prepare('INSERT INTO tickets(hash, kind, about, secret, ends) VALUES(?, ?, ?, ?, ?)').bind(h, 'code', email, await hash(t + code), Date.now() + CODE).run();
-  // Strangers get the same answer, only no email.
-  if ((env.INVITED ?? '').toLowerCase().split(/[\s,;]+/).includes(email)) {
+  // With a list, strangers get the same answer, only no email.
+  const list = guests(env);
+  if (!list.length || list.includes(email)) {
     await limit(env, 'mail', 120, DAY, 'Too many codes have been sent today. Try again tomorrow, or use a passkey.');
     await mail(env, email, `${code} is your Sharp Composer code`, `Your code to sign in to Sharp Composer is ${code}\n\nIt works for 15 minutes, on the device where you asked for it.\n\nIf you didn't ask for it, you can ignore this email. Never give the code to anyone.\n`);
   }
-  return json({ ticket: t });
+  return json({ ticket: t, open: !list.length });
 }
 async function useCode(env: Env, req: Request, b: { ticket?: unknown; code?: unknown }) {
   await limit(env, `try:${req.headers.get('cf-connecting-ip')}`, 60, HOUR);
@@ -192,7 +196,7 @@ async function version(env: Env, { user }: Who, id: string, rev: number) {
 // --------------------------------------------------------------- routing ---
 async function api(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url), path = url.pathname.slice(5), get = req.method === 'GET';
-  if (path === 'health') return json({ ok: true, email: !!env.BREVO_API_KEY, invited: (env.INVITED ?? '').split(/[\s,;]+/).filter(Boolean).length });
+  if (path === 'health') return json({ ok: true, email: !!env.BREVO_API_KEY, invited: guests(env).length || 'anyone' });
   await tables(env);
   // Nothing may be changed on behalf of another website.
   if (!get) {

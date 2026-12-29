@@ -12,11 +12,11 @@ One Cloudflare Worker serves the app (from `../docs`) and keeps accounts: emaile
    - Deploy command: `npx wrangler deploy`
 
    The first deploy makes the database and connects `sharp.jimmypautz.com`. After that every push to the branch goes live by itself.
-2. In the Worker: **Settings → Variables and Secrets**, add two of the type **Secret**:
+2. In the Worker: **Settings → Variables and Secrets**, add as type **Secret**:
    - `BREVO_API_KEY`: a Brevo API key
-   - `INVITED`: the email addresses that may sign in, separated by commas
+   - `INVITED` (optional): the only email addresses that may sign in, separated by commas. Without it anyone can sign in, up to 120 codes a day altogether
 3. In Brevo: **Senders, Domains & Dedicated IPs**. If `jimmypautz.com` is authenticated there, nothing is needed. Otherwise add `sharp@jimmypautz.com` as a sender.
-4. Open `https://sharp.jimmypautz.com/api/health`. It should say `"email":true` and how many addresses are invited.
+4. Open `https://sharp.jimmypautz.com/api/health`. It should say `"email":true` and `"invited":"anyone"`, or how many addresses are on the list.
 
 ## Moving to another address
 

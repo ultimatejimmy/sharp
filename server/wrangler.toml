@@ -30,4 +30,4 @@ enabled = true
 
 # Secrets, set in the Cloudflare dashboard and never in this file:
 #   BREVO_API_KEY  sends the sign-in codes
-#   INVITED        the email addresses that may sign in, separated by commas
+#   INVITED        optional: only these email addresses may sign in, separated by commas. Without it anyone can

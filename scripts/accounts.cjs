@@ -13,6 +13,9 @@ const PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@example.com',
   const state = mkdtempSync(join(tmpdir(), 'sharp-server-')); let log = '';
   const dev = spawn(join(__dirname, '../server/node_modules/.bin/wrangler'), ['dev', '--local', '--test-scheduled', '--port', String(PORT), '--persist-to', state, '--host', `localhost:${PORT}`, '--var', 'DEV_MODE:true', '--var', `INVITED:${ME}, ${OTHER} ,${THIRD}`], { cwd: join(__dirname, '../server'), detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
   dev.stdout.on('data', (d) => { log += d; }); dev.stderr.on('data', (d) => { log += d; });
+  // A second one without a list of who may come in.
+  const state2 = mkdtempSync(join(tmpdir(), 'sharp-server-')), PORT2 = PORT + 1; let log2 = '';
+  let dev2;
   let browser;
   const until = async (f, what, ms = 15000) => { const end = Date.now() + ms; for (;;) { const r = await f(); if (r) return r; if (Date.now() > end) throw new Error('timed out: ' + what); await new Promise((r) => setTimeout(r, 100)); } };
   const codeFor = (to, from = 0) => until(() => log.slice(from).split('\n').filter((l) => l.includes(`"to":"${to}"`)).at(-1)?.match(/"subject":"(\d{6})/)?.[1], 'email to ' + to);
@@ -21,6 +24,9 @@ const PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@example.com',
   const signIn = async (c, email) => { const from = log.length, { ticket } = await c('code', { email }); return c('enter', { ticket, code: await codeFor(email, from) }); };
   try {
     await until(() => fetch(url + 'api/health').then((r) => r.ok, () => false), 'server', 40000);
+    // Not at the same moment as the first: they would pick the same inner address.
+    dev2 = spawn(join(__dirname, '../server/node_modules/.bin/wrangler'), ['dev', '--local', '--port', String(PORT2), '--persist-to', state2, '--host', `localhost:${PORT2}`, '--var', 'DEV_MODE:true', '--inspector-port', '0'], { cwd: join(__dirname, '../server'), detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+    dev2.stdout.on('data', (d) => { log2 += d; }); dev2.stderr.on('data', (d) => { log2 += d; });
 
     const server = async () => {
       const a = client(), b = client(), stranger = client();
@@ -30,7 +36,7 @@ const PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@example.com',
       assert.equal((await a('code', { email: OTHER }, { 'content-type': 'text/plain' })).status, 403);
       assert.equal((await a('code', { email: 'nope' })).status, 400);
       // A stranger gets the same answer, and no email.
-      const s = await a('code', { email: 'stranger@example.com' }); assert.equal(s.status, 200); assert.equal(s.ticket.length, 64);
+      const s = await a('code', { email: 'stranger@example.com' }); assert.equal(s.status, 200); assert.equal(s.ticket.length, 64); assert.equal(s.open, false);
       // Five wrong tries use a code up, even for the right one.
       let from = log.length; const t = (await a('code', { email: OTHER })).ticket, right = await codeFor(OTHER, from), wrong = right === '000000' ? '000001' : '000000'; assert.ok(!log.includes('stranger@'));
       for (let i = 0; i < 5; i++) assert.equal((await a('enter', { ticket: t, code: wrong })).status, 400);
@@ -61,6 +67,13 @@ const PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@example.com',
       assert.equal((await b('erase', { email: OTHER })).status, 400); assert.equal((await b('erase', { email: THIRD })).status, 200); assert.equal((await b('me')).email, null);
       const copy = client(); await signIn(copy, OTHER); await copy('leave', { others: true }); assert.equal((await a('me')).email, null); assert.equal((await copy('me')).email, OTHER); assert.equal((await copy('leave', {})).status, 200); assert.equal((await copy('me')).email, null);
       let last; for (let i = 0; i < 8 && last !== 429; i++) last = (await client()('code', { email: OTHER })).status; assert.equal(last, 429);
+    };
+
+    const anyone = async () => {
+      const at = `http://localhost:${PORT2}`, post = (p, b) => fetch(`${at}/api/${p}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: at }, body: JSON.stringify(b) });
+      await until(() => fetch(at + '/api/health').then((r) => r.ok, () => false), 'open server', 40000); assert.equal((await (await fetch(at + '/api/health')).json()).invited, 'anyone');
+      const { ticket, open } = await (await post('code', { email: 'new@example.com' })).json(); assert.equal(open, true);
+      const code = await until(() => log2.match(/"to":"new@example.com","subject":"(\d{6})/)?.[1], 'email to someone new'); const r = await post('enter', { ticket, code }); assert.equal(r.status, 200); assert.equal((await r.json()).email, 'new@example.com');
     };
 
     const devices = async () => {
@@ -113,8 +126,8 @@ const PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@example.com',
     };
 
     browser = await chromium.launch();
-    const parts = { server, devices };
+    const parts = { server, anyone, devices };
     console.log((await Promise.all(Object.entries(parts).map(async ([n, f]) => { const t = Date.now(); try { await f(); return `ok    ${n} ${((Date.now() - t) / 1000).toFixed(1)}s`; } catch (e) { process.exitCode = 1; return `FAIL  ${n}\n${String(e.stack).split('\n').slice(0, 22).join('\n')}`; } }))).join('\n'));
   } catch (e) { process.exitCode = 1; console.log(e, log.slice(-2000)); }
-  finally { await browser?.close(); try { process.kill(-dev.pid); } catch { /* already gone */ } setTimeout(() => { rmSync(state, { recursive: true, force: true }); process.exit(); }, 500); if (process.exitCode) console.log(log.split('\n').filter((l) => /rror/.test(l)).slice(-10).join('\n')); }
+  finally { await browser?.close(); for (const d of [dev, dev2]) if (d) try { process.kill(-d.pid); } catch { /* already gone */ } setTimeout(() => { for (const d of [state, state2]) rmSync(d, { recursive: true, force: true }); process.exit(); }, 500); if (process.exitCode) console.log(log.split('\n').filter((l) => /rror/.test(l)).slice(-10).join('\n')); }
 })();

@@ -40,7 +40,7 @@ const day = (t: number) => new Date(t).toLocaleDateString(undefined, { month: 's
 export function AccountSheet({ onClose }: { onClose: () => void }) { return useStore().cloud.me ? <Mine onClose={onClose} /> : <SignIn onClose={onClose} />; }
 
 function SignIn({ onClose }: { onClose: () => void }) {
-  const s = useStore(), { busy, note, run } = useAsk(), [email, setEmail] = useState(s.cloud.lastEmail), [ticket, setTicket] = useState(''), [code, setCode] = useState('');
+  const s = useStore(), { busy, note, run } = useAsk(), [email, setEmail] = useState(s.cloud.lastEmail), [ticket, setTicket] = useState(''), [open, setOpen] = useState(false), [code, setCode] = useState('');
   const enter = async (a: Account) => { s.say('You’re signed in.'); await s.cloud.welcome(a); void s.cloud.refresh().catch(() => {}); void navigator.storage?.persist?.(); };
   const withKey = () => run(async () => {
     const { startAuthentication } = await import('@simplewebauthn/browser'), q = await call('key/ask', {}) as { ticket: string; options: never };
@@ -49,7 +49,7 @@ function SignIn({ onClose }: { onClose: () => void }) {
   if (ticket) return (
     <Sheet key="code" title="Check your email" onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); void run(async () => enter(await call('enter', { ticket, code }) as Account)); }}>
-        <p>If <strong>{email}</strong> has been invited, a 6-digit code is on its way. It can take a minute, and it may land in spam.</p>
+        <p>{open ? <>A 6-digit code is on its way to <strong>{email}</strong>.</> : <>If <strong>{email}</strong> has been invited, a 6-digit code is on its way.</>} It can take a minute, and it may land in spam.</p>
         <label class="stack">Code<input class="code" autofocus inputMode="numeric" autocomplete="one-time-code" maxLength={9} value={code} onInput={(e) => setCode(e.currentTarget.value)} /></label>
         {note}
         <button class="btn main" disabled={busy || code.replace(/\D/g, '').length !== 6}>Sign in</button>
@@ -59,7 +59,7 @@ function SignIn({ onClose }: { onClose: () => void }) {
   );
   return (
     <Sheet key="email" title="Sign in" onClose={onClose}>
-      <form onSubmit={(e) => { e.preventDefault(); void run(async () => { setTicket((await call('code', { email }) as { ticket: string }).ticket); }); }}>
+      <form onSubmit={(e) => { e.preventDefault(); void run(async () => { const q = await call('code', { email }) as { ticket: string; open?: boolean }; setOpen(!!q.open); setTicket(q.ticket); }); }}>
         <p>Your scores are kept safe online and show up on all your devices. No password: we email you a code.</p>
         <label class="stack">Email<input type="email" required autocomplete="email" value={email} onInput={(e) => setEmail(e.currentTarget.value)} /></label>
         {note}
