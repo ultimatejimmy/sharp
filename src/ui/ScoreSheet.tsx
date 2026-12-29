@@ -1,7 +1,8 @@
 import { useState } from 'preact/hooks';
-import { Copy, Plus, Trash2 } from 'lucide-preact';
+import { Copy, History, Plus, Trash2 } from 'lucide-preact';
 import type { Score } from '../model';
 import { allTags, hasTag, withTag } from '../library';
+import { OldVersions } from './Account';
 import { Sheet, Switch, useStore } from './parts';
 
 /** A box for one new name, with its button. */
@@ -12,9 +13,10 @@ export function NameBox({ label, button, hint, max, add }: { label: string; butt
 
 /** Everything to do with one score besides its music. */
 export function ScoreSheet({ score, onClose }: { score: Score; onClose: () => void }) {
-  const s = useStore(), tags = allTags(s.scores), [sure, setSure] = useState(false);
+  const s = useStore(), tags = allTags(s.scores), [sure, setSure] = useState(false), [older, setOlder] = useState(false), safe = s.cloud.knows(score.id);
+  if (older) return <OldVersions score={score} onClose={onClose} />;
   const tag = (t: string, on: boolean) => s.label(score, { star: score.star, tags: withTag(score, t, on) });
-  if (sure) return <Sheet key="sure" title={`Delete “${score.title}”?`} onClose={onClose} actions={<><button class="btn" onClick={() => setSure(false)}>Keep it</button><button class="btn danger" onClick={() => { onClose(); s.remove(score); }}>Delete</button></>}><p>This can't be undone.</p></Sheet>;
+  if (sure) return <Sheet key="sure" title={`Delete “${score.title}”?`} onClose={onClose} actions={<><button class="btn" onClick={() => setSure(false)}>Keep it</button><button class="btn danger" onClick={() => { onClose(); s.remove(score); }}>Delete</button></>}><p>{safe ? 'You can bring it back for 30 days, from Recently deleted in your account.' : 'This can’t be undone.'}</p></Sheet>;
   return (
     <Sheet key="more" title={score.title} onClose={onClose} actions={<button class="btn main" onClick={(e) => e.currentTarget.closest('dialog')!.close()}>Done</button>}>
       <h3>Tags</h3>
@@ -24,7 +26,7 @@ export function ScoreSheet({ score, onClose }: { score: Score; onClose: () => vo
       {s.lists.map((l) => { const on = l.scores.includes(score.id); return <Switch key={l.id} on={on} set={() => s.editList(l.id, { scores: on ? l.scores.filter((x) => x !== score.id) : [...l.scores, score.id] })}>{l.name}</Switch>; })}
       <NameBox label="New playlist" button="Create" hint="New playlist with this score" max={80} add={(name) => s.addList(name, [score.id])} />
       <h3>Score</h3>
-      <div class="links"><button class="btn" onClick={() => { onClose(); s.duplicate(score); }}><Copy />Duplicate</button><button class="btn danger" onClick={() => setSure(true)}><Trash2 />Delete</button></div>
+      <div class="links"><button class="btn" onClick={() => { onClose(); s.duplicate(score); }}><Copy />Duplicate</button>{safe && <button class="btn" onClick={() => setOlder(true)}><History />Older versions</button>}<button class="btn danger" onClick={() => setSure(true)}><Trash2 />Delete</button></div>
     </Sheet>
   );
 }

@@ -45,3 +45,7 @@ GitHub Pages serves the `docs/` folder, so commit it after building.
 ## Credits
 
 Piano: Salamander Grand Piano V3 by Alexander Holm, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Other instruments: MuseScore_General by S. Christian Collins, FluidR3Mono by Michael Cowgill and FluidR3 by Frank Wen (MIT; full notice in [`public/sounds/LICENSE.txt`](public/sounds/LICENSE.txt)). Notation: [VexFlow](https://github.com/vexflow/vexflow) (MIT). Music and text on the page: Leland and Edwin by MuseScore (SIL Open Font License; full notice in [`public/fonts/LICENSE.txt`](public/fonts/LICENSE.txt)).
+
+## Accounts
+
+Signing in is optional and syncs scores between devices. The server is in [`server`](server/README.md). `src/cloud.ts` does the syncing: a device is always complete by itself, changes are only accepted on top of the newest version, and when two devices changed the same score both are kept.

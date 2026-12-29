@@ -4,7 +4,8 @@ import { partName, partsOf, tidyHead, type Score } from '../model';
 import { allTags, finds, fold, hasTag, minutes, seconds, shelf, sorted, SORTS, type SortKey } from '../library';
 import { InstrumentOptions } from './Instruments';
 import { instrument } from '../instruments';
-import { store } from '../store';
+import { ACCOUNTS, store } from '../store';
+import { AccountButton, AccountSheet, status } from './Account';
 import { Playlists } from './Playlists';
 import { ScoreSheet, TagsSheet } from './ScoreSheet';
 import { KeySelect, Mark, Pick, Sheet, TempoField, TimeSelect, useStore } from './parts';
@@ -19,7 +20,7 @@ export const SearchBox = ({ value, set }: { value: string; set: (v: string) => v
 
 export function Library() {
   const s = useStore(), v = s.shelf, sort = s.set.sort;
-  const [making, setMaking] = useState(false), [settings, setSettings] = useState(false), [chosen, setChosen] = useState<string | null>(null), [tagging, setTagging] = useState(false);
+  const [making, setMaking] = useState(false), [settings, setSettings] = useState(false), [chosen, setChosen] = useState<string | null>(null), [tagging, setTagging] = useState(false), [account, setAccount] = useState(false);
   const file = useRef<HTMLInputElement>(null), pdf = useRef<HTMLInputElement>(null);
   const load = (e: { currentTarget: HTMLInputElement }) => { const f = e.currentTarget.files?.[0]; if (f) void s.bring(f); e.currentTarget.value = ''; };
   const show = (p: Partial<typeof v>) => { s.shelf = { ...v, ...p }; s.emit(); };
@@ -37,6 +38,7 @@ export function Library() {
   return (
     <div class="library">
       <header><div class="brand"><Mark />sharp</div>
+        {ACCOUNTS && <AccountButton open={() => setAccount(true)} />}
         <button class="icon" aria-label="Settings" onClick={() => setSettings(true)}><Settings /></button></header>
       {/* Nothing until the scores are in, or the buttons would jump under a quick finger. */}
       {s.loaded && <main>
@@ -74,10 +76,12 @@ export function Library() {
         </>}
         {!list && <>
           <div class="links">
-            <button class="btn" disabled={!s.scores.length} onClick={() => download(`sharp-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ app: 'sharp', scores: s.scores, playlists: s.lists }), 'application/json')}><Download />Back up all</button>
+            <button class="btn" disabled={!s.scores.length} onClick={() => { s.change({ backedUp: Date.now() }); download(`sharp-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ app: 'sharp', scores: s.scores, playlists: s.lists }), 'application/json'); }}><Download />Back up all</button>
             <button class="btn" onClick={() => file.current!.click()}><FolderOpen />Open a file</button>
           </div>
-          <p class="fine">Scores are saved on this device only. To move them to another one, back up all and open that file there. Tags and playlists go along. You can also open MusicXML and MIDI files.</p>
+          {ACCOUNTS ? <p class="fine">{status()} {!s.cloud.me && !s.cloud.trouble && <button class="text" onClick={() => setAccount(true)}>Sign in to back them up and sync</button>}</p>
+            : <p class="fine">Scores are saved on this device only. To move them to another one, back up all and open that file there. Tags and playlists go along.</p>}
+          <p class="fine">{s.scores.length > 0 && (!s.set.backedUp ? 'You haven’t saved a backup file yet. ' : Date.now() - s.set.backedUp > 30 * 864e5 ? 'Your last backup file is over a month old. ' : `Last backup file: ${new Date(s.set.backedUp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}. `)}You can also open MusicXML and MIDI files.</p>
         </>}
         {/* No filter on the second one: Android greys out files whose type it doesn't know. */}
         <input ref={pdf} type="file" accept=".pdf,application/pdf" hidden onChange={load} />
@@ -85,6 +89,7 @@ export function Library() {
       </main>}
       {making && <NewScore onClose={() => setMaking(false)} />}
       {settings && <SettingsSheet onClose={() => setSettings(false)} />}
+      {account && <AccountSheet onClose={() => setAccount(false)} />}
       {tagging && <TagsSheet onClose={() => setTagging(false)} />}
       {score && <ScoreSheet key={score.id} score={score} onClose={() => setChosen(null)} />}
     </div>

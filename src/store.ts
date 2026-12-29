@@ -4,11 +4,16 @@ import * as M from './model';
 import type { Ev, Part, Score, Sel, Staff, VoiceId } from './model';
 import { instrument } from './instruments';
 import { Band } from './audio';
-import { adoptLists, fold, hasTag, type Playlist, type Sort, tidyLists, withTag } from './library';
+import { adoptLists, fold, hasTag, type Playlist, type Sort, tidyLists, tidyTags, withTag } from './library';
 import { connectMidi, midiAllowed, type MidiStatus } from './midi';
 import { leftHand, type Struck } from './hands';
 import { quantize, toEvents, type Guess, type Played } from './quantize';
-import { allScores, removeScore, saveScore } from './storage';
+import { allScores, parseBackup, removeScore, saveScore } from './storage';
+import { Cloud, type Host, plain } from './cloud';
+
+/** Accounts need the server, which the copy on GitHub does not have. */
+export const ACCOUNTS = !location.hostname.endsWith('github.io');
+const LIST = 'list:';
 
 export type Mode = 'listen' | 'play' | 'step';
 /** 3 = triplet, 2 = duplet, 5 = quintuplet */
@@ -16,14 +21,15 @@ export type Tup = 0 | 2 | 3 | 5;
 const TUP: Record<Tup, number> = { 0: 1, 2: 3 / 2, 3: 2 / 3, 5: 4 / 5 };
 interface Settings {
   volume: number; pause: number; finest: 240 | 120 | 60; triplets: boolean; splitHeld: boolean;
-  zoom: number; piano: boolean; frets: boolean; last?: string; sort: Sort; running?: Running; dragAll: boolean; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
+  zoom: number; piano: boolean; frets: boolean; last?: string; sort: Sort; running?: Running; dragAll: boolean; backedUp?: number; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
 }
 const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, frets: true, dragAll: false, click: false, shift: true, theme: 'auto', sort: { by: 'changed', flip: false } };
 
 interface Take { notes: Played[]; open: Map<number, Played>; t0: number | null }
 export interface Review { base: Score; played: Played[]; guess: Guess; at: number; voice: VoiceId; hands: boolean; click: boolean; bpm: number; sure: number; length?: number; ids: Set<string> }
 
-class Store {
+class Store implements Host {
+  cloud = new Cloud(this, undefined, () => this.emit());
   scores: Score[] = [];
   loaded = false;
   score: Score | null = null;
@@ -109,10 +115,74 @@ class Store {
     this.loaded = true;
     this.emit();
     if (await midiAllowed()) void this.connect();
-    const flush = () => { if (document.visibilityState === 'hidden') this.save(); };
-    document.addEventListener('visibilitychange', flush);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { this.save(); if (this.cloud.waiting) void this.cloud.sync(); } else void this.look(); });
     window.addEventListener('pagehide', () => this.save());
+    if (!ACCOUNTS) return;
+    window.addEventListener('online', () => void this.look());
+    setInterval(() => { if (document.visibilityState === 'visible') void this.cloud.sync(); }, 180_000);
+    await this.cloud.start();
   }
+  /** Back in front of someone: another tab or device may have changed things. */
+  private async look() {
+    if (!this.score) try {
+      const list = (await allScores()).sort((a, b) => b.updated - a.updated);
+      if (!this.score) { this.scores = list; this.lists = tidyLists(JSON.parse(localStorage.getItem('sharp-playlists') ?? '[]')); this.emit(); }
+    } catch { /* keep what is here */ }
+    if (ACCOUNTS) await (this.cloud.me ? this.cloud.sync() : this.cloud.start());
+  }
+
+  // --------------------------------------------------------------- syncing ---
+  ids() { return [...this.scores.map((s) => s.id), ...this.lists.map((l) => LIST + l.id)]; }
+  get(id: string) {
+    const l = this.lists.find((x) => LIST + x.id === id), s = this.scores.find((x) => x.id === id);
+    return l ? { data: l, title: l.name, at: Date.now() } : s ? { data: s, title: s.title, at: s.updated } : null;
+  }
+  put(id: string, data: unknown, now = false): boolean | 'later' {
+    if (id.startsWith(LIST)) {
+      const [l] = tidyLists([data]); if (!l || LIST + l.id !== id) return false;
+      this.setLists(this.lists.some((x) => x.id === l.id) ? this.lists.map((x) => (x.id === l.id ? l : x)) : [...this.lists, l]); return true;
+    }
+    let s: Score; try { [s] = parseBackup(JSON.stringify(data)); } catch { return false; }
+    if (s.id !== id) return false;
+    const old = this.scores.find((x) => x.id === id), here = this.score?.id === id;
+    if (here && !now && (this.saveTimer || this.take || this.playing || this.recording)) return 'later';
+    this.scores = old ? this.scores.map((x) => (x === old ? s : x)) : [s, ...this.scores]; this.keep(s);
+    if (here) {
+      const same = plain({ ...old, tags: 0, star: 0 }) === plain({ ...s, tags: 0, star: 0 }); this.score = s;
+      if (!same) { this.undoStack = []; this.redoStack = []; this.sel = new Set(); this.review = null; this.stepChord = null; this.graceFor = null; this.cursor = Math.min(this.cursor, M.measureStarts(s)[s.measures]); this.voice = 0; this.say('Updated with the changes from your other device.'); }
+    }
+    this.emit(); return true;
+  }
+  drop(id: string): boolean | 'later' {
+    if (id.startsWith(LIST)) { this.setLists(this.lists.filter((l) => LIST + l.id !== id)); return true; }
+    if (this.score?.id === id) return 'later';
+    this.scores = this.scores.filter((s) => s.id !== id); removeScore(id).catch(() => { /* it comes back next time */ }); this.emit(); return true;
+  }
+  join(id: string, theirs: unknown): unknown | null {
+    const mine = this.get(id)!.data as Score & Playlist, t = theirs as Score & Playlist;
+    if (id.startsWith(LIST)) return { ...t, name: mine.name, scores: [...new Set([...(t.scores ?? []), ...mine.scores])] };
+    if (plain({ ...mine, tags: 0, star: 0 }) !== plain({ ...t, tags: 0, star: 0 })) return null;
+    const n = { ...mine, tags: tidyTags([...(t.tags ?? []), ...(mine.tags ?? [])]), star: mine.star || t.star }; if (!n.tags) delete n.tags; if (!n.star) delete n.star;
+    return n;
+  }
+  fork(id: string) {
+    const to = M.uid(), old = this.scores.find((s) => s.id === id)!, name = (s: Score): Score => ({ ...s, id: to, title: old.title + ' (other version)' }), copy = name(old);
+    this.scores = this.scores.map((s) => (s === old ? copy : s)); this.write(copy);
+    if (this.score?.id === id) { // go on working on the same notes
+      this.score = copy; this.undoStack = this.undoStack.map(name); this.redoStack = this.redoStack.map(name);
+      if (this.review) this.review = { ...this.review, base: name(this.review.base) };
+    }
+    this.say(`“${old.title}” was changed on two devices, so both versions are kept.`);
+  }
+  /** Bring back a deleted score, or an older version next to the current one. */
+  revive(data: unknown, when?: string) {
+    let [s] = parseBackup(JSON.stringify(data));
+    if (when || this.scores.some((x) => x.id === s.id)) s = { ...s, id: M.uid(), title: `${s.title} (${when ?? 'restored'})` };
+    s = { ...s, updated: Date.now() }; this.scores = [s, ...this.scores]; this.write(s); this.say(`“${s.title}” is back in your scores.`);
+  }
+  /** Take everything off this device after signing out. */
+  async wipe() { const all = this.scores; this.scores = []; this.setLists([]); this.emit(); await Promise.all(all.map((s) => removeScore(s.id))); }
+
   open(s: Score, queue: Store['queue'] = null) {
     this.queue = queue;
     if (this.set.last !== s.id) this.change({ last: s.id });
@@ -135,6 +205,7 @@ class Store {
   close() {
     this.halt(); this.finishTake(); this.save();
     this.score = null; this.review = null; this.queue = null;
+    if (this.cloud.me) this.cloud.soon(800);
     this.emit();
   }
 
@@ -149,7 +220,12 @@ class Store {
     for (const s of this.scores.filter((x) => hasTag(x, tag))) { const bare = { ...s, tags: withTag(s, tag, false) }; this.label(s, { star: s.star, tags: name ? withTag(bare, name, true) : bare.tags }); }
     this.shelf.tags = this.shelf.tags.flatMap((t) => (fold(t) !== fold(tag) ? [t] : name ? [name] : [])); this.emit();
   }
-  keepLists(next: Playlist[]) {
+  private keepLists(next: Playlist[]) {
+    const was = new Map(this.lists.map((l) => [l.id, JSON.stringify(l)])), now = new Set(next.map((l) => l.id));
+    this.setLists(next);
+    this.cloud.touch(...next.filter((l) => was.get(l.id) !== JSON.stringify(l)).map((l) => LIST + l.id), ...[...was.keys()].filter((id) => !now.has(id)).map((id) => LIST + id));
+  }
+  private setLists(next: Playlist[]) {
     this.lists = next;
     try { localStorage.setItem('sharp-playlists', JSON.stringify(next)); } catch { this.say('This browser is blocking storage, so playlists cannot be saved here.'); }
     this.emit();
@@ -184,7 +260,7 @@ class Store {
   remove(s: Score) {
     this.scores = this.scores.filter((x) => x.id !== s.id);
     if (this.lists.some((l) => l.scores.includes(s.id))) this.keepLists(this.lists.map((l) => ({ ...l, scores: l.scores.filter((x) => x !== s.id) })));
-    removeScore(s.id).catch(() => this.say('Could not delete that score.'));
+    removeScore(s.id).catch(() => this.say('Could not delete that score.')); this.cloud.touch(s.id);
     this.emit();
   }
   /** Bring in a file of any kind Sharp can read. */
@@ -212,7 +288,8 @@ class Store {
     if (lists.length) this.keepLists(adoptLists(this.lists, lists, ids));
     this.say(`Brought in ${list.length} score${list.length === 1 ? '' : 's'}${copies ? `, ${copies} as a copy` : ''}.`);
   }
-  private write(s: Score) { saveScore(s).catch(() => this.say('Could not save. The device may be out of space.')); }
+  private write(s: Score) { this.keep(s); this.cloud.touch(s.id); }
+  private keep(s: Score) { saveScore(s).catch(() => this.say('Could not save. The device may be out of space.')); }
   save() {
     if (!this.saveTimer || !this.score) return;
     clearTimeout(this.saveTimer); this.saveTimer = 0;

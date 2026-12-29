@@ -1,0 +1,33 @@
+# Serves the app from ../docs and keeps accounts and scores. Setup steps: README.md in this folder.
+name = "sharp-composer"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+routes = [
+  { pattern = "sharp.jimmypautz.com", custom_domain = true }
+]
+
+[assets]
+directory = "../docs"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+# No id: Cloudflare makes the database on the first deploy and keeps using it.
+[[d1_databases]]
+binding = "DB"
+database_name = "sharp"
+
+[triggers]
+crons = ["23 4 * * *"] # clears out what has expired
+
+[vars]
+MAIL_FROM = "Sharp Composer <sharp@jimmypautz.com>"
+
+[observability]
+enabled = true
+
+# Secrets, set in the Cloudflare dashboard and never in this file:
+#   BREVO_API_KEY  sends the sign-in codes
+#   INVITED        the email addresses that may sign in, separated by commas

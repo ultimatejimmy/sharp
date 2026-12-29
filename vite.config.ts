@@ -10,7 +10,7 @@ const offline = (): Plugin => ({
   closeBundle() {
     const root = join(import.meta.dirname, 'docs');
     const walk = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
-    const files = walk(root).filter((f) => !/sw\.js$|\.nojekyll$/.test(f)).sort(), sounds = files.filter((f) => /[\\/]sounds[\\/]/.test(f));
+    const files = walk(root).filter((f) => !/sw\.js$|\.nojekyll$|_headers$/.test(f)).sort(), sounds = files.filter((f) => /[\\/]sounds[\\/]/.test(f));
     const hash = createHash('sha256');
     for (const f of files) hash.update(relative(root, f)).update(readFileSync(f));
     // Instruments other than the piano are kept once they have been used, not fetched up front.

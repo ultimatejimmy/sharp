@@ -43,6 +43,7 @@ function fakeMidi() {
 
 (async () => {
   const server = createServer((q, r) => {
+    if (q.url === '/api/me') { r.writeHead(200, { 'content-type': 'application/json' }); return r.end('{"email":null}'); }
     let f = join(root, decodeURIComponent(q.url.split('?')[0])); if (existsSync(f) && statSync(f).isDirectory()) f = join(f, 'index.html');
     if (!existsSync(f)) { r.writeHead(404); return r.end(); }
     r.writeHead(200, { 'content-type': TYPES[extname(f)] ?? 'application/octet-stream' }); r.end(readFileSync(f));
