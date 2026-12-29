@@ -1,10 +1,10 @@
 import { useState } from 'preact/hooks';
-import { Pencil } from 'lucide-preact';
+import { PanelsTopLeft, Pencil } from 'lucide-preact';
 import { bylines, type Head } from '../model';
 import { Sheet, useStore } from './parts';
 
 /** Title, names and notes, laid out the way printed music does it. Tap to change them. */
-export function Heading({ part }: { part: string }) {
+export function Heading({ part, more }: { part: string; more: () => void }) {
   const s = useStore(), x = s.score!, h = x.head ?? {}, { left, right } = bylines(x), [open, setOpen] = useState(false);
   return (
     <>
@@ -16,11 +16,11 @@ export function Heading({ part }: { part: string }) {
         {(left.length > 0 || right.length > 0) && <div class="names"><p>{left.map((t) => <span key={t}>{t}</span>)}</p><p>{right.map((t) => <span key={t}>{t}</span>)}</p></div>}
         {h.notes && <p class="notes">{h.notes}</p>}
       </div>
-      {open && <HeadingSheet onClose={() => setOpen(false)} />}
+      {open && <HeadingSheet more={more} onClose={() => setOpen(false)} />}
     </>
   );
 }
-function HeadingSheet({ onClose }: { onClose: () => void }) {
+function HeadingSheet({ onClose, more }: { onClose: () => void; more: () => void }) {
   const s = useStore(), x = s.score!, h = x.head ?? {};
   const field = (k: keyof Head, label: string, hint: string) => <label class="stack">{label}<input value={h[k] ?? ''} maxLength={200} placeholder={hint} onChange={(e) => s.heading({ [k]: e.currentTarget.value })} /></label>;
   return (
@@ -32,6 +32,7 @@ function HeadingSheet({ onClose }: { onClose: () => void }) {
       {field('lyricist', 'Words by', '')}
       <label class="stack">Notes for the player<textarea rows={3} maxLength={1000} value={h.notes ?? ''} onChange={(e) => s.heading({ notes: e.currentTarget.value })} /></label>
       {field('copyright', 'Copyright, at the foot of the page', '© 2026 …')}
+      <button class="btn" onClick={(e) => { e.currentTarget.closest('dialog')!.close(); more(); }}><PanelsTopLeft />Header and footer on every page…</button>
     </Sheet>
   );
 }

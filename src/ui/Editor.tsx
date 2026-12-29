@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileMusic, Pause, Printer, Play, Plus, Redo2, Settings, Share, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
+import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileMusic, PanelsTopLeft, Pause, Printer, Play, Plus, Redo2, Settings, Share, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
 import { store } from '../store';
 import { type Point, ScoreView } from '../render';
 import { noteKey, onlyPart, partName, partsOf } from '../model';
+import { infoOf, mentions, printCss, USUAL } from '../running';
 import { toMidi } from '../export/midi';
 import { toMusicXML } from '../export/musicxml';
 import { Sheet, Switch, KeySelect, TempoField, TimeSelect, useStore } from './parts';
@@ -10,10 +11,11 @@ import { Dock, Keyboard } from './Dock';
 import { Heading } from './Heading';
 import { Instruments } from './Instruments';
 import { Keys } from './Keys';
+import { RunningSheet } from './Running';
 import { SettingsSheet } from './SettingsSheet';
 import { download, safeName } from './files';
 
-type Panel = 'measure' | 'share' | 'settings' | 'parts' | null;
+type Panel = 'measure' | 'share' | 'settings' | 'parts' | 'running' | null;
 
 export function Editor() {
   const s = useStore(), score = s.score!;
@@ -91,19 +93,21 @@ export function Editor() {
         <Keyboard />
         <button class="icon" aria-label="Print or export" onClick={() => setPanel('share')}><Share /></button>
         <button class="icon" aria-label="Settings" onClick={() => setPanel('settings')}><Settings /></button>
+        <div class="zoom">
+          {s.set.zoom !== 1.15 && <button class="btn" onClick={() => s.setZoom(1.15)}>Normal size</button>}
+          <button class="icon" aria-label="Smaller music" title="Smaller music" disabled={s.set.zoom <= 0.6} onClick={() => s.setZoom(s.set.zoom - 0.15)}><ZoomOut /></button>
+          <button class="icon" aria-label="Bigger music" title="Bigger music" disabled={s.set.zoom >= 2.2} onClick={() => s.setZoom(s.set.zoom + 0.15)}><ZoomIn /></button>
+        </div>
       </header>
-      <Page printing={printing} only={part} />
-      <div class="zoom">
-        {s.set.zoom !== 1.15 && <button class="btn" onClick={() => s.setZoom(1.15)}>Normal size</button>}
-        <button class="icon" aria-label="Smaller music" title="Smaller music" disabled={s.set.zoom <= 0.6} onClick={() => s.setZoom(s.set.zoom - 0.15)}><ZoomOut /></button>
-        <button class="icon" aria-label="Bigger music" title="Bigger music" disabled={s.set.zoom >= 2.2} onClick={() => s.setZoom(s.set.zoom + 0.15)}><ZoomIn /></button>
-      </div>
+      <Page printing={printing} only={part} more={() => setPanel('running')} />
       <div class="dock"><Dock openTempo={() => setPanel('measure')} openParts={() => setPanel('parts')} />{s.set.piano && <Keys />}</div>
       {panel === 'settings' && <SettingsSheet onClose={() => setPanel(null)} />}
+      {panel === 'running' && <RunningSheet part={part >= 0 ? partName(score, part) : ''} onClose={() => setPanel(null)} />}
       {panel === 'parts' && <Instruments onClose={() => setPanel(null)} />}
       {panel === 'measure' && <MeasureSheet m={m} onClose={() => setPanel(null)} />}
       {panel === 'share' && <Sheet title="Print or export" onClose={() => setPanel(null)}>
         {partsOf(score).length > 1 && <label class="field">Include<select aria-label="Include" value={part} onChange={(e) => setOnly(+e.currentTarget.value)}><option value={-1}>All instruments</option>{partsOf(score).map((_, i) => <option key={i} value={i}>Only {partName(score, i)}</option>)}</select></label>}
+        <button class="btn" onClick={() => setPanel('running')}><PanelsTopLeft />Header and footer…</button>
         <div class="choicebtns">
           <button class="btn main" disabled={making} onClick={pdf}><FileMusic />{making ? 'Making the PDF…' : 'Save as PDF'}</button>
           <button class="btn" onClick={print}><Printer />Print</button>
@@ -135,7 +139,7 @@ function MeasureSheet({ m, onClose }: { m: number; onClose: () => void }) {
 }
 
 /** only: print just this instrument. */
-function Page({ printing, only }: { printing: boolean; only: number }) {
+function Page({ printing, only, more }: { printing: boolean; only: number; more: () => void }) {
   const s = useStore(), score = s.score!, single = printing && only >= 0;
   const scroller = useRef<HTMLDivElement>(null), host = useRef<HTMLDivElement>(null), view = useRef<ScoreView | undefined>(undefined);
   const [width, setWidth] = useState(0), paintRef = useRef(() => {});
@@ -289,7 +293,8 @@ function Page({ printing, only }: { printing: boolean; only: number }) {
   return (
     <div class={'scroller' + (printing ? ' printing' : '')} ref={scroller}>
       <div class="paper">
-        <Heading part={single ? partName(score, only) : ''} />
+        <Heading part={single ? partName(score, only) : ''} more={more} />
+        {printing && <style>{printCss(score.running ?? USUAL, infoOf(score, single ? partName(score, only) : ''))}</style>}
         <div class="music" ref={host} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { stopDrag(); if (press.current) clearTimeout(press.current.timer); press.current = null; }} onContextMenu={(e) => e.preventDefault()} />
         {!printing && s.sel.size > 1 && <div class="floatbar" ref={bar} role="toolbar" aria-label="Selected notes" hidden>
           <button aria-label="Delete selected" title="Delete" onClick={() => s.backspace()}><Delete /></button>
@@ -298,7 +303,7 @@ function Page({ printing, only }: { printing: boolean; only: number }) {
           <button aria-label="Paste here" title="Paste over the selection" onClick={() => s.paste()}><ClipboardPaste /></button>
           <button aria-label="Repeat selected" title="Write these again right after" onClick={() => s.repeat()}><CopyPlus /></button>
         </div>}
-        {score.head?.copyright && <p class="rights">{score.head.copyright}</p>}
+        {score.head?.copyright && !(printing && mentions(score.running ?? USUAL, 'copyright')) && <p class="rights">{score.head.copyright}</p>}
         {!printing && <div class="more">{[1, 4].map((n) => <button key={n} class="btn" onClick={() => s.measure('append', 0, n)}><Plus />{n === 1 ? 'Add a measure' : `Add ${n} measures`}</button>)}</div>}
       </div>
     </div>

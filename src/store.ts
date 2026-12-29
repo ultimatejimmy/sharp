@@ -1,4 +1,5 @@
 // Everything the app knows, and everything it can do.
+import { type Running, tidyRunning } from './running';
 import * as M from './model';
 import type { Ev, Part, Score, Sel, Staff, VoiceId } from './model';
 import { instrument } from './instruments';
@@ -14,7 +15,7 @@ export type Tup = 0 | 2 | 3 | 5;
 const TUP: Record<Tup, number> = { 0: 1, 2: 3 / 2, 3: 2 / 3, 5: 4 / 5 };
 interface Settings {
   volume: number; pause: number; finest: 240 | 120 | 60; triplets: boolean; splitHeld: boolean;
-  zoom: number; piano: boolean; frets: boolean; last?: string; dragAll: boolean; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
+  zoom: number; piano: boolean; frets: boolean; last?: string; running?: Running; dragAll: boolean; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
 }
 const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, frets: true, dragAll: false, click: false, shift: true, theme: 'auto' };
 
@@ -118,7 +119,7 @@ class Store {
     this.emit();
   }
   create(p: { title: string; composer: string; head?: M.Head; num: number; den: number; fifths: number; bpm: number; parts?: Part[] }) {
-    const s = M.newScore(p);
+    const s = M.newScore({ ...p, running: tidyRunning(this.set.running) });
     this.scores = [s, ...this.scores];
     this.open(s); this.write(s);
     void navigator.storage?.persist?.();
@@ -194,6 +195,12 @@ class Store {
     const { head: _, ...s } = this.score, head = M.tidyHead({ ...this.score.head, ...p });
     this.show(head ? { ...s, head } : s);
   }
+  /** Header and footer of the printed pages. Like the heading, not something undo takes back. */
+  running(r: Running) {
+    if (!this.score) return;
+    const { running: _, ...s } = this.score, running = tidyRunning(r);
+    this.show(running ? { ...s, running } : s);
+  }
   retitle(p: { title?: string; composer?: string }) { if (this.score) this.show({ ...this.score, ...p }); }
   get canUndo() { return this.undoStack.length > 0; }
   get canRedo() { return this.redoStack.length > 0; }
@@ -209,8 +216,8 @@ class Store {
     this.review = null; this.stepChord = null;
     const ids = new Map(s.events.map((e) => [e.id, e]));
     this.sel = new Set([...this.sel].filter((k) => { const i = k.lastIndexOf(':'); return ids.get(k.slice(0, i))?.notes.some((n) => n.p === +k.slice(i + 1)); }));
-    const { head: _, ...rest } = s, { title, composer, head } = this.score;
-    this.show({ ...rest, title, composer, ...(head ? { head } : {}) });
+    const { head: _, running: _2, ...rest } = s, { title, composer, head, running } = this.score;
+    this.show({ ...rest, title, composer, ...(head ? { head } : {}), ...(running ? { running } : {}) });
     this.steady();
     this.cursor = Math.min(this.cursor, M.measureStarts(s)[s.measures]);
     this.emit();

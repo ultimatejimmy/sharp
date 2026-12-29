@@ -1,4 +1,5 @@
 // Reads MusicXML, the format flat.io, MuseScore and the rest use to swap scores.
+import { tidyRunning } from '../running';
 import { INSTRUMENTS, TUNINGS, guessInstrument, instrument, type Instrument } from '../instruments';
 import { DYNS, MAX_STAVES, PPQ, measureLen, partName, whoIsWho, type Part, uid, type ClefChange, type Dyn, type KeySig, type Mark, type Note, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
 import { assemble, isATempo, jumpFrom, lineFrom, written, type Imported, type Mark0, type Span0 } from './assemble';
@@ -235,6 +236,10 @@ export function fromMusicXML(text: string, name = ''): Imported {
   if (own.length) notes.push(`${list(own)[0].toUpperCase() + list(own).slice(1)} had an unusual length and got ${own.length === 1 ? 'its' : 'their'} own time signature.`);
   if (skipped.size) notes.push(`Sharp doesn't have these yet, so they were left out: ${[...skipped].join(', ')}.`);
   if (!score.events.length) notes.push('There were no notes in this file.');
+  try {
+    const kept = tidyRunning(JSON.parse(all(one(ident, 'miscellaneous'), 'miscellaneous-field').find((x) => x.attr.name === 'header-footer')?.text ?? 'null'));
+    if (kept) score.running = kept;
+  } catch { /* someone else's field of the same name */ }
   return { score, notes };
 }
 

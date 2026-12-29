@@ -416,6 +416,39 @@ function fakeMidi() {
       const b = await saved(page); assert.equal(b.title, 'Main theme'); assert.equal(b.composer, 'C. Major'); assert.equal(b.head.subtitle, 'From the movie'); assert.equal(b.head.arranger, 'A. Player');
       return errors;
     },
+    async running() {
+      const { page, errors } = await start({ viewport: { width: 800, height: 1280 } }, 'Main theme');
+      // Upright, the bar takes two rows: the size buttons line up with the second one.
+      await page.getByRole('button', { name: 'Bigger music' }).click();
+      const line = await page.evaluate(() => ['Settings', 'Smaller music', 'Bigger music', 'Play'].map((k) => { const r = document.querySelector(`header [aria-label="${k}"],header .btn.${k.toLowerCase().replace(/ .*/, '')}`).getBoundingClientRect(); return [r.top, r.bottom, r.right].map(Math.round); }));
+      assert.deepEqual(line[1].slice(0, 2), line[0].slice(0, 2)); assert.deepEqual(line[2].slice(0, 2), line[0].slice(0, 2)); assert.equal(line[2][2], line[3][2], 'both rows end at the same edge');
+      await page.evaluate(() => playPhrase([[72, 1], [74, 1], [76, 2]], 120)); await written(page); for (let i = 0; i < 24; i++) await page.getByRole('button', { name: 'Add 4 measures' }).click();
+      await page.getByRole('button', { name: /^Edit title/ }).click(); await page.getByRole('dialog').getByLabel('Composer', { exact: true }).fill('C. Major'); await page.getByRole('dialog').getByLabel(/^Copyright/).fill('© C. Major');
+      await page.getByRole('button', { name: /^Header and footer/ }).click();
+      const box = page.getByRole('dialog', { name: 'Header and footer' }), side = (k) => box.getByLabel(k, { exact: true });
+      await side('Left').fill('A very long line of words that would run into the page number if nothing kept it back [title]');
+      await side('Middle').fill('千と千尋'); await box.getByRole('switch', { name: 'Show the header on the first page too' }).click();
+      await box.getByRole('radio', { name: 'Footer (bottom)' }).click(); await side('Middle').focus(); await page.keyboard.type('Page');
+      await box.getByRole('button', { name: 'Page number', exact: true }).click(); await page.keyboard.type(' of '); await box.getByRole('button', { name: 'Number of pages' }).click();
+      assert.equal(await side('Middle').inputValue(), 'Page [page] of [pages]'); await box.locator('.mini').nth(1).getByText(/^Page 2 of \d+$/).waitFor();
+      await box.getByRole('switch', { name: 'Italic' }).click(); await box.getByRole('radio', { name: 'Large' }).click(); await box.getByRole('switch', { name: /^Start new/ }).click(); await shot(page, 'running');
+      await box.getByRole('button', { name: 'Done' }).click();
+      const s = await saved(page); assert.equal(s.running.footer.middle, 'Page [page] of [pages]'); assert.equal(s.running.footer.size, 13); assert.equal(s.running.header.first, true); assert.equal(s.running.header.right, '[page]');
+      await page.locator('header').getByRole('button', { name: 'Undo' }).click(); const now = await saved(page); assert.equal(now.running.footer.italic, true, 'undo leaves it alone');
+      await page.getByRole('button', { name: 'Print or export' }).click(); const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save as PDF' }).click()]);
+      if (shots) require('node:fs').copyFileSync(await d.path(), join(shots, 'running.pdf'));
+      const raw = readFileSync(await d.path()), text = raw.toString('latin1'), count = +text.match(/\/Count (\d+)/)[1]; assert.ok(count > 1);
+      const pages = [...text.matchAll(/\/FlateDecode\/Length (\d+)>>\nstream\n/g)].map((m) => require('node:zlib').inflateSync(raw.subarray(m.index + m[0].length, m.index + m[0].length + +m[1])).toString('latin1')).filter((x) => /^1 0 0 -1 0/.test(x));
+      assert.equal(pages.length, count); for (const p of pages) assert.equal(p.split('/Pagination').length, 3, 'a header and a footer on every page');
+      // The browser's printing gets the same lines.
+      await page.evaluate(() => { window.print = () => { window.rules = [...document.querySelectorAll('style')].map((e) => e.textContent).join(''); }; });
+      await page.getByRole('button', { name: 'Print or export' }).click(); await page.getByRole('button', { name: 'Print', exact: true }).click(); await page.waitForFunction(() => window.rules); assert.match(await page.evaluate(() => window.rules), /"Page " counter\(page\) " of " counter\(pages\)/);
+      await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+      // Opening the PDF again does not take them for music or for the title.
+      await page.getByRole('button', { name: 'All arrangements' }).click(); await page.setInputFiles('input[type=file]', { name: 'b.pdf', mimeType: 'application/pdf', buffer: raw }); await page.getByRole('button', { name: 'Show the score' }).click();
+      const b = await saved(page); assert.equal(b.title, 'Main theme'); assert.equal(b.composer, 'C. Major'); assert.equal(b.head?.notes, undefined); assert.equal(b.measures, now.measures);
+      return errors;
+    },
     async pdf() {
       const { page, errors } = await start({}, 'Étude for a very long evening with far too many words in its title to fit on one line');
       await page.evaluate(() => playPhrase([[72, 1], [74, .5], [76, .5], [79, 1], [76, 1], [77, 2], [72, 2]], 120)); await written(page);

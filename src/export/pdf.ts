@@ -1,5 +1,6 @@
 // Writes the printed page straight into a PDF file: sharp at any size, and the words and signs stay real text.
 import { bylines, type Score } from '../model';
+import { infoOf, mentions, rowOn, USUAL } from '../running';
 import { ScoreView } from '../render';
 import outlines from './outlines.json';
 
@@ -29,7 +30,7 @@ const faceOf = (c: string, music: boolean, bold: boolean, italic = false): Face 
   const words: Face[] = bold ? ['bold', 'text'] : italic ? ['italic', 'text'] : ['text'];
   return (music ? (['music', ...words] as Face[]) : ([...words, 'music'] as Face[])).find((f) => c in SHAPES[f]) ?? null;
 };
-const width = (s: string, size: number, bold: boolean) => [...s].reduce((w, c) => { const f = faceOf(c, false, bold); return w + (f ? SHAPES[f][c][0] : 600); }, 0) * size / 1000;
+const width = (s: string, size: number, bold: boolean, italic = false) => [...s].reduce((w, c) => { const f = faceOf(c, false, bold, italic); return w + (f ? SHAPES[f][c][0] : 600); }, 0) * size / 1000;
 
 /** Text at a baseline. In the page's own upside-down units, like everything else. */
 function write(fonts: Fonts, s: string, x: number, y: number, size: number, o: { music?: boolean; bold?: boolean; italic?: boolean } = {}): string {
@@ -166,7 +167,7 @@ export function paging(heights: number[], least: number[], first: number, later:
 const LETTER = /^(en-US|en-CA|fr-CA|es-(MX|US|CO|VE|CL|CR|GT|PA|PR|DO|SV|NI)|en-PH|fil)\b/;
 /** part: the name of the only instrument on these pages, printed under the title. */
 export async function toPdf(s: Score, part = '', locale = navigator.language): Promise<Uint8Array> {
-  const [pw, ph] = LETTER.test(locale) ? [612, 792] : [595, 842], inner = pw - MARGIN * 2, foot = ph - MARGIN - (s.head?.copyright ? 12 : 0), WIDE = Math.round(inner / SCALE);
+  const [pw, ph] = LETTER.test(locale) ? [612, 792] : [595, 842], inner = pw - MARGIN * 2, WIDE = Math.round(inner / SCALE);
   const host = document.createElement('div');
   host.style.cssText = `position:fixed;left:-9999px;top:0;width:${WIDE}px;color:#000;color-scheme:light;visibility:visible`;
   document.body.append(host);
@@ -202,24 +203,49 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
     });
     /** From the bottom of one line's ink to the top of the next, when they are as close as they may get. */
     const least = rows.map((r, i) => { const p = rows[i - 1]; return p ? Math.max(4, (p.k === r.k ? (p.ink.under(r.ink) - p.ink.last + r.ink.first) * r.k : 0) + GAP) : 0; });
-    const top0 = y + 10, plan = paging(rows.map((r) => r.h), least, foot - top0, foot - TOP);
+    // The header, the footer, and the copyright line, which stands above or in the middle of the first footer.
+    const run = s.running ?? USUAL, said = infoOf(s, part), copyright = mentions(run, 'copyright') ? '' : s.head?.copyright ?? '';
+    const below = (q: number) => rowOn(run, 'footer', q, 9, said), apart = !!copyright && !!below(0);
+    const foot = (q: number) => ph - MARGIN - ((below(q) || (!q && copyright) ? 12 : 0) + (!q && apart ? run.footer.size + 2 : 0));
+    const top0 = y + 10, plan = paging(rows.map((r) => r.h), least, foot(0) - top0, foot(1) - TOP);
     plan.forEach(({ from, to }, q) => {
       if (q) pages.push([]);
-      const start = q ? TOP : top0, used = rows.slice(from, to).reduce((a, r, i) => a + r.h + (i ? least[from + i] : 0), 0), spare = foot - start - used;
+      const start = q ? TOP : top0, used = rows.slice(from, to).reduce((a, r, i) => a + r.h + (i ? least[from + i] : 0), 0), spare = foot(q) - start - used;
       // Spread the lines down the page. A page with only a few of them keeps them together at the top.
       const each = to - from > 1 ? Math.min(spare / (to - from - 1), GAP * LOOSE * (plan.length > 1 && q < plan.length - 1 ? 1.35 : 0.6)) : 0;
       let at = start;
       for (let i = from; i < to; i++) {
-        const { body, ink, k, h } = rows[i], fit = Math.min(1, (foot - start) / h);
+        const { body, ink, k, h } = rows[i], fit = Math.min(1, (foot(q) - start) / h);
         if (i > from) at += least[i] + Math.max(0, each);
         pages[q].push(`q ${+(k * fit).toFixed(5)} 0 0 ${+(k * fit).toFixed(5)} ${n(MARGIN + (inner - inner * fit) / 2)} ${n(at - ink.first * k * fit)} cm\n${body}\nQ`);
         at += h * fit;
       }
     });
-    const { copyright } = s.head ?? {};
-    if (copyright) { const at = y; y = ph - 38; words(copyright, 8.5, false); y = at; }
-    // Page numbers go in the outer corners, from the second page on.
-    pages.forEach((p, i) => { const t = String(i + 1); if (i) p.push('0 0 0 rg ' + write(fonts, t, i % 2 ? MARGIN + EDGE : pw - MARGIN - EDGE - width(t, 11, true), 34, 11, { bold: true })); });
+    if (copyright) { const at = y; y = ph - (apart ? 42 + run.footer.size : 38); words(copyright, 8.5, false); y = at; }
+    const drawn = new Map<string, { id: number; data: ReturnType<typeof picture> }>();
+    /** One line of up to three texts. Long ones shrink, and are cut short only when that is not enough. */
+    const across = (page: string[], x: NonNullable<ReturnType<typeof rowOn>>, base: number, size: number, bold: boolean, italic: boolean) => {
+      const from = MARGIN + EDGE, room = inner - EDGE * 2, gap = 14;
+      const plain = (t: string) => [...t].every((c) => faceOf(c, false, bold, italic));
+      const image = (t: string) => { const k = `${size}${bold}${t}`; let p = drawn.get(k); if (!p) { p = { id: file.id(), data: picture(t, size, bold) }; drawn.set(k, p); images.push(p); } return p; };
+      const wide = (t: string) => (!t ? 0 : plain(t) ? width(t, size, bold, italic) : image(t).data.wide);
+      const put = (t: string, most: number, x0: (w: number) => number) => {
+        if (!t) return;
+        const w = wide(t), k = Math.min(1, most / w);
+        if (!plain(t)) { const { id, data: p } = image(t), h = (p.h / p.w) * p.wide * k; page.push(`q ${n(p.wide * k)} 0 0 ${n(-h)} ${n(x0(p.wide * k))} ${n(base - p.up * k + h)} cm /I${id} Do Q`); return; }
+        const z = size * Math.max(k, 0.72); let u = t;
+        if (width(u, z, bold, italic) > most + 0.01) { while (u && width(u + '…', z, bold, italic) > most) u = [...u].slice(0, -1).join(''); u = u.trimEnd() + '…'; }
+        page.push('0 0 0 rg ' + write(fonts, u, x0(width(u, z, bold, italic)), base, z, { bold, italic }));
+      };
+      const [l, m, r] = [wide(x.left), wide(x.middle), wide(x.right)], mid = Math.min(m, l || r ? Math.max(room / 2, room - 2 * (Math.max(l, r) + gap)) : room);
+      const side = (own: number, other: number) => (m ? (room - mid) / 2 - gap : Math.max(room / 2 - gap / 2, room - gap - other, other ? 0 : room, own + other + gap <= room ? own : 0));
+      page.push('/Artifact<</Type/Pagination>>BDC');
+      put(x.left, side(l, r), () => from); put(x.middle, mid, (w) => (pw - w) / 2); put(x.right, side(r, l), (w) => from + room - w);
+      page.push('EMC');
+    };
+    pages.forEach((p, i) => {
+      for (const which of ['header', 'footer'] as const) { const x = rowOn(run, which, i, pages.length, said), { size, bold, italic } = run[which]; if (x) across(p, x, which === 'header' ? 34 : ph - 29.5, size, bold, italic); }
+    });
     const kids: number[] = [];
     for (const p of pages) {
       const body = file.id(), page = file.id(); kids.push(page);

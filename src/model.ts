@@ -5,6 +5,7 @@
 // derived from that timeline and never written back to it. That is what
 // guarantees that editing one note cannot alter the rhythm of another.
 
+import type { Running } from './running';
 import { TUNINGS, instrument, type Clef, type Instrument } from './instruments';
 export type { Clef } from './instruments';
 
@@ -86,6 +87,7 @@ export interface Score {
   title: string;
   composer: string;
   head?: Head;
+  running?: Running; // header and footer of the printed pages
   measures: number;
   times: TimeSig[];
   keys: KeySig[];
@@ -198,6 +200,7 @@ export function newScore(p: Partial<Score> & { num?: number; den?: number; fifth
     tempos: [{ m: 0, bpm: p.bpm ?? 100 }],
     events: [],
     ...(tidyHead(p.head) ? { head: tidyHead(p.head) } : {}),
+    ...(p.running ? { running: p.running } : {}),
     ...(p.parts && plainParts(p.parts) ? { parts: p.parts } : {}),
     created: now,
     updated: now,

@@ -28,7 +28,7 @@ Import is in `src/import`: `pdf.ts` pulls shapes and characters out of the file,
 
 Instruments are listed in `src/instruments.ts`. A score has a list of parts, and `layout()` in `src/model.ts` turns that into staves. `src/tab.ts` picks strings and frets. Sounds in `public/sounds` are small files of looped recordings, fetched the first time an instrument is used and kept for offline use.
 
-`src/export/pdf.ts` writes PDF files itself from the drawn page. On paper `render.ts` spaces the music closer than on screen, breaks the piece into evenly filled lines, and draws each line twice so the staves end up only as far apart as the notes need; `pdf.ts` then fits the lines onto pages. The letter and music shapes it uses are in `src/export/outlines.json`, made by `scripts/outlines.py` from Leland and Edwin, the fonts MuseScore uses.
+`src/export/pdf.ts` writes PDF files itself from the drawn page. On paper `render.ts` spaces the music closer than on screen, breaks the piece into evenly filled lines, and draws each line twice so the staves end up only as far apart as the notes need; `pdf.ts` then fits the lines onto pages. The header and footer that repeat on every page are worked out in `src/running.ts`, for the PDF and for the browser's own printing. The letter and music shapes it uses are in `src/export/outlines.json`, made by `scripts/outlines.py` from Leland and Edwin, the fonts MuseScore uses.
 
 ## Development
 

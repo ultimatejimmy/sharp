@@ -182,6 +182,8 @@ export async function readPdf(data: Uint8Array, maxPages = 200): Promise<Page[]>
     interface G { m: Mat; lw: number; font: Font | null; size: number; tc: number; tw: number; tz: number; tl: number; rise: number; fill: string; line: string; hide: boolean; fa: number; la: number }
     let g: G = { m: ctm0, lw: 1, font: null, size: 1, tc: 0, tw: 0, tz: 1, tl: 0, rise: 0, fill: '#000000', line: '#000000', hide: false, fa: 1, la: 1 };
     const stack: G[] = []; let a: (Obj)[] = [], tm: Mat = [1, 0, 0, 1, 0, 0], tlm = tm;
+    // Headers, footers and page numbers that say so are not part of the music.
+    const marked: boolean[] = [];
     let path: number[][] = [], cur: number[] = [], curves = 0, cx = 0, cy = 0;
     const n = (i: number) => (typeof a[i] === 'number' ? (a[i] as number) : 0);
     const pt = (x: number, y: number) => { cur.push(g.m[0] * x + g.m[2] * y + g.m[4], g.m[1] * x + g.m[3] * y + g.m[5]); cx = x; cy = y; };
@@ -193,7 +195,7 @@ export async function readPdf(data: Uint8Array, maxPages = 200): Promise<Page[]>
     const paint = (fill: boolean, stroke: boolean) => {
       if (cur.length > 2) path.push(cur); cur = [];
       const color = fill ? g.fill : g.line;
-      if (path.length && color !== '#ffffff' && (fill ? g.fa : g.la) > 0.05) {
+      if (path.length && !marked.includes(true) && color !== '#ffffff' && (fill ? g.fa : g.la) > 0.05) {
         const k = Math.sqrt(Math.abs(g.m[0] * g.m[3] - g.m[1] * g.m[2]));
         const make = (subs: number[][]) => {
           let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, area = 0;
@@ -214,7 +216,7 @@ export async function readPdf(data: Uint8Array, maxPages = 200): Promise<Page[]>
       for (let i = 0; i < s.b.length; i += f.wide ? 2 : 1) {
         const code = f.wide ? s.b.charCodeAt(i) * 256 + (s.b.charCodeAt(i + 1) || 0) : s.b.charCodeAt(i), w = (f.w.get(code) ?? f.dw) * f.k;
         const m = mul([g.size * g.tz, 0, 0, g.size, 0, g.rise], mul(tm, g.m)), c = f.uni.get(code) ?? (f.wide ? '\uFFFD' : String.fromCharCode(code));
-        if (!g.hide && g.fa > 0.05) page.chars.push({ c, x: m[4], y: m[5], size: Math.hypot(m[2], m[3]), w: w * Math.hypot(m[0], m[1]), font: f.name, ...(g.fill !== '#000000' ? { color: g.fill } : {}) });
+        if (!g.hide && !marked.includes(true) && g.fa > 0.05) page.chars.push({ c, x: m[4], y: m[5], size: Math.hypot(m[2], m[3]), w: w * Math.hypot(m[0], m[1]), font: f.name, ...(g.fill !== '#000000' ? { color: g.fill } : {}) });
         tm = mul([1, 0, 0, 1, (w * g.size + g.tc + (!f.wide && code === 32 ? g.tw : 0)) * g.tz, 0], tm);
       }
     };
@@ -252,6 +254,9 @@ export async function readPdf(data: Uint8Array, maxPages = 200): Promise<Page[]>
         case 'TJ': if (Array.isArray(a[0])) for (const x of a[0]) { if (x instanceof Str) show(x); else if (typeof x === 'number') tm = mul([1, 0, 0, 1, (-x / 1000) * g.size * g.tz, 0], tm); } break;
         case 'g': case 'rg': case 'k': case 'sc': case 'scn': colour('fill'); break;
         case 'G': case 'RG': case 'K': case 'SC': case 'SCN': colour('line'); break;
+        case 'BMC': marked.push(false); break;
+        case 'BDC': { const d = a.at(-1); marked.push(a[0] === '/Artifact' && d instanceof Dict && d.m.get('Type') === '/Pagination'); break; }
+        case 'EMC': marked.pop(); break;
         case 'BI': { const e = /\sEI(?=\s|$)/g; e.lastIndex = lx.i; lx.i = e.exec(src) ? e.lastIndex : src.length; break; }
         case 'Do': {
           const x = typeof a[0] === 'string' ? get(xd.m.get(a[0].slice(1))) : null;
