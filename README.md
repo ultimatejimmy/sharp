@@ -1,6 +1,6 @@
-# sharp
+# Sharp Composer
 
-A piano arranging app. Play a phrase on a MIDI keyboard and Sharp writes it down, rhythm included.
+A piano arranging app, called Sharp for short. Play a phrase on a MIDI keyboard and Sharp writes it down, rhythm included.
 Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs like an app, and works offline.
 
 - **Play it in:** play a phrase at any speed and pause. Sharp guesses the rhythm; one tap makes the whole phrase shorter, longer, or exactly 1, 2 or 4 measures. An optional click gives a count-in.

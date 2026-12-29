@@ -272,7 +272,7 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
     file.put(res, `<</Font<<${names.join('')}>>/XObject<<${images.map((x) => `/I${x.id} ${x.id} 0 R`).join('')}>>>>`);
     file.put(tree, `<</Type/Pages/Count ${kids.length}/Kids[${kids.map((k) => k + ' 0 R').join(' ')}]>>`);
     file.put(root, `<</Type/Catalog/Pages ${tree} 0 R>>`);
-    file.put(info, `<</Title ${utf16(s.title)}/Author ${utf16(s.composer)}/Creator(Sharp)>>`);
+    file.put(info, `<</Title ${utf16(s.title)}/Author ${utf16(s.composer)}/Creator(Sharp Composer)>>`);
     return file.end(root, info);
   } finally { view.destroy(); host.remove(); }
 }

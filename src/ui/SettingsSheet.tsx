@@ -15,7 +15,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
       <Switch on={q.dragAll} set={(v) => s.change({ dragAll: v })}>Drag across more than one staff at once</Switch>
       <h3>Look</h3>
       <div class="field">Theme<Pick label="Theme" value={q.theme} options={[['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']]} set={(v) => s.change({ theme: v })} /></div>
-      <p class="soft">Piano sound: Salamander Grand Piano by Alexander Holm, CC BY 3.0. Notation: VexFlow.</p>
+      <p class="soft">Sharp Composer. Piano sound: Salamander Grand Piano by Alexander Holm, CC BY 3.0. Notation: VexFlow.</p>
     </Sheet>
   );
 }
