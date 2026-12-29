@@ -254,7 +254,7 @@ function fakeMidi() {
     },
     async click() {
       const { page, errors } = await start({}, 'With the click');
-      await page.getByRole('switch', { name: 'Click' }).click();
+      await page.getByRole('switch', { name: 'Metronome' }).click();
       await page.getByRole('button', { name: 'Record' }).click();
       const t0 = Date.now(); await page.getByText('Recording', { exact: true }).waitFor(); // beat one
       assert.ok(Date.now() - t0 > 1500, 'counts in for a bar');
@@ -459,6 +459,21 @@ function fakeMidi() {
       await page.getByRole('button', { name: 'Print or export' }).click(); const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save as PDF' }).click()]); if (shots) require('node:fs').copyFileSync(await d.path(), join(shots, 'heading.pdf'));
       await page.getByRole('button', { name: 'All arrangements' }).click(); await page.setInputFiles('input[type=file]', { name: 'b.pdf', mimeType: 'application/pdf', buffer: readFileSync(await d.path()) }); await page.getByRole('button', { name: 'Show the score' }).click();
       const b = await saved(page); assert.equal(b.title, 'Main theme'); assert.equal(b.composer, 'C. Major'); assert.equal(b.head.subtitle, 'From the movie'); assert.equal(b.head.arranger, 'A. Player');
+      return errors;
+    },
+    // Every kind of bar line, in a PDF and back.
+    async barlines() {
+      const { page, errors } = await start(); await page.getByRole('button', { name: 'All arrangements' }).click();
+      const signs = [['double', 0], ['repeatStart', 2], ['repeatEnd', 3], ['repeatStart', 4], ['repeatEnd', 5], ['final', 6]].map(([kind, m]) => ({ kind, m }));
+      const events = [...Array(8 * 8)].flatMap((_, i) => [{ id: 'r' + i, v: 0, start: i * 240, dur: 240, notes: [{ p: 72 + (i * 5) % 12 }] }, ...(i % 2 ? [] : [{ id: 'l' + i, v: 2, start: i * 240, dur: 480, notes: [{ p: 48 + (i * 5) % 12 }] }])]);
+      const score = { format: 1, id: 'lines', title: 'Lines', composer: 'Demo', measures: 8, times: [{ m: 0, num: 4, den: 4 }], keys: [{ m: 0, fifths: 0 }], tempos: [{ m: 0, bpm: 90 }], events, signs, created: 1, updated: 1 };
+      await page.setInputFiles('input[type=file]', { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(score)) }); await page.getByText('Lines', { exact: true }).click(); await page.locator('.system').first().waitFor();
+      // Lines that stand together keep at least 0.3 of a staff space clear between them.
+      const gaps = await page.evaluate(() => [...document.querySelectorAll('.system svg')].flatMap((s) => { const l = [...new Map([...s.querySelectorAll('rect')].filter((r) => +r.getAttribute('height') > 39 && +r.getAttribute('width') <= 5).map((r) => [+r.getAttribute('x'), +r.getAttribute('width')])).entries()].sort((a, b) => a[0] - b[0]); return l.slice(1).map(([x], i) => x - l[i][0] - l[i][1]).filter((g) => g > 0 && g < 9); }));
+      assert.ok(gaps.length >= 6, 'close pairs: ' + gaps.length); assert.ok(Math.min(...gaps) >= 3, 'closest lines: ' + gaps);
+      await page.getByRole('button', { name: 'Print or export' }).click(); const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save as PDF' }).click()]);
+      await page.getByRole('button', { name: 'All arrangements' }).click(); await page.setInputFiles('input[type=file]', { name: 'b.pdf', mimeType: 'application/pdf', buffer: readFileSync(await d.path()) }); await page.getByRole('button', { name: 'Show the score' }).click();
+      const back = await saved(page), list = (l) => l.map((x) => x.kind + x.m).sort(); assert.deepEqual(list(back.signs ?? []), list(signs)); assert.equal(back.events.length, events.length);
       return errors;
     },
     async running() {

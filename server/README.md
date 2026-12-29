@@ -6,7 +6,7 @@ One Cloudflare Worker serves the app (from `../docs`) and keeps accounts: emaile
 
 1. In the Cloudflare dashboard: **Workers & Pages → Create → Import a repository**, and pick this one.
    - Project name: `sharp-composer`
-   - Production branch: the one GitHub Pages uses
+   - Production branch: the one GitHub Pages uses. If there is no place to pick it, create the project anyway, then set it under **Settings → Build** and deploy again. `main` has no `server` folder, so a first deploy from there fails, which does no harm.
    - Root directory: `server`
    - Build command: leave empty
    - Deploy command: `npx wrangler deploy`

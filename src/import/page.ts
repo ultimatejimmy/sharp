@@ -412,7 +412,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
         const prev = times.at(-1); if (!prev || prev.num !== use.num || prev.den !== use.den) times.push({ m, ...use });
         const lb = e.left as (Bar & { open?: boolean }) | null, rb = e.right as (Bar & { close?: boolean }) | null, sign = (kind: SignKind, q = m) => { if (!signs.some((z) => z.m === q && z.kind === kind)) signs.push({ m: q, kind }); };
         if (lb?.open || (first && S.bars.some((b) => (b as { open?: boolean }).open && b.x0 < start && b.x0 > e.x0))) sign('repeatStart');
-        if (rb?.close) sign('repeatEnd'); else if (rb && rb.lines.length > 1) sign(rb.lines.some((v) => v.w > sp * 0.24) ? 'final' : 'double');
+        if (rb?.close) sign('repeatEnd'); else if (rb && !(rb as { open?: boolean }).open && rb.lines.length > 1) sign(rb.lines.some((v) => v.w > sp * 0.24) ? 'final' : 'double');
         for (const u of unknown) if (inside(u.x) && sysOf(u, u.x, u.y) === si && u.y > top - sp * 6 && u.y < foot + sp * 6) strange.add(m);
         // Nothing on the page may go missing without a word.
         for (const a of here) if (!mineTo.has(a) && a.x0 > before) strange.add(m);
@@ -562,7 +562,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
       raws.push({ id: c.id, staff: row, rank: c.voice, start, dur, notes: ns, ...(c.tuplet === 2 || c.tuplet === 4 ? { duplet: true } : {}), ...(marksOf(c.marks)), ...(grace.length ? { grace: { notes: grace.slice(0, 8), slash } } : {}) });
     }
   }
-  const { score, lost, odd: near } = assemble({ title: title || name || 'Untitled', composer, head, measures: m, parts, times, keys, tempos, signs, clefs, raws, dyns, spans, aTempos, slurs });
+  const { score, lost, odd: near } = assemble({ title: title || name || 'Untitled', composer, head, measures: m, parts, times, keys, tempos, signs: signs.filter((x) => x.kind !== 'final' || x.m < m - 1), clefs, raws, /* the last one is always there */ dyns, spans, aTempos, slurs });
 
   const pages1 = (l: number[], text: string) => { if (l.length) notes.push(text.replace('#', list(l))); };
   pages1([...odd].sort((a, b) => a - b), 'Please check #. The rhythm on the page didn\'t quite add up there.');

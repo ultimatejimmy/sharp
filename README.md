@@ -3,7 +3,7 @@
 A piano arranging app, called Sharp for short. Play a phrase on a MIDI keyboard and Sharp writes it down, rhythm included.
 Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs like an app, and works offline.
 
-- **Play it in:** play a phrase at any speed and pause. Sharp guesses the rhythm; one tap makes the whole phrase shorter, longer, or exactly 1, 2 or 4 measures. An optional click gives a count-in.
+- **Play it in:** play a phrase at any speed and pause. Sharp guesses the rhythm; one tap makes the whole phrase shorter, longer, or exactly 1, 2 or 4 measures. An optional metronome counts you in and keeps the beat.
 - **Note by note:** pick a length, press keys.
 - **Both hands at once:** choose Both and Sharp sorts the notes onto the two staves, even when the hands don't land exactly together, or move any notes between hands afterwards.
 - **Instruments:** about fifty, alone or together in one score. Pipe organ has a pedal staff, guitars and other fretted instruments have tab (with alternate tunings for guitar) and an on-screen fretboard. Print all the instruments or just one.

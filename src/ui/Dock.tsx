@@ -68,10 +68,10 @@ function Idle() {
   return (
     <div class="line">
       {s.mode === 'listen' ? <span class="hint">Try things out. Nothing is written down.</span>
-        : <span class="hint">{!kb ? 'Connect your keyboard, or open the on-screen piano, then play a phrase.' : s.set.click ? 'Tap Record. You get one measure of clicks, then play.' : 'Play a phrase at any speed. It is written at the marker when you pause.'}</span>}
+        : <span class="hint">{!kb ? 'Connect your keyboard, or open the on-screen piano, then play a phrase.' : s.set.click ? 'Tap Record. You hear one measure of clicks, then play along.' : 'Play a phrase at any speed. It is written at the marker when you pause.'}</span>}
       <span class="push titled">
         {s.midi !== 'on' && s.midi !== 'unsupported' && <Keyboard words />}
-        {s.mode === 'play' && <Switch on={s.set.click} set={(v) => s.change({ click: v })}>Click</Switch>}
+        {s.mode === 'play' && <Switch on={s.set.click} set={(v) => s.change({ click: v })}>Metronome</Switch>}
         {s.mode === 'play' && s.set.click && <button class="btn record" onClick={() => s.startClick()}><i />Record</button>}
       </span>
     </div>

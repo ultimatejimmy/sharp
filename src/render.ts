@@ -72,6 +72,34 @@ const itemKey = (i: Item) => `${i.kind[0]}${i.start},${i.type},${i.dots},${i.tup
 /** The staves a line covers, with those of one instrument that are braced together. */
 const bands = (staves: Staff[]) => staves.filter((x) => !x.k).map((x) => staves.filter((q) => q.pi === x.pi));
 
+// Double, final and repeat bar lines, in the sizes engravers use: a staff space is 10, a heavy line 5, and 4 stay clear in between.
+// The PDF makes thin lines 0.4 wider on both sides, which is allowed for here. x is where a plain bar line stands.
+const THIN = 1, HEAVY = 5, CLEAR = 4, GROW = 0.4;
+const thinLeft = (edge: number) => edge - CLEAR - GROW - THIN;
+type BarKind = 'plain' | 'double' | 'final' | 'start';
+function barLines(ctx: RenderContext, x: number, top: number, bottom: number, kind: BarKind) {
+  const line = (at: number, wide: number) => ctx.fillRect(at, top, wide, bottom - top);
+  // An end and a start share the heavy line, so one after the other looks like one sign.
+  if (kind === 'start' || kind === 'final') { line(x + THIN - HEAVY, HEAVY); line(kind === 'start' ? x + THIN + CLEAR + GROW : thinLeft(x + THIN - HEAVY), THIN); return; }
+  line(x, THIN); if (kind === 'double') line(thinLeft(x - GROW), THIN);
+}
+/** Drawn with curves rather than arcs, which the PDF writer doesn't know. */
+function dot(ctx: RenderContext, x: number, y: number, r: number) {
+  const k = r * 0.5523; ctx.beginPath(); ctx.moveTo(x + r, y);
+  ctx.bezierCurveTo(x + r, y + k, x + k, y + r, x, y + r); ctx.bezierCurveTo(x - k, y + r, x - r, y + k, x - r, y);
+  ctx.bezierCurveTo(x - r, y - k, x - k, y - r, x, y - r); ctx.bezierCurveTo(x + k, y - r, x + r, y - k, x + r, y); ctx.fill();
+}
+/** How much further than a plain one each kind reaches into its measure. */
+const REACH = { plain: 0, double: 5, final: 9, start: 0, repeatEnd: 16 };
+Barline.prototype.drawVerticalBar = function (stave, x, double) { const { topY, botY } = stave.getBarlineBounds(); barLines(stave.checkContext(), x, topY, botY, double ? 'double' : 'plain'); };
+Barline.prototype.drawVerticalEndBar = function (stave, x) { const { topY, botY } = stave.getBarlineBounds(); barLines(stave.checkContext(), x, topY, botY, 'final'); };
+Barline.prototype.drawRepeatBar = function (stave, x, begin) {
+  const ctx = stave.checkContext(), { topY, botY } = stave.getBarlineBounds(), r = 2, thin = thinLeft(x + THIN - HEAVY), side = x + THIN + CLEAR + GROW;
+  barLines(ctx, x, topY, botY, begin ? 'start' : 'final');
+  const cx = begin ? side + THIN + GROW + CLEAR + r : thin - GROW - CLEAR - r, mid = (topY + botY - 1) / 2;
+  for (const y of [mid - 5, mid + 5]) { dot(ctx, cx, y, r); }
+};
+
 /** A clef that takes over at the bar line is printed just before it, unless the music is over. */
 const endClef = (prep: Prepared[], m: number, staff: number) => (m + 1 < prep.length ? prep[m].view.ends[staff] : null);
 
@@ -528,7 +556,7 @@ export class ScoreView {
       const y = !was ? Math.max(26, over[0].length ? clear + over[0].length * ROW + 10 : hi[0] * 5 + 34)
         // Different instruments keep a little more distance than two hands do.
         : was.end + (page ? Math.max(x.k ? 62 : 74, between(i)) : Math.max((x.k ? 56 : 66) + ((tabTop[i - 1] ? 0 : under[i - 1].length) + over[i].length) * ROW, between(i)));
-      if (tabs(x)) tabTop[i] = y + 40 + Math.max(22, lo[i] * 5 + 18) + under[i].length * ROW;
+      if (tabs(x)) tabTop[i] = y + 40 + Math.max(31, lo[i] * 5 + 18) + under[i].length * ROW;
       rows.push({ y, end: tabTop[i] ? tabTop[i] + (tabs(x) - 1) * TAB_GAP : y + 40 });
     }
     const end = staves.length - 1, height = rows[end].end + (tabTop[end] ? 26 : Math.max(26, lo[end] * 5 + 34) + under[end].length * ROW);
@@ -559,6 +587,8 @@ export class ScoreView {
       const i = m - from, w = mins[i] * stretch;
       const time = at(s.times, m), fifths = at(s.keys, m).fifths;
       let tail = 0;
+      // A repeat that starts on the same spot takes the place of a double line.
+      const double = signs.some((q) => q.kind === 'double' && q.m === m) && !(m + 1 < to && signs.some((q) => q.kind === 'repeatStart' && q.m === m + 1));
       const staffs = rows.map(({ y }, k) => {
         const stave = new Stave(x, y, w, { spaceAboveStaffLn: 0, spaceBelowStaffLn: 0, clef: prep[m].view.clefs[k] });
         if (i === 0) stave.addClef(prep[m].view.clefs[k], undefined, EIGHT[octaves[k]]);
@@ -568,10 +598,10 @@ export class ScoreView {
         if (i === 0 || changed >= 0) stave.addKeySignature(KEYS[fifths], changed > 0 ? KEYS[s.keys[changed - 1].fifths] : undefined);
         if (s.times.some((t) => t.m === m)) stave.addTimeSignature(`${time.num}/${time.den}`);
         const sign = (kind: string) => signs.some((x) => x.kind === kind && x.m === m);
-        if (sign('repeatStart')) stave.setBegBarType(Barline.type.REPEAT_BEGIN);
+        if (sign('repeatStart')) { stave.setBegBarType(Barline.type.REPEAT_BEGIN); (stave.getModifiers()[0] as Barline).setWidth(10); }
         if (sign('repeatEnd')) stave.setEndBarType(Barline.type.REPEAT_END);
-        else if (sign('double')) stave.setEndBarType(Barline.type.DOUBLE);
-        else if (sign('final') || m === s.measures - 1) stave.setEndBarType(Barline.type.END);
+        else if (double) stave.setEndBarType(Barline.type.DOUBLE);
+        else if (sign('final') || (m === s.measures - 1 && !sign('double'))) stave.setEndBarType(Barline.type.END);
         return stave;
       });
       const tempo = s.tempos.find((t) => t.m === m);
@@ -584,13 +614,15 @@ export class ScoreView {
         ctx.setFont('Edwin, serif', 16.5, 'bold'); ctx.fillText(`= ${tempo.bpm}`, tx + w + 5, ty); ctx.restore();
       }
       const here = (...k: string[]) => signs.some((x) => x.m === m && k.includes(x.kind));
-      const last = here('repeatEnd', 'final') || (m === s.measures - 1 && !here('double')) ? 'boldDoubleRight' : here('double') ? 'thinDouble' : 'singleRight';
+      const last = here('repeatEnd', 'final') || (m === s.measures - 1 && !here('double')) ? 'final' : double ? 'double' : 'plain';
+      tail += here('repeatEnd') ? REACH.repeatEnd : REACH[last];
+      const start = here('repeatStart') ? staffs[0].getModifiers()[0].getX() : null;
       if (i === 0 && staves.length > 1) new StaveConnector(staffs[0], staffs[staffs.length - 1]).setType('singleLeft').setContext(ctx).draw();
       for (const g of groups) {
         const connect = (a: Staff, b: Staff, t: string) => new StaveConnector(staffs[a.i], staffs[b.i]).setType(t as never).setContext(ctx).draw();
         // An organ's brace holds the two manuals; the pedals stand on their own.
         const hands = g[0].inst.staves.length === 3 && g.length === 3 ? g.slice(0, 2) : g;
-        if (hands.length > 1) { if (i === 0) connect(hands[0], hands[hands.length - 1], 'brace'); connect(hands[0], hands[hands.length - 1], last); }
+        if (hands.length > 1) { if (i === 0) connect(hands[0], hands[hands.length - 1], 'brace'); const a = staffs[hands[0].i], b = staffs[hands[hands.length - 1].i]; barLines(ctx, x + w, a.getBarlineBounds().topY, b.getBarlineBounds().botY, last); if (start !== null) barLines(ctx, start, a.getBarlineBounds().topY, b.getBarlineBounds().botY, 'start'); }
       }
       if (i === 0 && partsOf(s).length > 1) for (const g of groups) {
         const words = partName(s, g[0].pi, from > 0), mid = (rows[g[0].i].y + rows[g[g.length - 1].i].end) / 2;
@@ -636,7 +668,7 @@ export class ScoreView {
         });
         if (hs.some((h) => h.tieTo || h.tieFrom)) ties.push({ v, m, i: k });
       }));
-      for (const q of staves) if (tabTop[q.i]) this.tabLines(ctx, x, w, rows[q.i].y, tabTop[q.i], tabs(q), i === 0, last === 'boldDoubleRight', gaps.filter((g) => g.k === q.i));
+      for (const q of staves) if (tabTop[q.i]) this.tabLines(ctx, x, w, rows[q.i].y, tabTop[q.i], tabs(q), i === 0, last, start, gaps.filter((g) => g.k === q.i));
       if (!points.has(0)) points.set(0, nx + 6);
       boxes.push({ m, x0: x, x1: x + w, points: [...points].map(([t, px]) => ({ t, x: px })).sort((a, q) => a.t - q.t) });
       x += w;
@@ -686,9 +718,8 @@ export class ScoreView {
   }
 
   /** The lines under a guitar staff, one per string, tied to the notes above by the bar line. */
-  private tabLines(ctx: RenderContext, x: number, w: number, y: number, top: number, n: number, first: boolean, end: boolean, gaps: Gap[]) {
+  private tabLines(ctx: RenderContext, x: number, w: number, y: number, top: number, n: number, first: boolean, end: BarKind, start: number | null, gaps: Gap[]) {
     const foot = top + (n - 1) * TAB_GAP;
-    const bar = (a: number, wide = 1) => ctx.fillRect(a, y, wide, foot - y);
     ctx.save(); ctx.setFillStyle('currentColor');
     for (let k = 0; k < n; k++) {
       // The line stops either side of each number, so the number is easy to read.
@@ -697,8 +728,8 @@ export class ScoreView {
       for (const g of gaps.filter((q) => q.string === k).sort((p, q) => p.a - q.a)) { run(g.a); from = Math.max(from, g.b); }
       run(x + w);
     }
-    if (first) { bar(x); ctx.setFont('Leland', n > 4 ? 32 : 30); ctx.fillText(n > 4 ? '\uE06D' : '\uE06E', x + 6, (top + foot) / 2); }
-    if (end) { bar(x + w - 3, 3); bar(x + w - 7); } else bar(x + w - 0.5);
+    if (first) { barLines(ctx, x, y, foot, 'plain'); ctx.setFont('Leland', n > 4 ? 32 : 30); ctx.fillText(n > 4 ? '\uE06D' : '\uE06E', x + 6, (top + foot) / 2); }
+    barLines(ctx, x + w, y, foot, end); if (start !== null) barLines(ctx, start, y, foot, 'start');
     ctx.restore();
   }
 
