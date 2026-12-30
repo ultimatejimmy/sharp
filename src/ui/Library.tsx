@@ -82,6 +82,7 @@ export function Library() {
           {ACCOUNTS ? <p class="fine">{status()} {!s.cloud.me && !s.cloud.trouble && <button class="text" onClick={() => setAccount(true)}>Sign in to back them up and sync</button>}</p>
             : <p class="fine">Scores are saved on this device only. To move them to another one, back up all and open that file there. Tags and playlists go along.</p>}
           <p class="fine">{s.scores.length > 0 && (!s.set.backedUp ? 'You haven’t saved a backup file yet. ' : Date.now() - s.set.backedUp > 30 * 864e5 ? 'Your last backup file is over a month old. ' : `Last backup file: ${new Date(s.set.backedUp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}. `)}You can also open MusicXML and MIDI files.</p>
+          <p class="fine"><a href="./features.html" target="_blank" rel="noopener">What Sharp can do</a></p>
         </>}
         {/* No filter on the second one: Android greys out files whose type it doesn't know. */}
         <input ref={pdf} type="file" accept=".pdf,application/pdf" hidden onChange={load} />

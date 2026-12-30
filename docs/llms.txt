@@ -1,0 +1,83 @@
+# Sharp Composer: what it does
+
+Sharp Composer (Sharp for short) is a free web app for writing sheet music by playing it. You play a phrase on a MIDI keyboard or the on-screen piano, and Sharp works out the notes and the rhythm and writes them as clean notation. It is made for people who arrange music by ear, such as piano versions of movie soundtracks, a few measures at a time.
+
+There is nothing to buy, there are no ads, and you don't need an account. It runs in the browser at https://sharp.jimmypautz.com, can be installed like an app, and works without internet once it has loaded.
+
+## Writing music by playing
+
+- **Play it in:** play a phrase at any speed, then pause. Sharp guesses the rhythm and writes it down. One tap makes the whole phrase shorter or longer, or makes it exactly 1, 2 or 4 measures. A metronome can count you in and keep the beat.
+- **Note by note:** pick a note length, then press keys on a MIDI keyboard or the on-screen piano. Holding several keys writes a chord.
+- **Build chord:** collect a chord one tap at a time, for touchscreens that can't feel every finger.
+- **Both hands at once:** Sharp sorts the notes onto the treble and bass staves, even when the hands don't land exactly together. Any notes can be moved between hands afterwards.
+- **Two voices per hand:** no rests are shown for a voice that isn't playing, unless you ask for them.
+- **Steady note lengths:** editing one note never changes the length of another.
+
+## Notation
+
+- **Rhythm:** whole notes down to 64ths, dots, ties, triplets, duplets, quintuplets and grace notes.
+- **Articulations and ornaments:** staccato, staccatissimo, tenuto, portato, accent, marcato, fermata, trill, mordent, lower mordent and turn.
+- **Lines:** slurs, crescendo and diminuendo hairpins, pedal, 8va, 8vb, 15ma and 15mb.
+- **Dynamics and tempo:** dynamics, tempo changes anywhere, ritardando, accelerando and a tempo.
+- **Form:** repeats, 1st, 2nd and 3rd endings, double and final bar lines, D.C., D.S., segno, coda and Fine.
+- **Changes along the way:** key signature, time signature and clef (treble, bass or alto).
+- **Note colors.**
+
+Playback follows the notation: it takes the repeats and endings, and plays the dynamics, ornaments, pedal and tempo changes.
+
+## Editing
+
+- **Select** by dragging along the notes, over as many measures as you like, on one staff or several.
+- **Copy, cut, paste, undo and redo**, a backspace button, and buttons to move notes up or down.
+- **Insert, add or delete measures**, and move a line to the other hand or the other voice.
+- **Playback** at 50% to 125% speed.
+
+## Instruments
+
+A score can have one instrument or many together, each with its own volume. Pipe organ has a pedal staff. Guitars, bass, ukulele and banjo have tablature and an on-screen fretboard, and guitar has alternate tunings: Drop D, Half step down, Whole step down, Drop C, DADGAD, Open G.
+
+- **Keyboards:** Piano, Pipe organ, Electric organ, Rock organ, Reed organ, Electric piano, Harpsichord, Celesta, Accordion.
+- **Guitars:** Classical guitar, Acoustic guitar, Electric guitar, Jazz guitar, Overdrive guitar, Distortion guitar, Bass guitar, Upright bass, Ukulele, Banjo.
+- **Strings:** Violin, Viola, Cello, Double bass, String section, Plucked strings, Harp.
+- **Woodwinds:** Piccolo, Flute, Recorder, Pan flute, Oboe, English horn, Clarinet, Bassoon, Soprano sax, Alto sax, Tenor sax, Baritone sax.
+- **Brass:** Trumpet, French horn, Trombone, Tuba, Brass section.
+- **Voices:** Choir, Solo voice.
+- **Tuned percussion:** Glockenspiel, Vibraphone, Marimba, Xylophone, Tubular bells, Music box, Timpani, Kalimba.
+- **More:** Sitar, Bagpipes, Harmonica, Synth lead, Synth pad, Space pad.
+
+## Importing
+
+- **PDF:** files exported from flat.io, MuseScore and similar apps become editable notation, with all their instruments. Sharp says which measures to double-check. Scans and photos of sheet music don't work.
+- **MusicXML and MIDI** files open too.
+- Audio recordings can't be turned into notes.
+
+## Exporting
+
+- **PDF** laid out like published sheet music, and printing.
+- **MP3 audio** of the piece, made on the device.
+- **MusicXML**, for MuseScore, flat.io and other notation apps.
+- **MIDI**, for music software and keyboards.
+- PDF and MP3 can hold all the instruments or just one.
+- **Title and credits:** title, subtitle, composer, arranger, words, notes for the player and copyright.
+- **Headers and footers** that repeat on every page and can be customized.
+
+None of the exports cost anything.
+
+## Organizing and saving
+
+- **Finding scores:** search, tags, favorites, playlists, and sorting by title, composer, arranger, length, tempo or date.
+- **Without an account,** scores stay on the device, and one backup file can hold them all.
+- **With a free account,** scores sync between devices, and older versions can be brought back for 30 days. You sign in with a code sent by email or with a passkey, so there is no password.
+- **Privacy:** no ads and no tracking. [What Sharp keeps](https://sharp.jimmypautz.com/privacy.html).
+
+## What you need
+
+- **Devices:** Android tablets and phones, Chromebooks, and Windows computers are what it is made for. It also opens in other modern browsers.
+- **MIDI keyboards** need a browser that can read them, such as Chrome or Edge. The keyboard doesn't need speakers, because Sharp makes the sound.
+- **No MIDI keyboard?** Use the on-screen piano or fretboard.
+
+## Not there yet
+
+- Drums and other unpitched percussion, chord symbols, lyrics under the notes, and guitar bends and slides.
+- Transposing instruments such as clarinet, saxophone and trumpet are written at the pitch they sound.
+- Two people can't edit a score at the same time.

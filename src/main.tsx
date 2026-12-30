@@ -7,6 +7,7 @@ import { store } from './store';
 
 const root = document.getElementById('root')!;
 void loadFonts().then(() => {
+  document.getElementById('about')?.remove(); // what index.html says to readers that don't run the app
   render(<App />, root);
   void store.init();
 });

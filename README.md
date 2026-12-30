@@ -16,11 +16,12 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 - **Select** by dragging along the notes, over as many measures as you like, and pull the ring at either end to change it. One staff at a time, or several if you turn that on in Settings.
 - **Import** PDFs exported from flat.io, MuseScore and similar apps (real notation, not scans), plus MusicXML and MIDI, with all their instruments. It tells you which measures to double-check.
 - **Top of the page:** title, subtitle, composer, arranger, words, notes for the player and copyright.
-- **Export** to PDF, MusicXML and MIDI, or print.
 
 Not there yet: drums and other unpitched percussion, chord symbols, guitar bends and slides. Clarinet, saxophone, trumpet and other transposing instruments are written at the pitch they sound.
 
-Scores are stored on the device. Use "Back up all" to move them.
+Scores are stored on the device. Use "Back up all" to move them, or sign in to sync them.
+
+The full list is in [features.md](features.md). Update it when a feature changes: the build (`scripts/about.ts`) turns it into the [features page](https://sharp.jimmypautz.com/features), `llms.txt` and the text in `index.html` that search engines and AI tools read, since they don't run the app.
 
 ## How it works
 

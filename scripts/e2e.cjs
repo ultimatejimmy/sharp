@@ -739,6 +739,17 @@ function fakeMidi() {
       await page.getByRole('button', { name: 'Print', exact: true }).click(); await page.waitForFunction(() => window.rows !== undefined); assert.equal(await page.evaluate(() => window.rows), 1);
       return errors;
     },
+    // Search engines and AI tools often read the page without running it.
+    async unscripted() {
+      const ctx = await browser.newContext({ javaScriptEnabled: false }), page = await ctx.newPage(), read = () => page.locator('body').innerText();
+      await page.goto(url); const text = await read();
+      for (const x of ['flat.io', 'MusicXML', 'MP3', 'Pipe organ', 'On-screen piano', 'passkey']) assert.ok(text.toLowerCase().includes(x.toLowerCase()), x);
+      await page.goto(url + 'features.html'); assert.match(await read(), /Importing[\s\S]*Exporting/); await shot(page, 'features');
+      for (const f of ['llms.txt', 'robots.txt', 'sitemap.xml']) assert.ok(existsSync(join(root, f)), f);
+      await ctx.close();
+      const app = await start({}, 'Plain'); assert.equal(await app.page.locator('#about').count(), 0);
+      return app.errors;
+    },
     async offline() {
       const { page, ctx, errors } = await start({}, 'No internet');
       await page.evaluate(() => navigator.serviceWorker.ready);
