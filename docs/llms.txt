@@ -87,7 +87,7 @@ None of the exports cost anything.
 - **Finding scores:** search, tags, favorites, playlists, and sorting by title, composer, arranger, length, tempo or date.
 - **Without an account,** scores stay on the device, and one backup file can hold them all.
 - **With a free account,** scores sync between devices, and older versions can be brought back for 30 days. You sign in with a code sent by email or with a passkey, so there is no password.
-- **Report a problem:** when signed in, write what went wrong, and it goes on the public list on GitHub without your name or your score.
+- **Report a problem** from any screen (the bug button): when signed in, write what went wrong, and it goes on the public list on GitHub without your name or your score.
 - **Privacy:** no ads and no tracking. [What Sharp keeps](https://sharp.jimmypautz.com/privacy.html).
 
 ## What you need

@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'preact/hooks';
-import { ChevronDown, X } from 'lucide-preact';
+import { Bug, ChevronDown, X } from 'lucide-preact';
 import { store } from '../store';
 
 export function useStore() {
@@ -27,13 +27,15 @@ export async function aside<T>(f: () => Promise<T>): Promise<T> {
   d?.close(); d?.show();
   try { return await f(); } finally { if (d?.isConnected && d.open) { d.close(); d.showModal(); } }
 }
-export function Sheet({ title, onClose, children, actions }: { title: string; onClose: () => void; children: ComponentChildren; actions?: ComponentChildren }) {
+/** Shown on every screen and in every window, once the server takes reports. */
+export const BugButton = ({ plain }: { plain?: boolean }) => (useStore().cloud.reports ? <button type="button" class={'icon bug' + (plain ? ' plain push' : '')} aria-label="Report a problem" title="Report a problem" onClick={() => store.report(true)}><Bug /></button> : null);
+export function Sheet({ title, onClose, children, actions, bug = true }: { title: string; onClose: () => void; children: ComponentChildren; actions?: ComponentChildren; bug?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { ref.current!.showModal(); }, []);
   return (
     <dialog ref={ref} class="sheet" aria-label={title} onClose={() => { if (!ref.current?.open) onClose(); /* else it was only set aside */ }} onClick={(e) => { if (e.target === ref.current) ref.current!.close(); }}>
       <div class="sheet-in">
-        <div class="titled"><h2>{title}</h2><button class="icon plain push" aria-label="Close" onClick={() => ref.current!.close()}><X /></button></div>
+        <div class="titled"><h2>{title}</h2>{bug && <BugButton plain />}<button class="icon plain push" aria-label="Close" onClick={() => ref.current!.close()}><X /></button></div>
         {children}
         {actions && <div class="actions">{actions}</div>}
       </div>

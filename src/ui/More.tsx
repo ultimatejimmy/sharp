@@ -7,14 +7,14 @@ import { keysFor, Sheet, useStore } from './parts';
 
 export const SPEEDS = [50, 60, 75, 90, 100, 125];
 /** On a phone, everything that is not needed all the time, with its name written out. */
-export function More({ onClose, open }: { onClose: () => void; open: (p: 'share' | 'settings' | 'parts' | 'report') => void }) {
+export function More({ onClose, open }: { onClose: () => void; open: (p: 'share' | 'settings' | 'parts') => void }) {
   const s = useStore(), h = s.here(), parts = partsOf(s.score!);
   const go = (f: () => void) => () => { onClose(); f(); };
   const tile = (icon: ComponentChildren, name: string, f: () => void, off = false) => <button class="btn" disabled={off} onClick={go(f)}>{icon}{name}</button>;
   const fact = (tab: Tab, name: string, text: string) => <button class="btn" aria-label={`${name}: ${text}`} onClick={go(() => s.openTab(tab))}><small>{name}</small>{text}</button>;
   const row = (icon: ComponentChildren, name: string, f: () => void, now = '') => <button class="item" onClick={go(f)}>{icon}<span>{name}</span><em>{now}</em></button>;
   return (
-    <Sheet title="More" onClose={onClose}>
+    <Sheet title="More" onClose={onClose} bug={false}>
       <div class="morelist">
         <div class="tiles">
           {tile(<Redo2 />, 'Redo', () => s.redo(), !s.canRedo)}{tile(<Copy />, 'Copy', () => s.copy())}{tile(<ClipboardPaste />, 'Paste', () => s.paste())}{tile(<Music4 />, 'Symbols', () => s.openSymbols())}
@@ -27,7 +27,7 @@ export function More({ onClose, open }: { onClose: () => void; open: (p: 'share'
         {row(<Cable />, 'MIDI keyboard', () => connectKeyboard(), MIDI_TEXT[s.midi])}
         {row(<Share />, 'Print or export', () => open('share'))}
         {row(<Settings />, 'Settings', () => open('settings'))}
-        {s.cloud.reports && row(<Bug />, 'Report a problem', () => open('report'))}
+        {s.cloud.reports && row(<Bug />, 'Report a problem', () => s.report(true))}
       </div>
     </Sheet>
   );

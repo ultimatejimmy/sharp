@@ -21,18 +21,19 @@ async function facts(): Promise<string> {
   ].join('\n');
 }
 export function Report({ onClose }: { onClose: () => void }) {
-  const s = useStore(), [text, setText] = useState(draft), [about, setAbout] = useState(''), [busy, setBusy] = useState(false), [wrong, setWrong] = useState('');
+  const s = useStore(), [text, setText] = useState(draft), [about, setAbout] = useState(''), [busy, setBusy] = useState(false), [sent, setSent] = useState(false), [wrong, setWrong] = useState('');
   useEffect(() => { void facts().then(setAbout); }, []);
   const send = async () => {
     setBusy(true); setWrong('');
     try {
       await call('report', { text, about });
-      draft = ''; onClose(); s.say('Sent. Thank you!');
+      draft = ''; setSent(true);
     } catch (e) { setWrong((e as Error).message); setBusy(false); }
   };
-  if (!s.cloud.me) return <Sheet title="Report a problem" onClose={onClose}><p>Sign in first, so strangers can’t flood the list. On the first screen, tap the cloud button at the top, then come back here.</p></Sheet>;
+  if (sent) return <Sheet title="Report a problem" bug={false} onClose={onClose} actions={<button class="btn main" onClick={onClose}>Done</button>}><p>Sent. Thank you!</p></Sheet>;
+  if (!s.cloud.me) return <Sheet title="Report a problem" bug={false} onClose={onClose}><p>Sign in first, so strangers can’t flood the list. On the first screen, tap the cloud button at the top, then come back here.</p></Sheet>;
   return (
-    <Sheet title="Report a problem" onClose={onClose} actions={<button class="btn main" disabled={busy || text.trim().length < 3} onClick={send}>{busy ? 'Sending…' : 'Send'}</button>}>
+    <Sheet title="Report a problem" bug={false} onClose={onClose} actions={<button class="btn main" disabled={busy || text.trim().length < 3} onClick={send}>{busy ? 'Sending…' : 'Send'}</button>}>
       <label class="stack">What went wrong?<textarea rows={4} maxLength={3000} value={text} placeholder="What did you do, and what happened?" onInput={(e) => setText((draft = e.currentTarget.value))} /></label>
       <details class="about"><summary>What else gets sent</summary><pre>{about}</pre></details>
       <p class="soft">Anyone can read this on GitHub, so leave out names and other private things. Your name, email address and score are not sent.</p>

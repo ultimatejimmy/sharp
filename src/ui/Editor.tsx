@@ -6,20 +6,19 @@ import { carryLine, lineNotes, moveLine, noteKey, onlyPart, partName, partsOf, p
 import { infoOf, mentions, printCss, USUAL } from '../running';
 import { toMidi } from '../export/midi';
 import { toMusicXML } from '../export/musicxml';
-import { Sheet, Switch, Typed, useSmall, useStore } from './parts';
+import { BugButton, Sheet, Switch, Typed, useSmall, useStore } from './parts';
 import { Dock, Keyboard, Tray } from './Dock';
 import { Heading } from './Heading';
 import { Instruments } from './Instruments';
 import { Keys } from './Keys';
 import { RunningSheet } from './Running';
-import { Report } from './Report';
 import { SettingsSheet } from './SettingsSheet';
 import { PublishSheet } from './Publish';
 import { More, SPEEDS } from './More';
 import { VideoPanel, videoKeys } from './Video';
 import { download, safeName } from './files';
 
-type Panel = 'share' | 'publish' | 'settings' | 'parts' | 'running' | 'more' | 'report' | null;
+type Panel = 'share' | 'publish' | 'settings' | 'parts' | 'running' | 'more' | null;
 
 export function Editor() {
   const s = useStore(), score = s.score!;
@@ -119,6 +118,7 @@ export function Editor() {
         <button class="icon" aria-label="YouTube video" title="Listen to a YouTube video while you write" aria-pressed={s.set.watching} onClick={() => s.watchVideo(!s.set.watching)}><TvMinimalPlay /></button>
         <Keyboard />
         <button class="icon" aria-label="Print or export" onClick={() => setPanel('share')}><Share /></button>
+        <BugButton />
         <button class="icon" aria-label="Settings" onClick={() => setPanel('settings')}><Settings /></button>
         <div class="zoom">
           {s.set.zoom !== 1.15 && <button class="btn" onClick={() => s.setZoom(1.15)}>Normal size</button>}
@@ -133,7 +133,6 @@ export function Editor() {
       </div>
       {s.queue && <Queue />}
       <div class="dock"><Dock openParts={() => setPanel('parts')} />{s.set.piano && <Keys />}</div>
-      {panel === 'report' && <Report onClose={() => setPanel(null)} />}
       {panel === 'settings' && <SettingsSheet onClose={() => setPanel(null)} />}
       {panel === 'running' && <RunningSheet part={part >= 0 ? partName(score, part) : ''} onClose={() => setPanel(null)} />}
       {panel === 'parts' && <Instruments onClose={() => setPanel(null)} />}

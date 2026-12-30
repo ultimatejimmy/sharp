@@ -7,9 +7,8 @@ import { ACCOUNTS, store } from '../store';
 import { AccountButton, AccountSheet, status } from './Account';
 import { Playlists } from './Playlists';
 import { ScoreSheet, TagsSheet } from './ScoreSheet';
-import { KeySelect, Mark, Pick, Sheet, TempoField, TimeSelect, useStore } from './parts';
+import { BugButton, KeySelect, Mark, Pick, Sheet, TempoField, TimeSelect, useStore } from './parts';
 import { download } from './files';
-import { Report } from './Report';
 import { SettingsSheet } from './SettingsSheet';
 
 export const about = (x: Score) => [x.head?.subtitle, x.composer, partsOf(x).length > 1 ? `${partsOf(x).length} instruments` : x.parts && partName(x, 0), `${x.measures} measures`].filter(Boolean).join(' · ');
@@ -20,7 +19,7 @@ export const SearchBox = ({ value, set }: { value: string; set: (v: string) => v
 
 export function Library() {
   const s = useStore(), v = s.shelf, sort = s.set.sort;
-  const [making, setMaking] = useState(false), [report, setReport] = useState(false), [settings, setSettings] = useState(false), [chosen, setChosen] = useState<string | null>(null), [tagging, setTagging] = useState(false), [account, setAccount] = useState(false);
+  const [making, setMaking] = useState(false), [settings, setSettings] = useState(false), [chosen, setChosen] = useState<string | null>(null), [tagging, setTagging] = useState(false), [account, setAccount] = useState(false);
   const file = useRef<HTMLInputElement>(null), pdf = useRef<HTMLInputElement>(null);
   const load = (e: { currentTarget: HTMLInputElement }) => { const f = e.currentTarget.files?.[0]; if (f) void s.bring(f); e.currentTarget.value = ''; };
   const show = (p: Partial<typeof v>) => { s.shelf = { ...v, ...p }; s.emit(); };
@@ -39,7 +38,7 @@ export function Library() {
     <div class="library">
       <header><div class="brand"><Mark /><span>sharp <span class="soft">composer</span></span></div>
         {ACCOUNTS && <AccountButton open={() => setAccount(true)} />}
-        <button class="icon" aria-label="Settings" onClick={() => setSettings(true)}><Settings /></button></header>
+        <BugButton /><button class="icon" aria-label="Settings" onClick={() => setSettings(true)}><Settings /></button></header>
       {/* Nothing until the scores are in, or the buttons would jump under a quick finger. */}
       {s.loaded && <main>
         {!list && <>
@@ -82,14 +81,13 @@ export function Library() {
           {ACCOUNTS ? <p class="fine">{status()} {!s.cloud.me && !s.cloud.trouble && <button class="text" onClick={() => setAccount(true)}>Sign in to back them up and sync</button>}</p>
             : <p class="fine">Scores are saved on this device only. To move them to another one, back up all and open that file there. Tags and playlists go along.</p>}
           <p class="fine">{s.scores.length > 0 && (!s.set.backedUp ? 'You haven’t saved a backup file yet. ' : Date.now() - s.set.backedUp > 30 * 864e5 ? 'Your last backup file is over a month old. ' : `Last backup file: ${new Date(s.set.backedUp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}. `)}You can also open MusicXML and MIDI files.</p>
-          <p class="fine"><a href="./features.html" target="_blank" rel="noopener">What Sharp can do</a>{s.cloud.reports && <> · <button class="text" onClick={() => setReport(true)}>Report a problem</button></>}</p>
+          <p class="fine"><a href="./features.html" target="_blank" rel="noopener">What Sharp can do</a></p>
         </>}
         {/* No filter on the second one: Android greys out files whose type it doesn't know. */}
         <input ref={pdf} type="file" accept=".pdf,application/pdf" hidden onChange={load} />
         <input ref={file} type="file" hidden onChange={load} />
       </main>}
       {making && <NewScore onClose={() => setMaking(false)} />}
-      {report && <Report onClose={() => setReport(false)} />}
       {settings && <SettingsSheet onClose={() => setSettings(false)} />}
       {account && <AccountSheet onClose={() => setAccount(false)} />}
       {tagging && <TagsSheet onClose={() => setTagging(false)} />}

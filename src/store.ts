@@ -388,6 +388,9 @@ class Store implements Host {
   undo() { this.travel(this.undoStack, this.redoStack); }
   redo() { this.travel(this.redoStack, this.undoStack); }
 
+  /** The window for reporting a problem, which can open on top of any other. */
+  reporting = false;
+  report(on: boolean) { this.reporting = on; this.emit(); }
   /** The line (8va, pedal, slur…) picked up in the music, to drag or delete. */
   held = ''; private toldLines = false;
   get heldLine() { return this.held ? this.score?.lines?.find((l) => l.id === this.held) : undefined; }
