@@ -36,7 +36,7 @@ export function Library() {
   const list = s.lists.find((l) => l.id === v.list);
   return (
     <div class="library">
-      <header><div class="brand"><Mark />sharp</div>
+      <header><div class="brand"><Mark /><span>sharp <span class="soft">composer</span></span></div>
         {ACCOUNTS && <AccountButton open={() => setAccount(true)} />}
         <button class="icon" aria-label="Settings" onClick={() => setSettings(true)}><Settings /></button></header>
       {/* Nothing until the scores are in, or the buttons would jump under a quick finger. */}
