@@ -198,3 +198,4 @@ html{touch-action:pan-x pan-y;-webkit-tap-highlight-color:transparent}
 .things{list-style:none;padding:0;display:flex;flex-direction:column;gap:8px}.things li{display:flex;align-items:center;gap:10px}.things span{flex:1;overflow-wrap:anywhere}.things small{display:block}
 .sheet[open]:not(:modal){position:fixed;inset:0;margin:auto;height:fit-content;z-index:40;box-shadow:0 0 0 100vmax rgb(0 0 0/.42)}
 details.about summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600}details.about summary::before{content:'▸';margin-right:8px}details.about[open] summary::before{content:'▾'}details.about pre{margin:0;max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,monospace;background:var(--bg);border:1px solid var(--edge);border-radius:8px;padding:8px 10px}
+.fine a{color:var(--ac);font-weight:600}

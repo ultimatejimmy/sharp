@@ -149,7 +149,7 @@ class Store implements Host {
       const list = (await allScores()).sort((a, b) => b.updated - a.updated);
       if (!this.score) { this.scores = list; this.lists = tidyLists(JSON.parse(localStorage.getItem('sharp-playlists') ?? '[]')); this.emit(); }
     } catch { /* keep what is here */ }
-    if (ACCOUNTS) await (this.cloud.me ? this.cloud.sync() : this.cloud.start());
+    if (ACCOUNTS) await (this.cloud.me ? Promise.all([this.cloud.sync(), this.cloud.refresh().catch(() => {})]) : this.cloud.start());
   }
 
   // --------------------------------------------------------------- syncing ---

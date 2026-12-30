@@ -260,7 +260,7 @@ async function api(req: Request, env: Env): Promise<Response> {
     case 'key/enter': return useKey(env, req, b);
   }
   const w = await who(env, req);
-  if (get && path === 'me' && !w) return json({ email: null });
+  if (get && path === 'me' && !w) return json({ email: null, reports: reporting(env) });
   if (!w) throw new Refusal(401, 'You are signed out.');
   const { user } = w;
   if (get) switch (path) {

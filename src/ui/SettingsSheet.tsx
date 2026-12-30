@@ -19,7 +19,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
       <Switch on={q.dragAll} set={(v) => s.change({ dragAll: v })}>Drag across more than one staff at once</Switch>
       <h3>Look</h3>
       <div class="field">Theme<Pick label="Theme" value={q.theme} options={[['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']]} set={(v) => s.change({ theme: v })} /></div>
-      {s.cloud.me?.reports && <button class="btn" onClick={() => setReport(true)}><Bug />Report a problem</button>}
+      {s.cloud.reports && <button class="btn" onClick={() => setReport(true)}><Bug />Report a problem</button>}
       <p class="soft">Sharp Composer. Piano sound: Salamander Grand Piano by Alexander Holm, CC BY 3.0. Notation: VexFlow. MP3: LAME.</p>
     </Sheet>
   );

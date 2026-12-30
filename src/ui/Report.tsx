@@ -30,6 +30,7 @@ export function Report({ onClose }: { onClose: () => void }) {
       draft = ''; onClose(); s.say('Sent. Thank you!');
     } catch (e) { setWrong((e as Error).message); setBusy(false); }
   };
+  if (!s.cloud.me) return <Sheet title="Report a problem" onClose={onClose}><p>Sign in first, so strangers can’t flood the list. On the first screen, tap the cloud button at the top, then come back here.</p></Sheet>;
   return (
     <Sheet title="Report a problem" onClose={onClose} actions={<button class="btn main" disabled={busy || text.trim().length < 3} onClick={send}>{busy ? 'Sending…' : 'Send'}</button>}>
       <label class="stack">What went wrong?<textarea rows={4} maxLength={3000} value={text} placeholder="What did you do, and what happened?" onInput={(e) => setText((draft = e.currentTarget.value))} /></label>

@@ -915,14 +915,17 @@ function fakeMidi() {
       await button('Undo').click(); assert.equal((await saved(page)).events.length, 0); await more('Redo'); assert.equal((await saved(page)).events.length, 3);
       await ctx.close(); return errors;
     },
-    // A problem report shows what it will send, keeps the words if sending fails, and stays out of sight without an account.
+    // A problem report shows what it will send, keeps the words if sending fails, and says what to do without an account.
     async report() {
-      const { page, ctx, errors } = await start({ serviceWorkers: 'block' }, 'Harbor theme'), button = (name) => page.getByRole('button', { name, exact: true }), sent = []; let fail = true;
+      const { page, ctx, errors } = await start({ serviceWorkers: 'block' }, 'Harbor theme'), button = (name) => page.getByRole('button', { name, exact: true }), sent = [], wait = (ms) => page.waitForTimeout(ms); let fail = true;
       await button('Settings').click(); await page.getByRole('dialog', { name: 'Settings' }).waitFor(); assert.equal(await button('Report a problem').count(), 0); await button('Close').click();
-      await ctx.route('**/api/me', (r) => r.fulfill({ json: { email: 'a@example.com', passkeys: [], devices: 1, reports: true } })); await ctx.route('**/api/sync*', (r) => r.fulfill({ json: { items: [], seq: 0, more: false } }));
+      let who = { email: null, reports: true }; await ctx.route('**/api/me', (r) => r.fulfill({ json: who })); await ctx.route('**/api/sync*', (r) => r.fulfill({ json: { items: [], seq: 0, more: false } }));
       await ctx.route('**/api/report', (r) => { sent.push(r.request().postDataJSON()); return fail ? r.fulfill({ status: 502, json: { error: 'The report could not be sent. Try again later.' } }) : r.fulfill({ json: { ok: true } }); });
-      await page.reload(); await page.getByText('Harbor theme').first().click(); await button('Symbols').click(); await page.evaluate(() => { setTimeout(() => { throw new Error('made up for the test'); }); }); await button('Settings').click(); await button('Report a problem').click();
-      const box = page.getByRole('dialog', { name: 'Report a problem' }), send = box.getByRole('button', { name: 'Send' }); assert.equal(await send.isDisabled(), true); await box.getByLabel('What went wrong?').fill('The staccato fell off');
+      const box = page.getByRole('dialog', { name: 'Report a problem' }); await page.setViewportSize({ width: 390, height: 760 }); await page.reload(); await button('Report a problem').click(); await box.getByText('Sign in first').waitFor(); assert.equal(await box.getByRole('button', { name: 'Send' }).count(), 0); await box.getByRole('button', { name: 'Close' }).click();
+      // Signing in elsewhere, or the server learning to take reports, shows when the app comes back into view.
+      who = { email: 'a@example.com', passkeys: [], devices: 1, reports: true }; await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await wait(400); await shot(page, 'report-home'); await button('Report a problem').click(); await box.getByLabel('What went wrong?').waitFor(); await box.getByRole('button', { name: 'Close' }).click(); await page.setViewportSize({ width: 1280, height: 800 });
+      await page.getByText('Harbor theme').first().click(); await button('Symbols').click(); await page.evaluate(() => { setTimeout(() => { throw new Error('made up for the test'); }); }); await button('Settings').click(); await button('Report a problem').click();
+      const send = box.getByRole('button', { name: 'Send' }); assert.equal(await send.isDisabled(), true); await box.getByLabel('What went wrong?').fill('The staccato fell off');
       await box.getByText('What else gets sent').click(); const seen = await box.locator('pre').textContent(); await shot(page, 'report');
       await send.click(); await box.getByText('could not be sent').waitFor(); assert.equal(await box.getByLabel('What went wrong?').inputValue(), 'The staccato fell off');
       await box.getByRole('button', { name: 'Close' }).click(); fail = false; await page.setViewportSize({ width: 360, height: 640 }); await button('More').click(); await button('Report a problem').click(); assert.equal(await box.getByLabel('What went wrong?').inputValue(), 'The staccato fell off'); await shot(page, 'report-phone');

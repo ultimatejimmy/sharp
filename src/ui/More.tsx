@@ -27,7 +27,7 @@ export function More({ onClose, open }: { onClose: () => void; open: (p: 'share'
         {row(<Cable />, 'MIDI keyboard', () => connectKeyboard(), MIDI_TEXT[s.midi])}
         {row(<Share />, 'Print or export', () => open('share'))}
         {row(<Settings />, 'Settings', () => open('settings'))}
-        {s.cloud.me?.reports && row(<Bug />, 'Report a problem', () => open('report'))}
+        {s.cloud.reports && row(<Bug />, 'Report a problem', () => open('report'))}
       </div>
     </Sheet>
   );

@@ -74,7 +74,7 @@ const FAKE = 8795, PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@
       assert.deepEqual([asked[0].q, asked[0].safeSearch, asked[0].videoCategoryId, asked[0].videoEmbeddable, asked[0].videoSyndicated, asked[0].key], ['harbor theme', 'strict', '10', 'true', 'true', 'made-up']);
       const n = asked.length; assert.equal((await b('videos?q=harbor%20theme')).items.length, 2); assert.equal(asked.length, n); assert.equal((await a('videos?q=%20')).status, 400); assert.match((await a('videos?q=broken')).error, /used up/);
       // A report is filed as plain text, without saying who sent it, and nothing extra gets through.
-      assert.equal((await a('me')).reports, true); assert.equal((await stranger('report', { text: 'hello' })).status, 401); assert.equal((await a('report', { text: ' ' })).status, 400); assert.equal(filed.length, 0);
+      assert.equal((await a('me')).reports, true); assert.equal((await stranger('report', { text: 'hello' })).status, 401); assert.equal((await stranger('me')).reports, true); assert.equal((await a('report', { text: ' ' })).status, 400); assert.equal(filed.length, 0);
       assert.equal((await a('report', { text: 'It broke @someone\n``` <b>', about: 'Version: 1', score: 'private' })).ok, true);
       assert.deepEqual(filed.map((x) => [x.to, x.key]), [['POST /repos/me/reports/issues', 'Bearer made-up']]);
       assert.equal(filed[0].title, 'It broke @someone'); assert.ok(filed[0].body.startsWith('````text\nIt broke @someone\n``` <b>\n````\n'), filed[0].body); assert.ok(!/example\.com|private/.test(JSON.stringify(filed)));

@@ -43,6 +43,8 @@ export const plain = (x: unknown): string => JSON.stringify(x, (k, v) => (k === 
 const KEY = 'sharp-sync';
 export class Cloud {
   me: Account | null = null;
+  /** Can problems be reported from here? The server says so to everyone, but only takes them from people who are signed in. */
+  reports = false;
   /** What went wrong the last time, if it did. */
   trouble = '';
   busy = false;
@@ -68,7 +70,8 @@ export class Cloud {
 
   async start() { try { await this.welcome(await this.api('me') as Account); } catch (e) { this.trouble = (e as Error).message; this.changed(); } }
   /** Signed in, or found to be. A different account than last time starts from nothing, so everything here is added to it. */
-  async welcome(a: Account | { email: null }) {
+  async welcome(a: Account | { email: null; reports?: boolean }) {
+    if (a.reports !== undefined) this.reports = a.reports;
     this.me = a.email ? { ...a, passkeys: (a as Account).passkeys ?? [], devices: (a as Account).devices ?? 1 } : null; this.trouble = '';
     if (this.me && this.read()?.email !== this.me.email) {
       const s: State = { email: this.me.email, seq: 0, revs: {}, dirty: Object.fromEntries(this.host.ids().map((id) => [id, ++this.stamp])) };
@@ -76,7 +79,7 @@ export class Cloud {
     }
     this.changed(); if (this.me) await this.sync();
   }
-  async refresh() { if (this.me) { const a = await this.api('me') as Account; this.me = a.email ? a : null; this.changed(); } }
+  async refresh() { if (this.me) { const a = await this.api('me') as Account; this.me = a.email ? a : null; this.reports = !!a.reports; this.changed(); } }
   async leave(forget: boolean) { clearTimeout(this.timer); await this.api('leave', {}); this.me = null; if (forget) this.store.removeItem(KEY); this.changed(); }
   forget() { this.me = null; clearTimeout(this.timer); this.store.removeItem(KEY); this.changed(); }
 
