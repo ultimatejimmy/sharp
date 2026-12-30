@@ -307,7 +307,9 @@ function fakeMidi() {
       await send('touchEnd', []); assert.equal(await lit(), 0);
       const s = await saved(page); assert.deepEqual(s.events.map((e) => e.notes.map((n) => n.p)), [[48, 52, 55, 60, 64]]);
       // When the tablet takes the touch away, nothing keeps sounding, and Sharp says why.
-      await send('touchStart', at.slice(0, 3)); await send('touchCancel', []); assert.equal(await lit(), 0);
+      await send('touchStart', at.slice(0, 3)); await send('touchCancel', []);
+      // The sound stops at once; the keys go dark with the next redraw.
+      assert.equal(await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok(document.querySelectorAll('.board .on').length))))), 0);
       await page.getByText('Your device took over that touch').waitFor();
       // Without enough fingers, a chord can be put together one tap at a time.
       await page.getByRole('button', { name: 'Build chord' }).click();
