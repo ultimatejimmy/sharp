@@ -1,5 +1,6 @@
 // Turns features.md into what search engines and AI tools can read without running the app:
 // a web page, a plain text version, and the text inside the app's own page before it starts.
+import { DRUMSET } from '../src/drums';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Plugin } from 'vite';
@@ -14,6 +15,7 @@ export function features(): string {
   return readFileSync(join(import.meta.dirname, '../features.md'), 'utf8')
     .replace('{{tunings}}', Object.values(TUNINGS).map((t) => t.name).join(', '))
     .replace('{{instruments}}', families.map((f) => `- **${f}:** ${INSTRUMENTS.filter((x) => x.family === f).map((x) => x.name).join(', ')}.`).join('\n'))
+    .replace('{{drums}}', String(DRUMSET.pieces.length))
     .replaceAll('{{home}}', HOME);
 }
 

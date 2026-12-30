@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { pieceOf, type Kit } from '../drums';
 import { ChevronLeft, ChevronRight, Guitar, Piano } from 'lucide-preact';
 import { stringsOf } from '../model';
 import { store } from '../store';
@@ -9,7 +10,7 @@ let told = false;
 const tell = (text: string) => { if (!told) { told = true; store.say(text); } };
 const BLACK = new Set([1, 3, 6, 8, 10]);
 /** Keys or frets under the fingers. Each finger holds one note, and sliding moves to the next. */
-function useFingers() {
+function useFingers(slide = true) {
   const held = useRef(new Map<number, { p: number; str?: number }>());
   useEffect(() => () => { for (const x of held.current.values()) store.noteOff(x.p, performance.now()); }, []);
   const at = (e: PointerEvent) => { const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-p]') as HTMLElement | null; return el ? { p: +el.dataset.p!, ...(el.dataset.s ? { str: +el.dataset.s } : {}) } : null; };
@@ -24,7 +25,7 @@ function useFingers() {
     onPointerDown: (e: PointerEvent) => { e.preventDefault(); if (store.chord && !store.graceFor) { const n = at(e); if (n) store.gather(n.p, n.str); return; } (e.target as HTMLElement).releasePointerCapture?.(e.pointerId); set(e.pointerId, at(e), e.timeStamp);
       if (e.pointerType === 'touch' && held.current.size === 2 && navigator.maxTouchPoints === 2) tell('This screen can only feel two fingers at a time. For bigger chords, tap Build chord, next to the piano button.');
     },
-    onPointerMove: (e: PointerEvent) => { if (held.current.has(e.pointerId)) { const n = at(e); if (n) set(e.pointerId, n, e.timeStamp); } },
+    onPointerMove: (e: PointerEvent) => { if (slide && held.current.has(e.pointerId)) { const n = at(e); if (n) set(e.pointerId, n, e.timeStamp); } },
     onPointerUp: up, onPointerLeave: up,
     onPointerCancel: (e: PointerEvent) => { if (held.current.size > 1) tell('Your device took over that touch. Turn off its three-finger gestures, or tap Build chord, next to the piano button.'); up(e); },
     onContextMenu: (e: Event) => e.preventDefault(), // a long hold is a long note
@@ -35,6 +36,7 @@ export function Keys() {
   const s = useStore(), strings = stringsOf(s.staff.part);
   useEffect(() => () => { if (store.chord) store.build(false); }, []);
   const turn = strings && <button class="btn turn" onClick={() => s.change({ frets: !s.set.frets })}>{s.set.frets ? <Piano /> : <Guitar />}{s.set.frets ? 'Keys' : 'Frets'}</button>;
+  if (s.kit) return <Pads key={s.staff.inst.id} kit={s.kit} />;
   return strings && s.set.frets ? <Frets strings={strings} turn={turn} /> : <Board turn={turn} />;
 }
 
@@ -58,6 +60,22 @@ function Board({ turn }: { turn: preact.ComponentChildren }) {
         {notes.filter((p) => BLACK.has(p % 12)).map((p) => <div key={p} data-p={p} class={'black' + (s.down.has(p) ? ' on' : '')} style={{ left: (whites.indexOf(p - 1) + 1) * w - w * 0.31 + '%', width: w * 0.62 + '%' }} />)}
       </div>
       <button class="icon" aria-label="Higher notes" onClick={() => setLow(Math.min(108 - octaves * 12, start + 12))}><ChevronRight /></button>
+    </div>
+  );
+}
+
+/** One pad for each drum, a page at a time. A keyboard's key for it is written on the pad. */
+function Pads({ kit }: { kit: Kit }) {
+  const s = useStore(), fingers = useFingers(false), all = kit.pads, [page, setPage] = useState(0);
+  const pages = Math.ceil(all.length / 16), shown = all.slice(page * 16, page * 16 + 16), set = s.staff.inst.id === 'drums';
+  const key = (p: number) => { const k = set ? (p >= 36 && p < 60 ? p + 24 : 0) : kit.ten ? p : 0; return s.midi === 'on' && k ? NAMES[k % 12] + (Math.floor(k / 12) - 1) : ''; };
+  return (
+    <div class="keys">
+      {pages > 1 && <button class="icon" aria-label="Previous drums" disabled={!page} onClick={() => setPage(page - 1)}><ChevronLeft /></button>}
+      <div class="pads" style={{ '--n': Math.min(8, shown.length) }} {...fingers}>
+        {shown.map((p) => <div key={p} data-p={p} class={s.down.has(p) ? 'on' : ''}><b>{pieceOf(kit, p).name}</b>{key(p) && <span>{key(p)}</span>}</div>)}
+      </div>
+      {pages > 1 && <button class="icon" aria-label="More drums" disabled={page === pages - 1} onClick={() => setPage(page + 1)}><ChevronRight /></button>}
     </div>
   );
 }

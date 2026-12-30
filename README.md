@@ -6,7 +6,7 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 - **Play it in:** play a phrase at any speed and pause. Sharp guesses the rhythm; one tap makes the whole phrase shorter, longer, or exactly 1, 2 or 4 measures. An optional metronome counts you in and keeps the beat.
 - **Note by note:** pick a length, press keys. On a touchscreen, Build chord collects a chord one tap at a time, for screens that can't feel every finger.
 - **Both hands at once:** choose Both and Sharp sorts the notes onto the two staves, even when the hands don't land exactly together, or move any notes between hands afterwards.
-- **Instruments:** about fifty, alone or together in one score. Pipe organ has a pedal staff, guitars and other fretted instruments have tab (with alternate tunings for guitar) and an on-screen fretboard. Print all the instruments or just one.
+- **Instruments:** about fifty, alone or together in one score. Pipe organ has a pedal staff, guitars and other fretted instruments have tab (with alternate tunings for guitar) and an on-screen fretboard, and drums have a percussion staff and on-screen pads. Print all the instruments or just one.
 - **Two voices per hand**, with no rests shown for a voice that isn't playing.
 - **Notation:** down to 64ths, ties, triplets, duplets, quintuplets, grace notes, articulations, ornaments, dynamics, slurs, hairpins, pedal, 8va and 15ma, rit. and accel., repeats, endings, D.C., D.S. and codas. All of it plays back and exports.
 - **Clef changes** (treble, bass, alto) on any staff, for a few notes or from a point onward.
@@ -17,7 +17,7 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 - **Import** PDFs exported from flat.io, MuseScore and similar apps (real notation, not scans), plus MusicXML and MIDI, with all their instruments. It tells you which measures to double-check.
 - **Top of the page:** title, subtitle, composer, arranger, words, notes for the player and copyright.
 
-Clarinet, saxophone, trumpet, horn and other transposing instruments are written the way their players read them, which can be turned off for each one. Chord symbols and up to four verses of lyrics are under Symbols. Not there yet: drums and other unpitched percussion, guitar bends and slides, and chord symbols and lyrics from imported PDFs.
+Clarinet, saxophone, trumpet, horn and other transposing instruments are written the way their players read them, which can be turned off for each one. Chord symbols and up to four verses of lyrics are under Symbols. Not there yet: guitar bends and slides, and chord symbols and lyrics from imported PDFs.
 
 Scores are stored on the device. Use "Back up all" to move them, or sign in to sync them.
 
@@ -29,7 +29,7 @@ Notes live on a plain timeline (`src/model.ts`). Written notation is worked out 
 
 Import is in `src/import`: `pdf.ts` pulls shapes and characters out of the file, `glyphs.ts` names the music symbols, `page.ts` works out staves, chords and symbols from their positions, `timing.ts` finds the rhythm that makes each measure add up, and `assemble.ts` builds the score.
 
-Instruments are listed in `src/instruments.ts`. A score has a list of parts, and `layout()` in `src/model.ts` turns that into staves. `src/tab.ts` picks strings and frets. Sounds in `public/sounds` are small files of looped recordings, fetched the first time an instrument is used and kept for offline use.
+Instruments are listed in `src/instruments.ts`, and `src/drums.ts` says which drum each pitch is and where it is written. A score has a list of parts, and `layout()` in `src/model.ts` turns that into staves. `src/tab.ts` picks strings and frets. Sounds in `public/sounds` are small files of looped recordings, fetched the first time an instrument is used and kept for offline use.
 
 `src/export/pdf.ts` writes PDF files itself from the drawn page. On paper `render.ts` spaces the music closer than on screen, breaks the piece into evenly filled lines, and draws each line twice so the staves end up only as far apart as the notes need; `pdf.ts` then fits the lines onto pages. The header and footer that repeat on every page are worked out in `src/running.ts`, for the PDF and for the browser's own printing. The letter and music shapes it uses are in `src/export/outlines.json`, made by `scripts/outlines.py` from Leland and Edwin, the fonts MuseScore uses.
 

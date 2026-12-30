@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { Cable, Undo2, ChevronsUpDown, ArrowDown, ArrowUp, Music4, Delete, Ear, Hand, Layers, ListPlus, Mic, Piano, Scissors, SkipForward, X, Split, Square } from 'lucide-preact';
+import { Cable, Drum, Undo2, ChevronsUpDown, ArrowDown, ArrowUp, Music4, Delete, Ear, Hand, Layers, ListPlus, Mic, Piano, Scissors, SkipForward, X, Split, Square } from 'lucide-preact';
 import { ofMeasure, store, type Mode, type Tab } from '../store';
 import { fingering, FRETS } from '../tab';
 import { layerOf, layout, noteKey, partName, partsOf, staffInfo, staffOf, stringsOf, type Staff, type VoiceId } from '../model';
+import { inOrder, pieceOf } from '../drums';
 import { keysFor, Menu, Pick, Switch, useStore } from './parts';
 import { Panel } from './Symbols';
 
@@ -77,8 +78,8 @@ export function Dock({ openParts }: { openParts: () => void }) {
       </span>
       <button class={(tight ? 'icon' : 'btn') + ' push'} aria-label="Backspace" title="Delete the last note, or whatever is selected" onClick={() => s.backspace()}><Delete />{!tight && 'Backspace'}</button>
       <button class={slim ? 'icon' : 'btn'} aria-label="Symbols" aria-pressed={!!s.panel && !ofMeasure(s.panel)} title="Articulation, dynamics, slurs, pedal, repeats and more" onClick={() => s.openSymbols()}><Music4 />{!slim && 'Symbols'}</button>
-      {s.set.piano && <button class="icon" aria-label="Build chord" title="Build chord: tap its notes one at a time" aria-pressed={!!s.chord} onClick={() => { s.build(!s.chord); if (s.chord) s.say('Tap the notes of a chord, then Write chord.'); }}><Layers /></button>}
-      <button class="icon" aria-label="On-screen piano" aria-pressed={s.set.piano} onClick={() => s.change({ piano: !s.set.piano })}><Piano /></button>
+      {s.set.piano && <button class="icon" aria-label="Build chord" title={s.kit ? 'Build chord: tap drums that sound together one at a time' : 'Build chord: tap its notes one at a time'} aria-pressed={!!s.chord} onClick={() => { s.build(!s.chord); if (s.chord) s.say(s.kit ? 'Tap the drums that sound together, then Write chord.' : 'Tap the notes of a chord, then Write chord.'); }}><Layers /></button>}
+      <button class="icon" aria-label={s.kit ? 'On-screen drums' : 'On-screen piano'} aria-pressed={s.set.piano} onClick={() => s.change({ piano: !s.set.piano })}>{s.kit ? <Drum /> : <Piano />}</button>
     </div>
   );
 }
@@ -100,7 +101,7 @@ export function Lengths() {
 /** How to begin, for as long as the page is empty. */
 function Start() {
   const s = useStore();
-  return <span class="hint">{s.mode === 'listen' ? 'Try things out. Nothing is written down.' : s.midi !== 'on' && !s.set.piano ? 'Connect your keyboard, or open the on-screen piano, then play a phrase.' : s.set.click ? 'Tap Record. You hear one measure of clicks, then play along.' : 'Play a phrase at any speed. It is written at the marker when you pause.'}</span>;
+  return <span class="hint">{s.mode === 'listen' ? 'Try things out. Nothing is written down.' : s.midi !== 'on' && !s.set.piano ? `Connect your keyboard, or open the on-screen ${s.kit ? 'drums' : 'piano'}, then play a phrase.` : s.set.click ? 'Tap Record. You hear one measure of clicks, then play along.' : s.kit ? 'Play a beat at any speed. Go back and play over it to add more drums.' : 'Play a phrase at any speed. It is written at the marker when you pause.'}</span>;
 }
 
 function Recording() {
@@ -120,7 +121,7 @@ function Review() {
       <button class="btn" onClick={() => s.again({ factor: 2 })} title="Every note twice as long"><Glyph g={'\uE1D7'} />→<Glyph g={'\uE1D5'} />Longer</button>
       <span class="titled">It was<Pick label="How many measures was it" value={r.length ? Math.round(r.length / barLen()) : null} options={[[1, '1'], [2, '2'], [4, '4']]} set={(b) => s.again({ bars: b })} />measures</span>
       <Switch on={s.set.triplets} set={(v) => s.again({ set: { triplets: v } })}>Triplets</Switch>
-      <Switch on={s.set.splitHeld} set={(v) => s.again({ set: { splitHeld: v } })}>Split held notes</Switch>
+      {!staffInfo(r.base, staffOf(r.voice)).inst.kit && <Switch on={s.set.splitHeld} set={(v) => s.again({ set: { splitHeld: v } })}>Split held notes</Switch>}
       <button class="icon plain push" aria-label="Close" title="The phrase is right" onClick={() => s.accept()}><X /></button>
     </div>
   );
@@ -135,6 +136,7 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
   const all = layout(s.score!), info = staffInfo(s.score!, ev ? staffOf(ev.v) : 0), own = all.filter((x) => x.pi === info.pi);
   const near = own.filter((x) => [...staffs].some((k) => Math.abs(k - x.i) === 1 && all[k].pi === x.pi));
   const single = s.sel.size === 1 ? ev?.notes.find((n) => s.sel.has(noteKey(ev.id, n.p))) : undefined;
+  const { kit } = info.inst;
   const strings = info.part.tab && stringsOf(info.part);
   const cur = ev?.notes.find((n) => s.sel.has(`${ev.id}:${n.p}`))?.color;
   return (
@@ -145,9 +147,9 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
         <button class="btn" title="Double the whole passage" onClick={() => s.scale(2)}>2× length</button>
       </span>
       <span class="group">
-        <button class="icon" aria-label="Up a half step" onClick={() => s.transpose(1)}><ArrowUp /></button>
-        <button class="icon" aria-label="Down a half step" onClick={() => s.transpose(-1)}><ArrowDown /></button>
-        <button class="icon" aria-label="Switch between sharp and flat" title="Switch between sharp and flat" onClick={() => s.respell()}>♯♭</button>
+        <button class="icon" aria-label={kit ? 'Next drum up' : 'Up a half step'} title={kit ? 'Next drum up' : 'Up a half step'} onClick={() => s.transpose(1)}><ArrowUp /></button>
+        <button class="icon" aria-label={kit ? 'Next drum down' : 'Down a half step'} title={kit ? 'Next drum down' : 'Down a half step'} onClick={() => s.transpose(-1)}><ArrowDown /></button>
+        {!kit && <button class="icon" aria-label="Switch between sharp and flat" title="Switch between sharp and flat" onClick={() => s.respell()}>♯♭</button>}
         <button class="icon" aria-label="Color" aria-pressed={colors} onClick={() => setColors(!colors)}><i class="swatch" style={{ background: cur ?? 'currentColor' }} /></button>
       </span>
       <span class="group">
@@ -160,6 +162,7 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
       <Switch on={s.set.shift} set={(v) => s.change({ shift: v })}>Move later notes</Switch>
       <Switch on={s.multi} set={(v) => { s.multi = v; s.emit(); }}>Pick several</Switch>
       <label class="titled mv"><Hand />Voice<select aria-label="Move to voice" value={ev ? String(ev.v) : ''} onChange={(e) => s.toVoice(+e.currentTarget.value as VoiceId)}>{partsOf(s.score!).map((_, pi) => { const list = all.filter((x) => x.pi === pi).flatMap((x) => [0, 1].map((l) => <option key={x.i * 2 + l} value={x.i * 2 + l}>{brief(x)} {l + 1}</option>)); return partsOf(s.score!).length > 1 ? <optgroup key={pi} label={partName(s.score!, pi)}>{list}</optgroup> : list; })}</select></label>
+      {single && kit && <label class="titled mv"><Drum />Drum<select aria-label="Drum" value={String(pieceOf(kit, single.p).p)} onChange={(e) => s.setDrum(+e.currentTarget.value)}>{inOrder(kit).map((x) => <option key={x.p} value={x.p}>{x.name}</option>)}</select></label>}
       {single && strings && <label class="titled mv">String<select aria-label="String" value={String(fingering(s.score!).get(noteKey(ev!.id, single.p))?.string ?? '')} onChange={(e) => s.setString(noteKey(ev!.id, single.p), +e.currentTarget.value)}>{strings.map((open, k) => (single.p >= open && single.p - open <= FRETS ? <option key={k} value={k}>{k + 1}, fret {single.p - open}</option> : null))}</select></label>}
       <button class="btn push" onClick={() => s.select(new Set())}>Done</button>
       {colors && <div class="colors" role="group" aria-label="Note color">

@@ -1,4 +1,5 @@
 // Built-in instruments, playback and metronome.
+import { HATS, RING } from './drums';
 import { instrument } from './instruments';
 import { measureLen, measureStarts, beatLen, at, layout, partsOf, type Score } from './model';
 import { perform } from './perform';
@@ -177,12 +178,19 @@ export class Band {
     const old = this.live.get(p);
     if (old) this.release(old, this.ctx.currentTime);
     this.pedalled.delete(p);
+    if (instrument(this.inst).kit && HATS.has(p)) for (const h of HATS) { const s = this.live.get(h); if (s && h !== p) { this.release(s, this.ctx.currentTime); this.live.delete(h); } }
     this.live.set(p, this.voice(this.inst, p, vel, this.ctx.currentTime));
   }
   noteOff(p: number) {
+    if (instrument(this.inst).kit) { const s = this.live.get(p); this.live.delete(p); if (s && this.ctx) this.hush(p, s); return; }
     if (this.pedalDown) { this.pedalled.add(p); return; }
     const s = this.live.get(p);
     if (s) { this.release(s, this.ctx.currentTime); this.live.delete(p); }
+  }
+  /** Letting go of a pad doesn't stop a drum. It rings out, unless the hi-hat is closed on it. */
+  private hush(p: number, s: Sounding) {
+    this.release(s, this.ctx.currentTime + RING);
+    if (HATS.has(p)) { this.live.set(p, s); s.srcs[0].onended = () => { if (this.live.get(p) === s) this.live.delete(p); }; }
   }
   pedal(down: boolean) {
     this.pedalDown = down;
@@ -226,8 +234,14 @@ export class Band {
     const rings = (pi: number, t: number, end: number) => perf.pedals.reduce((e, p) => (p.part === pi && t < p.b && e > p.a && e < p.b ? p.b : e), end);
     const list = perf.strikes.filter((x) => x.t + x.d > p0 && staves[x.staff].part.level !== 0).map((x) => ({
       a: Math.max(0, perf.toSec(x.t) - s0) / speed, b: (perf.toSec(rings(staves[x.staff].pi, x.t, x.t + x.d)) - s0) / speed, p: x.p, vel: x.vel, st: staves[x.staff],
-    })).sort((x, y) => x.a - y.a);
-    return { perf, s0, list, end: list.reduce((x, y) => Math.max(x, y.b), 0) };
+    })).sort((x, y) => x.a - y.a), over = list.reduce((x, y) => Math.max(x, y.b), 0);
+    // Drums ring on after their note is over. The hi-hat stops when it is struck again.
+    const hat = new Map<number, (typeof list)[number]>();
+    for (const x of list) if (x.st.inst.kit) {
+      x.b = x.a + RING;
+      if (x.st.inst.kit.ten && HATS.has(x.p)) { const o = hat.get(x.st.i); if (o && o.a < x.a) o.b = Math.min(o.b, x.a + 0.02); hat.set(x.st.i, x); }
+    }
+    return { perf, s0, list, end: over };
   }
   /** Play the whole piece into memory, much faster than it sounds. Null when there is nothing to hear. */
   async render(s: Score, tell: (done: number) => void, off: AbortSignal): Promise<AudioBuffer | null> {
@@ -235,7 +249,7 @@ export class Band {
     await Promise.all([this.loaded, ...partsOf(s).map((p) => this.bank(p.inst))]); off.throwIfAborted();
     const { list, end } = this.plan(s, 0, 1), lead = 0.1, rate = 44100;
     if (!list.length) return null;
-    const total = end + lead + 2, ctx = new OfflineAudioContext(2, Math.ceil(total * rate), rate), { into, from } = mixer(ctx);
+    const total = end + lead + (list.some((x) => x.b > end + 2) ? 4 : 2), ctx = new OfflineAudioContext(2, Math.ceil(total * rate), rate), { into, from } = mixer(ctx);
     from.connect(ctx.destination);
     // The same instruments, playing into the file instead of the speakers.
     const band = Object.create(this) as Band; band.ctx = ctx as unknown as AudioContext; band.out = into;

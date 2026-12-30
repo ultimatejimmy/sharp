@@ -767,6 +767,36 @@ function fakeMidi() {
       await page.getByTitle(/^Instruments/).click(); await page.getByText(/way the player reads it \(in B♭\)/).click(); await page.getByRole('button', { name: 'Close' }).click();
       assert.ok(await y() > high + 3, 'the note goes down a step'); s = await saved(page); assert.deepEqual([s.parts[0].transposed, s.events[0].notes[0].p], [undefined, 60]); await ctx.close(); return errors;
     },
+    // A beat built up a drum at a time, on the keyboard and then on the pads.
+    async drums() {
+      const { page, ctx, errors } = await start({}, 'Low tide', 'Drum set'), hits = async () => (await saved(page)).events.map((e) => [e.start, e.dur, e.notes.map((n) => n.p).join('+')]);
+      const button = (name) => page.getByRole('button', { name, exact: true }), pad = (name) => page.locator('.pads > div').filter({ has: page.locator('b', { hasText: new RegExp('^' + name + '$') }) });
+      const toStart = async () => { const b = await page.locator('.system').first().boundingBox(); await page.mouse.click(b.x + 6, b.y + b.height / 2); await page.waitForTimeout(150); };
+      await page.evaluate(() => playPhrase(Array.from({ length: 8 }, () => [66, .5]), 100, 8)); await written(page);
+      assert.deepEqual(await hits(), Array.from({ length: 8 }, (_, i) => [i * 240, 240, '42']));
+      assert.equal(await page.getByText('Split held notes').count(), 0); await page.waitForTimeout(300);
+      await page.keyboard.press('Home'); await toStart(); await page.evaluate(() => playPhrase([[60, 1], [62, 1], [60, 1], [62, 1]], 100, 8)); await page.getByText('4 notes written.').waitFor();
+      const beat = Array.from({ length: 8 }, (_, i) => [i * 240, 240, i % 4 === 0 ? '36+42' : i % 4 === 2 ? '38+42' : '42']); assert.deepEqual(await hits(), beat, 'the hi-hat stays');
+      await shot(page, 'drums');
+      // Pads, note by note, on the next measure. Two drums at once with Build chord.
+      await page.getByRole('button', { name: 'Close' }).click(); await input(page, 'Note by note'); await button('On-screen drums').click();
+      await page.getByRole('button', { name: 'Quarter note' }).click(); await button('Build chord').click(); await pad('Crash').click(); await pad('Kick').click(); await button('Write chord').click(); await button('Build chord').click();
+      await pad('Snare').click(); await button('More drums').click(); await pad('Cowbell').click();
+      assert.deepEqual((await hits()).slice(8), [[1920, 480, '36+49'], [2400, 480, '38'], [2880, 480, '56']]); await shot(page, 'drum-pads');
+      // One hit can become another drum, by name or a step at a time.
+      const last = async () => { const b = await page.locator('.vf-notehead').nth(15).boundingBox(); await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); }; await last();
+      await page.getByLabel('Drum', { exact: true }).selectOption({ label: 'Mid tom' }); await button('Next drum up').click();
+      assert.equal((await hits()).at(-1)[2], '48'); assert.equal(await page.getByLabel('Drum', { exact: true }).inputValue(), '48'); await button('Done').click();
+      // Out to a PDF and back.
+      const made = await saved(page); await button('Print or export').click(); const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /^Save as PDF/ }).click()]), pdf = readFileSync(await d.path());
+      await button('Print or export').click(); const [m] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), page.getByRole('button', { name: /^Audio/ }).click()]), mp3 = readFileSync(await m.path());
+      const loud = await page.evaluate(async (b64) => { const x = (await new OfflineAudioContext(1, 1, 44100).decodeAudioData(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer)).getChannelData(0), at = (t) => { let q = 0; for (let i = 0; i < 4410; i++) q = Math.max(q, Math.abs(x[Math.round(t * 44100) + i])); return q; }; return [at(.1), at(.7), x.length / 44100]; }, mp3.toString('base64'));
+      assert.ok(loud[0] > .3 && loud[1] > .3 && loud[2] > 4.5, String(loud));
+      await page.getByRole('button', { name: 'Close' }).click(); await button('All arrangements').click();
+      await page.locator('input[type=file]').first().setInputFiles({ name: 'Beat.pdf', mimeType: 'application/pdf', buffer: pdf }); await page.getByRole('button', { name: 'Show the score' }).click(); await page.locator('.system').first().waitFor();
+      const s = await saved(page); assert.notEqual(s.id, made.id); assert.deepEqual(s.parts, [{ inst: 'drums' }]); assert.deepEqual(s.events.map((e) => e.notes.map((n) => n.p)), made.events.map((e) => e.notes.map((n) => n.p)));
+      await ctx.close(); return errors;
+    },
     // Search engines and AI tools often read the page without running it.
     async unscripted() {
       const ctx = await browser.newContext({ javaScriptEnabled: false }), page = await ctx.newPage(), read = () => page.locator('body').innerText();

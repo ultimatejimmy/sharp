@@ -37,7 +37,7 @@ export function toMidi(s: Score): Uint8Array {
   // Each staff gets its own channel while there are enough of them; channel 10 is for drums.
   const own = staves.length <= 15;
   const tracks = staves.map((st) => {
-    const nth = (own ? st.i : st.pi) % 15, staff = nth >= 9 ? nth + 1 : nth;
+    const nth = (own ? st.i : st.pi) % 15, staff = st.inst.kit?.ten ? 9 : nth >= 9 ? nth + 1 : nth;
     const name = text(solo && st.label ? st.label : partName(s, st.pi) + (st.label ? `: ${st.label}` : ''));
     const msgs: Msg[] = [
       { t: 0, order: 0, data: [0xff, 0x03, ...vlq(name.length), ...name] },

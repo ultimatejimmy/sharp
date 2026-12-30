@@ -45,13 +45,16 @@ A score can have one instrument or many together, each with its own volume. Pipe
 - **Brass:** Trumpet, French horn, Trombone, Tuba, Brass section.
 - **Voices:** Choir, Solo voice.
 - **Tuned percussion:** Glockenspiel, Vibraphone, Marimba, Xylophone, Tubular bells, Music box, Timpani, Kalimba.
+- **Drums:** Drum set, Percussion, Taiko drums.
 - **More:** Sitar, Bagpipes, Harmonica, Synth lead, Synth pad, Space pad.
+
+**Drums:** the drum set and percussion have 45 sounds, written on a percussion staff with the usual noteheads. Play a beat on a MIDI keyboard or tap it on the on-screen drum pads, then go back and play over it to add more drums: new hits join the ones already there. On a keyboard, middle C is the kick, D the snare and F♯ the hi-hat. Taiko drums come in three sizes.
 
 Clarinet, trumpet, saxophones, horn and English horn are written the way their players read them (a clarinet in B♭, for example), and sound at the right pitch. This can be turned off for each instrument.
 
 ## Importing
 
-- **PDF:** files exported from flat.io, MuseScore and similar apps become editable notation, with all their instruments. Sharp says which measures to double-check. Scans and photos of sheet music don't work.
+- **PDF:** files exported from flat.io, MuseScore and similar apps become editable notation, with all their instruments, drums included. Sharp says which measures to double-check. Scans and photos of sheet music don't work.
 - **MusicXML and MIDI** files open too.
 - Audio recordings can't be turned into notes.
 
@@ -78,10 +81,10 @@ None of the exports cost anything.
 
 - **Devices:** Android tablets and phones, Chromebooks, and Windows computers are what it is made for. It also opens in other modern browsers.
 - **MIDI keyboards** need a browser that can read them, such as Chrome or Edge. The keyboard doesn't need speakers, because Sharp makes the sound.
-- **No MIDI keyboard?** Use the on-screen piano or fretboard.
+- **No MIDI keyboard?** Use the on-screen piano, fretboard or drum pads.
 
 ## Not there yet
 
-- Drums and other unpitched percussion, and guitar bends and slides.
+- Guitar bends and slides.
 - PDF files are imported without their chord symbols and lyrics. MusicXML files bring both.
 - Two people can't edit a score at the same time.

@@ -1,4 +1,5 @@
 // Reads MusicXML, the format flat.io, MuseScore and the rest use to swap scores.
+import { pieceAt, pieceOf, type Shape } from '../drums';
 import { tidyRunning } from '../running';
 import { chordFrom, moveChord } from '../chords';
 import { fillHolds, VERSES } from '../lyrics';
@@ -15,6 +16,7 @@ const MARK: Record<string, Mark> = {
   'trill-mark': 'trill', 'inverted-mordent': 'mordent', mordent: 'lowerMordent', turn: 'turn', 'inverted-turn': 'turn', 'delayed-turn': 'turn',
 };
 const LOUD: Record<string, Dyn> = { pppp: 'ppp', ppppp: 'ppp', ffff: 'fff', fffff: 'fff', sf: 'sfz', fz: 'sfz', sffz: 'sfz', rf: 'sfz', rfz: 'sfz', sfp: 'fp', sfpp: 'fp' };
+const SHAPE: Record<string, Shape> = { x: 'X', cross: 'X', 'circle-x': 'CX', 'circle dot': 'CX', circled: 'CX', diamond: 'DI', triangle: 'TU', 'inverted triangle': 'TU' };
 const LEFT_OUT: Record<string, string> = { fingering: 'fingerings', arpeggiate: 'rolled chords', tremolo: 'tremolos', glissando: 'glissandos', slide: 'glissandos' };
 
 interface Raw extends Loose { voice: string; src: number }
@@ -47,10 +49,13 @@ export function fromMusicXML(text: string, name = ''): Imported {
     const atts = all(p, 'measure').slice(0, 1).flatMap((m) => all(m, 'attributes')), n = Math.max(1, ...atts.map((a) => numOf(a, 'staves') ?? 1));
     const signs0 = new Map(atts.flatMap((a) => all(a, 'clef')).reverse().map((c) => [+(c.attr.number ?? 1) || 1, textOf(c, 'sign')]));
     const isTab = (k: number) => signs0.get(k + 1) === 'TAB', only = Array.from({ length: n }, (_, k) => isTab(k)).every(Boolean);
-    const pitched = all(p, 'measure').some((m) => m.kids.some((x) => x.tag === 'note' && one(x, 'pitch'))) || parts.length === 1;
+    const has = (tag: string) => all(p, 'measure').some((m) => m.kids.some((x) => x.tag === 'note' && one(x, tag))), pitched = has('pitch') || has('unpitched') || parts.length === 1;
+    const g = guess(p), drums = [...signs0.values()].includes('percussion') || (has('unpitched') && !has('pitch')), inst = !drums || g?.kit ? g : instrument(/drum|kit|batt/i.test(label(p)) ? 'drums' : 'percussion');
+    /** The drum each of the part's instruments stands for. */
+    const pieces = new Map(all(info.get(p.attr.id), 'midi-instrument').flatMap((x) => { const n = numOf(x, 'midi-unpitched'); return n && inst?.kit ? [[x.attr.id, pieceOf(inst.kit, n - 1).p] as const] : []; }));
     let k = 0; const map = Array.from({ length: n }, (_, i) => (isTab(i) && !only ? -1 : k++));
     const fits = pitched && room + k <= MAX_STAVES, base = room; if (fits) room += k;
-    return { p, map, n: k, base, fits, pitched, tab: tabs.get(p.attr.id)?.on ?? [...signs0.values()].includes('TAB'), tuning: tabs.get(p.attr.id)?.tuning || tuned(p), inst: guess(p), away: away(p) };
+    return { p, map, n: k, base, fits, pitched, tab: tabs.get(p.attr.id)?.on ?? [...signs0.values()].includes('TAB'), tuning: tabs.get(p.attr.id)?.tuning || tuned(p), inst, pieces, away: away(p) };
   });
   const uses = seats.filter((x) => x.fits), used = uses.map((x) => x.p), plain = uses.every((x) => x.n === 1 && !x.tab && (!x.inst || x.inst.id === 'piano'));
   // Two single staves of piano are its two hands. One on its own is sorted into the hands by its clef.
@@ -107,9 +112,11 @@ export function fromMusicXML(text: string, name = ''): Imported {
           const d = numOf(x, 'duration') ?? 0, chord = !!one(x, 'chord'), grace = one(x, 'grace'), start = chord ? lastStart : pos;
           if (!chord && !grace) { lastStart = pos; pos += d; }
           longest = Math.max(longest, tick(pos) - base);
-          const step = textOf(x, 'pitch', 'step');
+          const { kit } = seat.inst ?? {}, un = one(x, 'unpitched'), step = textOf(x, 'pitch', 'step') || (un && kit ? textOf(un, 'display-step') || 'B' : '');
           if (!(step in STEP) || one(x, 'cue')) continue;
-          const alter = Math.round(numOf(x, 'pitch', 'alter') ?? 0), p = (numOf(x, 'pitch', 'octave')! + 1) * 12 + STEP[step] + alter + st.move;
+          const alter = Math.round(numOf(x, 'pitch', 'alter') ?? 0), p = kit && (un || st.clefs.includes('percussion'))
+            ? seat.pieces.get(one(x, 'instrument')?.attr.id ?? '') ?? pieceAt(kit, step + (numOf(x, 'pitch', 'octave') ?? numOf(un, 'display-octave') ?? 4), SHAPE[textOf(x, 'notehead')] ?? '').p
+            : (numOf(x, 'pitch', 'octave')! + 1) * 12 + STEP[step] + alter + st.move;
           if (!(p >= 0 && p < 128)) continue;
           const staff = staffOf(x); if (staff < 0) continue;
           const voice = pi + '/' + (textOf(x, 'voice') || '1'), key = voice + '/' + staff;
@@ -133,7 +140,7 @@ export function fromMusicXML(text: string, name = ''): Imported {
           }
           // Spelled the way the part shows it: in its player's key, or in everyone's.
           const { up } = seat.away, f = reads(seat) ? fifths + (fifths + seat.inst!.reads!.fifths > 7 ? seat.inst!.reads!.fifths - 12 : seat.inst!.reads!.fifths) : fifths;
-          const note: Note = reads(seat) ? { ...written(p + up, step, f), p } : up ? { p } : written(p, step, fifths);
+          const note: Note = kit ? { p } : reads(seat) ? { ...written(p + up, step, f), p } : up ? { p } : written(p, step, fifths);
           all(x, 'lyric').forEach((l, i) => {
             const n = (parseInt(l.attr.number ?? '', 10) || i + 1) - 1, t = l.kids.filter((k) => k.tag === 'text' || k.tag === 'elision').map((k) => k.text.trim() || (k.tag === 'elision' ? '‿' : '')).join('').replace(/\s+/g, '\u00a0').slice(0, 40);
             if (n >= VERSES) { skipped.add(`more than ${VERSES} verses of lyrics`); return; } if (!t || t === '_' || t === '*') return;
@@ -244,8 +251,8 @@ export function fromMusicXML(text: string, name = ''): Imported {
   const head = { subtitle: words('subtitle'), arranger: made('arranger') || who.arranger, lyricist: made('lyricist') || made('poet') || who.lyricist, copyright: textOf(ident, 'rights'), notes: all(one(ident, 'miscellaneous'), 'miscellaneous-field').find((x) => x.attr.name === 'notes')?.text };
   const { score: bare, lost, odd } = assemble({ parts: score0, title: title(root, name), composer: who.composer, head, measures: count, times, keys, tempos, signs, clefs, raws: raws.map(({ voice: _, src: _2, ...r }) => r), dyns, spans: heard, aTempos, slurs });
   const score = fillHolds(bare), end = base; if (chords.size) score.chords = [...chords].filter(([t]) => t >= 0 && t < end).sort((a, b) => a[0] - b[0]).map(([t, name]) => ({ t, name }));
-  const drums = seats.filter((x) => !x.pitched), late = seats.filter((x) => x.pitched && !x.fits), said = (l: typeof seats) => l.map((x) => `“${label(x.p)}”`).join(', ');
-  if (drums.length) notes.push(`Sharp doesn't have drums, so ${drums.length === 1 ? 'this part was' : 'these parts were'} left out: ${said(drums)}.`);
+  const empty = seats.filter((x) => !x.pitched), late = seats.filter((x) => x.pitched && !x.fits), said = (l: typeof seats) => l.map((x) => `“${label(x.p)}”`).join(', ');
+  if (empty.length) notes.push(`${empty.length === 1 ? 'This part has' : 'These parts have'} no notes, so ${empty.length === 1 ? 'it was' : 'they were'} left out: ${said(empty)}.`);
   if (late.length) notes.push(`There were too many instruments for one score. Left out: ${said(late)}.`);
   const unsure = uses.filter((x) => !x.inst);
   if (!plain && unsure.length) notes.push(`Sharp doesn't have a sound for ${said(unsure)}, so ${unsure.length === 1 ? 'it uses' : 'they use'} the piano. You can change that under Instruments.`);

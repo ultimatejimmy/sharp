@@ -193,6 +193,7 @@ export function onlyPart(s: Score, pi: number): Score {
 }
 /** Notes this instrument cannot play, as selection keys. */
 export function outOfRange(s: Score, pi: number): string[] {
+  if (instrument(partsOf(s)[pi].inst).kit) return [];
   const own = new Set(stavesOf(s, pi)), part = partsOf(s)[pi], open = stringsOf(part), [usual, hi] = instrument(part.inst).range, lo = open ? Math.min(...open) : usual;
   return s.events.flatMap((e) => (own.has(staffOf(e.v)) ? e.notes.filter((n) => n.p < lo || n.p > hi).map((n) => noteKey(e.id, n.p)) : []));
 }
@@ -330,6 +331,27 @@ export function placeEvents(s: Score, evs: Ev[]): Score {
   return withEvents(out, [...out.events, ...evs]);
 }
 
+/** The next beat after this moment. */
+export function beatEnd(s: Score, t: number): number {
+  const st = measureStarts(s), m = measureAt(st, t), from = st[m], beat = beatLen(at(s.times, m));
+  return Math.min(from + (Math.floor((t - from) / beat) + 1) * beat, t < st[m + 1] ? st[m + 1] : Infinity);
+}
+/**
+ * Write drum hits over whatever is there, the way a drummer adds a part: hits that fall together join, and nothing is wiped.
+ * A hit without a length lasts until the next one, or until the beat is over.
+ */
+export function layHits(s: Score, v: VoiceId, hits: { start: number; dur?: number; notes: Note[] }[]): { score: Score; ids: Set<string> } {
+  const mine = new Map(s.events.filter((e) => e.v === v).map((e) => [e.start, e])), ids = new Set<string>(), fresh = new Set<number>();
+  for (const h of hits) {
+    const old = mine.get(h.start);
+    if (old) mine.set(h.start, { ...old, notes: mergeNotes(old.notes, h.notes) });
+    else { fresh.add(h.start); mine.set(h.start, { id: uid(), v, start: h.start, dur: h.dur ?? beatEnd(s, h.start) - h.start, notes: mergeNotes([], h.notes) }); }
+    ids.add(mine.get(h.start)!.id);
+  }
+  const all = [...mine.values()].sort((a, b) => a.start - b.start).map((e, i, l) => (i + 1 < l.length && endOf(e) > l[i + 1].start ? { ...e, dur: l[i + 1].start - e.start } : e));
+  return { score: withEvents(s, [...s.events.filter((e) => e.v !== v), ...all]), ids };
+}
+
 /** Add a pitch to the chord that starts exactly here, if there is one. */
 export function addToChord(s: Score, id: string, notes: Note[]): Score {
   return withEvents(s, s.events.map((e) => (e.id === id ? { ...e, notes: mergeNotes(e.notes, notes) } : e)));
@@ -351,8 +373,9 @@ export function clefAt(s: Pick<Score, 'clefs' | 'parts'>, staff: number, t: numb
 /** Sort, and drop changes that change nothing. Of two at one moment, the later in the list wins. */
 export function tidyClefs(list: ClefChange[], s: Pick<Score, 'parts'>): ClefChange[] | undefined {
   const out: ClefChange[] = [];
-  for (const { i: staff, clef: home } of layout(s)) {
-    const at = new Map(list.filter((c) => c.staff === staff).map((c) => [c.t, c]));
+  for (const { i: staff, clef: home, inst } of layout(s)) {
+    if (inst.kit) continue; // drums have one clef
+    const at = new Map(list.filter((c) => c.staff === staff && c.clef !== 'percussion').map((c) => [c.t, c]));
     let now = home;
     for (const c of [...at.values()].sort((a, b) => a.t - b.t)) if (c.clef !== now) { out.push(c); now = c.clef; }
   }
@@ -459,20 +482,23 @@ export const noteKey = (id: string, p: number) => id + ':' + p;
 export type Sel = Set<string>;
 export const selEvents = (sel: Sel) => new Set([...sel].map((k) => k.slice(0, k.lastIndexOf(':'))));
 
-export function mapNotes(s: Score, sel: Sel, fn: (n: Note) => Note | null): { score: Score; sel: Sel } {
+export function mapNotes(s: Score, sel: Sel, fn: (n: Note, e: Ev) => Note | null): { score: Score; sel: Sel } {
   const next: Sel = new Set();
   const events = s.events.map((e) => {
     if (!e.notes.some((n) => sel.has(noteKey(e.id, n.p)))) return e;
     const kept: Note[] = [], changed: Note[] = [];
     for (const n of e.notes) {
       if (!sel.has(noteKey(e.id, n.p))) { kept.push(n); continue; }
-      const r = fn(n);
+      const r = fn(n, e);
       if (r) { changed.push(r); next.add(noteKey(e.id, r.p)); }
     }
     return { ...e, notes: mergeNotes(changed, kept) };
   });
   return { score: withEvents(s, events), sel: next };
 }
+
+/** The kit a voice is written for, when it is drums. */
+export const kitOf = (s: Pick<Score, 'parts'>, v: VoiceId) => staffInfo(s, staffOf(v)).inst.kit;
 
 /** Move the selected notes to another voice, merging into matching chords. */
 export function moveToVoice(s: Score, sel: Sel, v: VoiceId): { score: Score; sel: Sel } | null {

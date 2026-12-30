@@ -1,5 +1,6 @@
 // Every instrument Sharp knows: how it is written, how it sounds, and who is in its family.
-export type Clef = 'treble' | 'bass' | 'alto';
+import { DRUMSET, PERCUSSION, TAIKO, type Kit } from './drums';
+export type Clef = 'treble' | 'bass' | 'alto' | 'percussion';
 /** octave: how far the sound is from what is written. A guitar sounds one octave lower, so -1. */
 export interface StaffDef { clef: Clef; octave: number; label: string }
 export interface Instrument {
@@ -10,6 +11,7 @@ export interface Instrument {
   sound: string; // file in public/sounds; empty for the built-in piano
   strings?: number[]; // open strings from the top line of the tab down
   reads?: Reads;
+  kit?: Kit; // drums: each pitch is a drum rather than a note
 }
 /**
  * How this instrument's player reads: so many semitones and fifths above what everyone hears, on top of any octaves.
@@ -85,6 +87,9 @@ export const INSTRUMENTS: Instrument[] = [
   one('xylophone', 'Xylophone', 'Xyl.', 'Tuned percussion', 13, [65, 108], [st('treble', 1)], 'xylophone.93c6a273'),
   one('bells', 'Tubular bells', 'T. Bells', 'Tuned percussion', 14, [60, 77], [st('treble')], 'bells.3ee47b90'),
   one('music-box', 'Music box', 'M. Box', 'Tuned percussion', 10, [60, 108], [st('treble', 1)], 'music-box.2c3c79ac'),
+  { ...one('drums', 'Drum set', 'Drs.', 'Drums', 0, [27, 87], [st('percussion')], 'drums.27e4b484'), kit: DRUMSET },
+  { ...one('percussion', 'Percussion', 'Perc.', 'Drums', 0, [27, 87], [st('percussion')], 'drums.27e4b484'), kit: PERCUSSION },
+  { ...one('taiko', 'Taiko drums', 'Taiko', 'Drums', 116, [0, 127], [st('percussion')], 'taiko.a721ffe5'), kit: TAIKO },
   one('timpani', 'Timpani', 'Timp.', 'Tuned percussion', 47, [36, 60], [st('bass')], 'timpani.c6566e68'),
   one('kalimba', 'Kalimba', 'Kal.', 'Tuned percussion', 108, [60, 88], [st('treble')], 'kalimba.b5bdb91d'),
   one('sitar', 'Sitar', 'Sit.', 'More', 104, [48, 84], [st('treble')], 'sitar.88c55d9d'),
@@ -102,6 +107,7 @@ export const FAMILIES = [...new Set(INSTRUMENTS.map((x) => x.family))];
 export function guessInstrument(name: string, gm?: number): Instrument | null {
   const low = name.toLowerCase().replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim();
   const rules: [RegExp, string][] = [
+    [/taiko/, 'taiko'], [/drum ?(set|kit)|(?<!steel )\bdrums?\b|^batt?er/, 'drums'],
     [/pipe organ|church organ|^organ\b|\borgue|orgel/, 'organ'], [/(electric|drawbar|hammond) organ/, 'drawbar'], [/rock organ/, 'rock-organ'], [/reed organ|harmonium/, 'reed-organ'],
     [/(electric|bass) bass|bass guitar|(finger|pick|slap|fretless)\w* bass|e bass/, 'bass'], [/distort/, 'distortion'], [/overdriv/, 'overdrive'], [/jazz guitar/, 'jazz'], [/electric guitar|clean guitar/, 'electric'], [/(steel|acoustic)\w*( string)? guitar/, 'steel'], [/guitar|guitarra|gitarre/, 'nylon'],
     [/ukulele/, 'ukulele'], [/electric piano|rhodes/, 'e-piano'], [/harpsichord/, 'harpsichord'], [/piano|klavier|keyboard/, 'piano'], [/pizz/, 'pizzicato'], [/strings/, 'strings'],
@@ -112,7 +118,7 @@ export function guessInstrument(name: string, gm?: number): Instrument | null {
   const saxes = low.match(/(soprano|alto|tenor) sax/); if (saxes) return instrument(saxes[1] + '-sax');
   for (const [r, id] of rules) if (r.test(low)) return instrument(id);
   if (gm === undefined) return null;
-  const exact = INSTRUMENTS.find((x) => x.gm === gm); if (exact) return exact;
+  const exact = INSTRUMENTS.find((x) => x.gm === gm && !x.kit?.ten); if (exact) return exact;
   // Otherwise something from the same General MIDI family of eight.
   const near = ['piano', 'vibraphone', 'organ', 'nylon', 'bass', 'violin', 'strings', 'trumpet', 'alto-sax', 'flute', 'synth-lead', 'synth-pad', 'synth-pad', 'sitar', null, null][gm >> 3];
   return near ? instrument(near) : null;

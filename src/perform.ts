@@ -1,6 +1,7 @@
 // Turns the score into what a pianist would actually do: repeats taken, dynamics
 // shaped, staccatos short, trills shaken, tempo stretched. Playback and MIDI
 // export both use this, so what you hear is what you export.
+import { pieceOf, type Kit } from './drums';
 import { PPQ, at, endOf, findTies, measureLen, measureStarts, noteKey, layout, placedLines, staffOf, type Dyn, type Ev, type Score } from './model';
 import { keyAlter, spell } from './notate';
 
@@ -119,7 +120,7 @@ function neighbour(p: number, dir: 1 | -1, fifths: number): number {
 }
 
 interface Hit { t: number; d: number; p: number; vel: number }
-function strikesFor(e: Ev, p: number, len: number, vel: number, fifths: number): Hit[] {
+function strikesFor(e: Ev, p: number, len: number, vel: number, fifths: number, kit?: Kit): Hit[] {
   const has = (m: string) => e.marks?.includes(m as never);
   if (has('accent')) vel += 18;
   if (has('marcato')) vel += 26;
@@ -139,7 +140,8 @@ function strikesFor(e: Ev, p: number, len: number, vel: number, fifths: number):
     g.forEach((x, i) => out.push({ t: i * each, d: each, p: x, vel: Math.round(vel * 0.85) }));
     t = each * g.length;
   }
-  const up = neighbour(p, 1, fifths), down = neighbour(p, -1, fifths);
+  // A trill on a drum is a roll.
+  const up = kit ? p : neighbour(p, 1, fifths), down = kit ? p : neighbour(p, -1, fifths);
   const quick = (list: number[], step: number) => { for (const x of list) { out.push({ t, d: step, p: x, vel }); t += step; } };
   if (top && has('trill') && d - t >= 120) {
     const n = Math.max(2, Math.floor((d - t) / 60)), step = (d - t) / n;
@@ -173,7 +175,7 @@ export function perform(s: Score): Performance {
     while (ties.out.has(noteKey(x.id, p))) { x = byStart.get(x.v + '/' + endOf(x))!; stop = endOf(x); }
     return stop;
   };
-  const strikes: Strike[] = [];
+  const strikes: Strike[] = [], staves = layout(s);
   const marksOf = (m: number) => at(s.keys, m).fifths;
   for (const g of segs) for (const e of s.events) {
     if (e.start >= g.to || endOf(e) <= g.from || e.start < g.from) continue;
@@ -181,8 +183,8 @@ export function perform(s: Score): Performance {
     for (const n of e.notes) {
       if (ties.into.has(noteKey(e.id, n.p))) continue;
       const stop = Math.min(held(e, n.p), g.to), staff = staffOf(e.v);
-      for (const h of strikesFor(e, n.p, stop - e.start, loud(staff, e.start), marksOf(m)))
-        strikes.push({ t: Math.round(g.at + e.start - g.from + h.t), d: Math.max(1, Math.round(h.d)), p: h.p, vel: h.vel, staff });
+      for (const h of strikesFor(e, n.p, stop - e.start, loud(staff, e.start), marksOf(m), staves[staff].inst.kit))
+        strikes.push({ t: Math.round(g.at + e.start - g.from + h.t), d: Math.max(1, Math.round(h.d)), p: staves[staff].inst.kit ? pieceOf(staves[staff].inst.kit, h.p).p : h.p, vel: h.vel, staff });
     }
   }
   strikes.sort((a, b) => a.t - b.t || a.p - b.p);

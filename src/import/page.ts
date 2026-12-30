@@ -1,6 +1,7 @@
 // Reads sheet music from a PDF that holds real shapes (flat.io, MuseScore and most
 // notation apps), as opposed to a scan. It goes from positions on the page to music:
 // staves, measures, chords, lengths, and then who starts when.
+import { pieceAt, type Shape as Shape0 } from '../drums';
 import { guessInstrument, instrument } from '../instruments';
 import { DYNS, PPQ, layout, measureLen, partName, uid, whoIsWho, type ClefChange, type Head as Top, type Dyn, type KeySig, type LineKind, type Mark, type Part, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
 import { keyAlter } from '../notate';
@@ -28,7 +29,9 @@ interface Sys { staves: Staff[]; bars: Bar[]; heads: Head[]; chords: Chord[]; pa
 const LETTERS = 'CDEFGAB', WHITE = [0, 2, 4, 5, 7, 9, 11];
 const SHARPS = [3, 0, 4, 1, 5, 2, 6], FLATS = [6, 2, 5, 1, 4, 0, 3];
 const ALTER: Record<string, number> = { sharp: 1, flat: -1, natural: 0, dsharp: 2, dflat: -2 };
-const CLEF: Record<string, number> = { clefG: 32, clefG8va: 39, clefG8vb: 25, clefF: 24, clefF8va: 31, clefF8vb: 17, clefC: 28 };
+const CLEF: Record<string, number> = { clefG: 32, clefG8va: 39, clefG8vb: 25, clefF: 24, clefF8va: 31, clefF8vb: 17, clefC: 28, clefPerc: 34 };
+/** The shape of a note's head, which on a drum staff says which drum it is. */
+const shapeOf = (g: Glyph) => (/^head(CX|X|DI|TU)/.exec(g.name)?.[1] ?? '') as Shape0;
 const SYMBOL = new Set(['accent', 'staccato', 'tenuto', 'staccatissimo', 'marcato', 'portato', 'accent+staccato', 'accent+tenuto', 'fermata', 'trill', 'mordent', 'lowerMordent', 'turn']);
 const LOUD: Record<string, Dyn> = { pppp: 'ppp', ffff: 'fff', sf: 'sfz', fz: 'sfz', sffz: 'sfz', rfz: 'sfz', rf: 'sfz' };
 const mod7 = (d: number) => ((d % 7) + 7) % 7;
@@ -85,6 +88,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
   const miscount: number[] = [];
   const clefAt: number[] = [];
   const times: TimeSig[] = [], keys: KeySig[] = [], tempos: Tempo[] = [], signs: Sign[] = [], own: number[] = [], clefs: ClefChange[] = [];
+  const drumRows = new Set<number>(); // staves of a system with a percussion clef
   let oddClef = false, uneven = false;
   /** The instruments, as rows of the page and the name printed beside them; and which clefs carry a little 8. */
   let groups0: { rows: number[]; name: string }[] = [];
@@ -235,7 +239,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
       const small = (h: Head) => h.g.s < 0.82;
       const graces: { c: Chord; slash: boolean }[] = [];
       for (const v of stems) {
-        const on = placed.filter((h) => h.g.name !== 'headWhole' && (Math.abs(h.g.x0 - v.x) < sp * 0.22 || Math.abs(h.g.x1 - v.x) < sp * 0.22) && h.g.y > v.y0 - sp * 0.45 && h.g.y < v.y1 + sp * 0.45);
+        const on = placed.filter((h) => !h.g.name.endsWith('Whole') && (Math.abs(h.g.x0 - v.x) < sp * 0.22 || Math.abs(h.g.x1 - v.x) < sp * 0.22) && h.g.y > v.y0 - sp * 0.45 && h.g.y < v.y1 + sp * 0.45);
         for (const staff of new Set(on.map(staffOf))) {
           // Two voices on one note print the same head twice; each stem gets one.
           const here = on.filter((h) => staffOf(h) === staff).sort((a, b) => +used.has(a) - +used.has(b)), mineH = here.filter((h, i) => !here.slice(0, i).some((q) => Math.abs(q.g.y - h.g.y) < sp * 0.1 && Math.abs(q.g.x0 - h.g.x0) < sp * 0.15)), ys = mineH.map((h) => h.g.y), a = Math.min(...ys), b = Math.max(...ys), up = a - v.y0 > v.y1 - b;
@@ -245,7 +249,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
           const tip = up ? v.y0 : v.y1;
           c.beams = beams.filter((q) => { if (q.x0 - sp * 0.2 > v.x || q.x1 + sp * 0.2 < v.x) return false; const y = q.ya + ((q.yb - q.ya) * (v.x - q.x0)) / Math.max(0.01, q.x1 - q.x0); return y > v.y0 - sp * 0.45 && y < v.y1 + sp * 0.45 && Math.abs(y - tip) < sp * 4 && (up ? y < a + sp * 0.2 : y > b - sp * 0.2); });
           const flag = gs.filter((g) => g.name.startsWith('flag') && Math.abs(g.x0 - v.x) < sp * 0.35 && Math.abs(g.y - tip) < sp * (1.5 + Math.max(0, +g.name[4] - 2) * 0.75)).reduce((n, g) => Math.max(n, +g.name[4]), 0);
-          c.dur = mineH[0].g.name === 'headHalf' ? 960 : 480 / 2 ** Math.max(c.beams.length, flag);
+          c.dur = mineH[0].g.name.endsWith('Half') ? 960 : 480 / 2 ** Math.max(c.beams.length, flag);
           if (small(mineH[0])) graces.push({ c, slash: gs.some((g) => g.name === 'graceSlash' && Math.abs(g.x0 - v.x) < sp * 2) || slants.some((q) => q.x1 - q.x0 < sp * 3 && q.x0 < v.x && q.x1 > v.x && Math.min(q.y0, q.y1) > v.y0 - sp && Math.max(q.y0, q.y1) < v.y1 + sp) }); else chords.push(c);
         }
       }
@@ -254,7 +258,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
         const mates = placed.filter((q) => q === h || (!used.has(q) && staffOf(q) === staffOf(h) && q.g.name === h.g.name && Math.abs(q.g.x0 - h.g.x0) < width * 1.15 * 1.05));
         for (const q of mates) used.add(q);
         const c = blank(mates, staffOf(h)); for (const q of mates) q.chord = c;
-        c.x = median(mates.map((q) => q.g.x0)); c.dur = h.g.name === 'headWhole' ? 1920 : h.g.name === 'headHalf' ? 960 : 480;
+        c.x = median(mates.map((q) => q.g.x0)); c.dur = h.g.name.endsWith('Whole') ? 1920 : h.g.name.endsWith('Half') ? 960 : 480;
         if (small(h)) graces.push({ c, slash: false }); else chords.push(c);
       }
       const nearStaff = (y: number) => staves.reduce((b, s, i) => (Math.abs(y - s.top - 2 * sp) < Math.abs(y - staves[b].top - 2 * sp) ? i : b), 0);
@@ -340,10 +344,12 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
       if (chords.some((c) => c.x > at)) edges.push({ x0: at, x1, right: null, left });
 
       const clefGlyphs = gs.filter((g) => CLEF[g.name] !== undefined).sort((a, b) => a.x0 - b.x0);
+      const beats = new Set(clefGlyphs.filter((g) => g.name === 'clefPerc').map((g) => nearStaff(g.y))), pitched = staves.length - beats.size; // drums show no key
+      for (const i of beats) drumRows.add(i);
       const accs = gs.filter((g) => ALTER[g.name] !== undefined);
       const setClef = (g: Glyph) => { const s = nearStaff(g.y); clef[s] = CLEF[g.name]; clefAt[s] = g.y - staves[s].top; };
       const keepClef = (g: Glyph, t: number) => {
-        const s = nearStaff(g.y); if (!uses!.includes(s)) return;
+        const s = nearStaff(g.y); if (!uses!.includes(s) || g.name === 'clefPerc') return;
         const kind = g.name[4] === 'G' ? 'treble' : g.name[4] === 'F' ? 'bass' : Math.abs(g.y - staves[s].top - 2 * sp) < sp * 0.5 ? 'alto' : null, oct = g.name.endsWith('va') ? 1 : g.name.endsWith('vb') ? -1 : 0;
         if (kind) clefs.push({ t, staff: hand(s), clef: kind });
         if (!eighth.has(hand(s))) eighth.set(hand(s), oct); else if (eighth.get(hand(s)) !== oct) oddClef = true;
@@ -397,7 +403,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
           return n || naturals ? sign * n : null;
         });
         const first = ei === 0, votes = keyRuns.filter((k): k is number => k !== null);
-        const agreed = votes.length === staves.length || votes.length * 2 > staves.length ? median([...votes]) : null;
+        const agreed = votes.length && (votes.length === pitched || votes.length * 2 > pitched) ? median([...votes]) : null;
         const next = agreed ?? (first && !votes.length && clefGlyphs.some((g) => inside(g.x0) && g.x0 < before) ? 0 : fifths);
         if (next !== fifths || !keys.length) { fifths = next; keys.push({ m, fifths }); }
         const digits = sigStart.filter((g) => nearStaff(g.cy) === 0);
@@ -527,7 +533,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
   if (!systems.length) throw new NotVector('No staves');
   if (uneven) return fromPages(pages, name, true);
   if (!uses) uses = [0, 1];
-  const { parts, unsure } = instrumentsFrom(groups0, forOrgan), staffs = layout({ parts });
+  const { parts, unsure } = instrumentsFrom(groups0, forOrgan, drumRows), staffs = layout({ parts });
 
   // ------------------------------------------------------ ties and slurs ---
   // A curve between two neighbouring notes of one pitch is a tie; anything else is a slur.
@@ -566,6 +572,8 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
     const f = keyAt(me.m), here = s.chords.filter((c) => c.m === me.m && !c.rest && c.x > me.x0 && c.x < Math.max(me.x1, me.x0 + 1)).sort((a, b) => a.x - b.x);
     const state = new Map<string, number>();
     const pitch = (h: Head, c: Chord) => {
+      const kit = drumRows.has(c.staff) && staffs[hand(c.staff)]?.inst.kit;
+      if (kit) return { p: pieceAt(kit, LETTERS[mod7(h.dia)] + Math.floor(h.dia / 7), shapeOf(h.g)).p, step: 'C', drum: true };
       const k = c.staff + '/' + h.dia, step = LETTERS[mod7(h.dia)];
       if (h.acc !== null) state.set(k, h.acc);
       h.alter = h.acc ?? (h.from && !state.has(k) ? h.from.alter : state.get(k) ?? keyAlter(step, f));
@@ -574,7 +582,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
     for (const c of here) {
       const grace: number[] = []; let slash = false;
       for (const g of c.grace) { slash ||= g.slash; for (const h of g.heads.sort((a, b) => a.g.x0 - b.g.x0)) grace.push(pitch(h, c).p); }
-      const row = uses.indexOf(c.staff), ns = c.heads.map((h) => { const { p, step } = pitch(h, c), color = h.g.color; return { ...written(p, step, f), ...(h.tie ? { tie: true } : {}), ...(color && /^#[0-9a-f]{6}$/.test(color) && parseInt(color.slice(1, 3), 16) + parseInt(color.slice(3, 5), 16) + parseInt(color.slice(5), 16) > 90 ? { color } : {}) }; }).filter((n, i, l) => n.p >= 0 && n.p < 128 && l.findIndex((q) => q.p === n.p) === i).sort((a, b) => a.p - b.p);
+      const row = uses.indexOf(c.staff), ns = c.heads.map((h) => { const { p, step, drum } = pitch(h, c) as { p: number; step: string; drum?: boolean }, color = h.g.color; return { ...(drum ? { p } : written(p, step, f)), ...(h.tie ? { tie: true } : {}), ...(color && /^#[0-9a-f]{6}$/.test(color) && parseInt(color.slice(1, 3), 16) + parseInt(color.slice(3, 5), 16) + parseInt(color.slice(5), 16) > 90 ? { color } : {}) }; }).filter((n, i, l) => n.p >= 0 && n.p < 128 && l.findIndex((q) => q.p === n.p) === i).sort((a, b) => a.p - b.p);
       if (row < 0) { away += ns.length; continue; }
       if (c.voice < 0 || !ns.length) continue;
       const start = c.at, dur = Math.round(c.t + c.dur) - Math.round(c.t);
@@ -601,10 +609,11 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
 }
 
 /** Name the instruments from what is printed beside them. */
-function instrumentsFrom(groups: { rows: number[]; name: string }[], forOrgan: boolean): { parts: Part[]; unsure: boolean } {
+function instrumentsFrom(groups: { rows: number[]; name: string }[], forOrgan: boolean, drums: Set<number>): { parts: Part[]; unsure: boolean } {
   let unsure = false;
   const parts = groups.map(({ rows, name }): Part => {
     const n = rows.length, seen = name ? guessInstrument(name) : null;
+    if (n === 1 && drums.has(rows[0])) return { inst: seen?.kit ? seen.id : /perc/i.test(name) ? 'percussion' : 'drums', ...(name && groups.length > 1 && name.toLowerCase() !== (seen?.kit ? seen.name.toLowerCase() : '') ? { name } : {}) };
     if (!seen && (groups.length > 1 && n === 1)) unsure = true;
     // Apps without an organ of their own print "Piano" beside three staves, but the heading says what it is.
     const inst = seen && !(seen.id === 'piano' && n === 3 && forOrgan) ? seen : instrument(n === 3 ? 'organ' : 'piano');

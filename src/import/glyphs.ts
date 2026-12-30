@@ -29,7 +29,19 @@ export const GLYPHS: [code: number, name: string, x0: number, y0: number, x1: nu
   [0xE0A2, 'headWhole', -0, -0.5, 1.69, 0.5, 0.85],
   [0xE0A3, 'headHalf', -0, -0.5, 1.18, 0.5, 0.54],
   [0xE0A4, 'headBlack', 0, -0.5, 1.18, 0.5, 0.88],
+  [0xE0A7, 'headXWhole', 0, -0.5, 1.51, 0.5, 0.8],
+  [0xE0A8, 'headXHalf', 0, -0.5, 1.34, 0.5, 0.63],
   [0xE0A9, 'headX', 0, -0.5, 1.16, 0.5, 0.3],
+  [0xE0B1, 'headCXWhole', 0, -0.5, 1, 0.5, 0.56],
+  [0xE0B2, 'headCXHalf', 0, -0.5, 1, 0.5, 0.6],
+  [0xE0B3, 'headCX', 0, -0.5, 1, 0.5, 0.48],
+  [0xE0BB, 'headTUWhole', 0, -0.5, 1.28, 0.5, 0.48],
+  [0xE0BC, 'headTUHalf', 0, -0.5, 1.14, 0.5, 0.47],
+  [0xE0BE, 'headTU', 0, -0.5, 1.17, 0.5, 0.59],
+  [0xE0D8, 'headDIWhole', 0, -0.5, 1.08, 0.5, 0.37],
+  [0xE0D9, 'headDIHalf', 0, -0.5, 1, 0.5, 0.39],
+  [0xE0DB, 'headDI', 0, -0.5, 1, 0.5, 0.53],
+  [0xE069, 'clefPerc', 0, -1, 1.53, 1, 2.55],
   [0xE1E7, 'dot', 0, -0.2, 0.4, 0.2, 0.13],
   [0xE220, 'tremolo', -0.6, -0.37, 0.6, 0.38, 0.6],
   [0xE221, 'tremolo', -0.6, -0.75, 0.6, 0.75, 1.2],
@@ -142,12 +154,13 @@ export const BY_CODE = new Map(GLYPHS.map((g) => [g[0], g[1]]));
 /** The same symbol under other codes: small clefs and large time signatures. */
 for (const [code, name] of [[0xe07a, 'clefG'], [0xe07c, 'clefF'], [0xe07b, 'clefC'], [0xe0fa, 'headWhole'], [0xe0fb, 'headBlack'], [0xe044, 'repeatDot'], [0xe4a1, 'accent'], [0xe4a3, 'staccato'], [0xe4a5, 'tenuto'], [0xe1d3, 'met960'], [0xe1d5, 'met480'], [0xe1d7, 'met240'], [0xe1d9, 'met120'], [0xeca2, 'met1920'], [0xeca3, 'met960'], [0xeca5, 'met480'], [0xeca7, 'met240'], [0xeca9, 'met120'], [0xecb7, 'dot']] as [number, string][]) BY_CODE.set(code, name);
 
+const STRAIGHT = /^(tenuto|clefPerc|head(X|TU|DI))/;
 export interface Found { name: string; scale: number }
 /** Name an outline from its size, position and filled area. Sizes are in staff spaces, y upwards. */
 export function recognise(x0: number, y0: number, x1: number, y1: number, area: number, curved = true): Found | null {
   let best: Found | null = null, least = 0.05;
   for (const [, name, a, b, c, d, ar] of GLYPHS) {
-    if (!curved && name !== 'tenuto') continue; // anything else made of straight lines is a beam or a bar
+    if (!curved && !STRAIGHT.test(name)) continue; // anything else made of straight lines is a beam or a bar
     const w = c - a, h = d - b, s = Math.max(w, h) === w ? (x1 - x0) / w : (y1 - y0) / h;
     if (s < 0.5 || s > 1.45) continue;
     const off = (Math.abs(x0 - a * s) + Math.abs(y0 - b * s) + Math.abs(x1 - c * s) + Math.abs(y1 - d * s)) / 4 / s, fat = Math.abs(area / (s * s) - ar) / Math.max(0.3, ar);

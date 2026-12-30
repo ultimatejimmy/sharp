@@ -1,5 +1,6 @@
 import { chordXml, moveChord } from '../chords';
 import { sung } from '../lyrics';
+import { pieceOf, type Kit, type Piece } from '../drums';
 import { fingering, type Place } from '../tab';
 import { PPQ, at, clefAt, keyShift, layerOf, layout, measureLen, measureStarts, noteKey, partName, partsOf, placedLines, staffOf, type Clef, type Placed, type Score, type Staff } from '../model';
 import { OCTAVES, context, notateMeasure, spell, type Item, type MeasureView } from '../notate';
@@ -11,7 +12,9 @@ const ARTIC: Record<string, string> = { staccato: 'staccato', staccatissimo: 'st
 const ORN: Record<string, string> = { trill: 'trill-mark', mordent: 'inverted-mordent', lowerMordent: 'mordent', turn: 'turn' };
 export const JUMPS: Record<string, string> = { fine: 'Fine', dc: 'D.C.', ds: 'D.S.', dcFine: 'D.C. al Fine', dsFine: 'D.S. al Fine', dcCoda: 'D.C. al Coda', dsCoda: 'D.S. al Coda', toCoda: 'To Coda' };
 
-const CLEF: Record<Clef, string> = { treble: '<sign>G</sign><line>2</line>', bass: '<sign>F</sign><line>4</line>', alto: '<sign>C</sign><line>3</line>' };
+const CLEF: Record<Clef, string> = { treble: '<sign>G</sign><line>2</line>', bass: '<sign>F</sign><line>4</line>', alto: '<sign>C</sign><line>3</line>', percussion: '<sign>percussion</sign>' };
+const SHAPE: Record<string, string> = { X: 'x', CX: 'circle-x', DI: 'diamond', TU: 'triangle' };
+const unpitched = (x: Piece) => `<unpitched><display-step>${x.at[0]}</display-step><display-octave>${x.at[1]}</display-octave></unpitched>`;
 /** Staves are numbered within their instrument here. */
 const clefXml = (st: Staff, c: Clef) => `<clef number="${st.k + 1}">${CLEF[c]}${st.eight ? `<clef-octave-change>${st.eight}</clef-octave-change>` : ''}</clef>`;
 const dir = (type: string, k: number, place = 'below', sound = '') =>
@@ -56,7 +59,12 @@ export function toMusicXML(s: Score): string {
   const views = Array.from({ length: s.measures }, (_, m) => notateMeasure(s, m, st[m], undefined, ctx)), parts = partsOf(s);
   const channel = (i: number) => (i % 15 >= 9 ? (i % 15) + 2 : (i % 15) + 1); // channel 10 is for drums
   const list = parts.map((p, i) => {
-    const id = `P${i + 1}`, name = esc(partName(s, i)), inst = staves.find((x) => x.pi === i)!.inst;
+    const id = `P${i + 1}`, name = esc(partName(s, i)), inst = staves.find((x) => x.pi === i)!.inst, { kit } = inst, vol = p.level === undefined ? '' : `<volume>${Math.round(p.level * 100)}</volume>`;
+    if (kit) { // every drum is listed as an instrument of its own, after the kit itself
+      const mine = new Set(staves.filter((x) => x.pi === i).map((x) => x.i)), used = kit.pieces.filter((x) => s.events.some((e) => mine.has(staffOf(e.v)) && [...e.notes.map((n) => n.p), ...(e.grace?.notes ?? [])].some((q) => pieceOf(kit, q) === x)));
+      const ch = `<midi-channel>${kit.ten ? 10 : channel(i)}</midi-channel><midi-program>${inst.gm + 1}</midi-program>`;
+      return `<score-part id="${id}"><part-name>${name}</part-name><part-abbreviation>${esc(partName(s, i, true))}</part-abbreviation><score-instrument id="${id}-I1"><instrument-name>${esc(inst.name)}</instrument-name></score-instrument>${used.map((x) => `<score-instrument id="${id}-D${x.p}"><instrument-name>${esc(x.name)}</instrument-name></score-instrument>`).join('')}<midi-instrument id="${id}-I1">${ch}${vol}</midi-instrument>${used.map((x) => `<midi-instrument id="${id}-D${x.p}">${ch}<midi-unpitched>${x.p + 1}</midi-unpitched>${vol}</midi-instrument>`).join('')}</score-part>`;
+    }
     return `<score-part id="${id}"><part-name>${name}</part-name><part-abbreviation>${esc(partName(s, i, true))}</part-abbreviation><score-instrument id="${id}-I1"><instrument-name>${esc(inst.name)}</instrument-name></score-instrument><midi-instrument id="${id}-I1"><midi-channel>${channel(i)}</midi-channel><midi-program>${inst.gm + 1}</midi-program>${p.level === undefined ? '' : `<volume>${Math.round(p.level * 100)}</volume>`}</midi-instrument></score-part>`;
   }).join('');
   // Which instruments show tab, and their tuning, for when the file comes back here.
@@ -91,7 +99,7 @@ function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], 
     if (m === 0 || newKey || newTime || turn) {
       out.push('<attributes>');
       if (m === 0) out.push(`<divisions>${PPQ}</divisions>`);
-      if (newKey) out.push(`<key><fifths>${written(fifths)}</fifths></key>`);
+      if (newKey && !staves[0].inst.kit) out.push(`<key><fifths>${written(fifths)}</fifths></key>`);
       if (newTime) out.push(`<time><beats>${time.num}</beats><beat-type>${time.den}</beat-type></time>`);
       if (m === 0) out.push(`<staves>${staves.length}</staves>` + staves.map((x) => clefXml(x, clefAt(s, x.i, 0))).join('') + transpose);
       out.push(turn);
@@ -118,11 +126,13 @@ function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], 
           if (it.ev!.aTempo) out.push(dir('<words font-style="italic">a tempo</words>', 0, 'above'));
           const g = it.ev!.grace;
           g?.notes.forEach((p) => {
+            const drum = mine.inst.kit && pieceOf(mine.inst.kit, p);
+            if (drum) { out.push(`<note><grace${g.slash ? ' slash="yes"' : ''}/>${unpitched(drum)}<instrument id="P${mine.pi + 1}-D${drum.p}"/><voice>${voice}</voice><type>${g.notes.length > 1 ? '16th' : 'eighth'}</type>${drum.head ? `<notehead>${SHAPE[drum.head]}</notehead>` : ''}<staff>${mine.k + 1}</staff></note>`); return; }
             const x = spell(p + up - 12 * octave, written(fifths));
             out.push(`<note><grace${g.slash ? ' slash="yes"' : ''}/><pitch><step>${x.step}</step>${x.alter ? `<alter>${x.alter}</alter>` : ''}<octave>${x.octave}</octave></pitch><voice>${voice}</voice><type>${g.notes.length > 1 ? '16th' : 'eighth'}</type><staff>${mine.k + 1}</staff></note>`);
           });
         }
-        out.push(note(it, mine.k, voice, items[i - 1], items[i + 1], dirs.slurs, mine.part.tab ? tab : null, octave, words));
+        out.push(note(it, mine.k, voice, items[i - 1], items[i + 1], dirs.slurs, mine.part.tab ? tab : null, octave, words, mine.inst.kit && { kit: mine.inst.kit, id: `P${mine.pi + 1}` }));
         if (it.last) out.push(...(dirs.close.get(it.ev!.id) ?? []));
       });
     });
@@ -138,7 +148,7 @@ function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], 
   return out.join('\n');
 }
 
-function note(it: Item, k: number, voice: number, prev: Item | undefined, next: Item | undefined, slurs: Map<string, string[]>, tab: Map<string, Place> | null, octave: number, words: Map<string, string>): string {
+function note(it: Item, k: number, voice: number, prev: Item | undefined, next: Item | undefined, slurs: Map<string, string[]>, tab: Map<string, Place> | null, octave: number, words: Map<string, string>, drums?: { kit: Kit; id: string }): string {
   const staff = k + 1;
   if (it.kind === 'hidden' && !it.tuplet) return `<forward><duration>${it.ticks}</duration><voice>${voice}</voice><staff>${staff}</staff></forward>`;
   const type = it.wholeMeasure ? '' : `<type>${TYPE[it.type]}</type>${'<dot/>'.repeat(it.dots)}`;
@@ -157,6 +167,7 @@ function note(it: Item, k: number, voice: number, prev: Item | undefined, next: 
     const ties = (h.tieFrom ? '<tie type="stop"/>' : '') + (h.tieTo ? '<tie type="start"/>' : '');
     const nots = (h.tieFrom ? '<tied type="stop"/>' : '') + (h.tieTo ? '<tied type="start"/>' : '') + (i === 0 ? extra : '') + where(h.p);
     // MusicXML records the sounding pitch; the octave line explains the written one. Transposing instruments are the exception.
-    return `<note${color}>${i ? '<chord/>' : ''}<pitch><step>${h.step}</step>${h.alter ? `<alter>${h.alter}</alter>` : ''}<octave>${h.octave + h.shift - octave}</octave></pitch><duration>${it.ticks}</duration>${ties}<voice>${voice}</voice>${type}${h.accidental ? `<accidental>${ACC[h.accidental]}</accidental>` : ''}${mod}${color ? `<notehead${color}>normal</notehead>` : ''}<staff>${staff}</staff>${nots ? `<notations>${nots}</notations>` : ''}${i === 0 && it.first ? words.get(it.ev!.id) ?? '' : ''}</note>`;
+    const drum = drums && pieceOf(drums.kit, h.p);
+    return `<note${color}>${i ? '<chord/>' : ''}${drum ? unpitched(drum) : `<pitch><step>${h.step}</step>${h.alter ? `<alter>${h.alter}</alter>` : ''}<octave>${h.octave + h.shift - octave}</octave></pitch>`}<duration>${it.ticks}</duration>${ties}${drum ? `<instrument id="${drums!.id}-D${drum.p}"/>` : ''}<voice>${voice}</voice>${type}${h.accidental ? `<accidental>${ACC[h.accidental]}</accidental>` : ''}${mod}${drum ? `<stem>${voice % 4 === 2 ? 'down' : 'up'}</stem>` : ''}${color || drum?.head ? `<notehead${color}>${drum?.head ? SHAPE[drum.head] : 'normal'}</notehead>` : ''}<staff>${staff}</staff>${nots ? `<notations>${nots}</notations>` : ''}${i === 0 && it.first ? words.get(it.ev!.id) ?? '' : ''}</note>`;
   }).join('');
 }

@@ -1,3 +1,4 @@
+import { pieceOf } from '../src/drums';
 import { describe, expect, it } from 'vitest';
 import { FAMILIES, INSTRUMENTS, TUNINGS, guessInstrument, instrument } from '../src/instruments';
 import * as M from '../src/model';
@@ -109,7 +110,7 @@ describe('files with several instruments', () => {
     const x = `<score-partwise><part-list><score-part id="P1"><part-name>Guitar</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef><clef number="2"><sign>TAB</sign></clef><staff-details number="2">${tune}</staff-details></attributes>${n(1)}<backup><duration>4</duration></backup>${n(2)}</measure></part></score-partwise>`;
     const s = fromMusicXML(x, 'x').score; expect(s.parts).toEqual([{ inst: 'nylon', name: 'Guitar', tab: true, tuning: 'dropD' }]); expect(s.events.length).toBe(1);
   });
-  it('every instrument survives alone', () => { for (const x of INSTRUMENTS) { const s = everyone([x.id, 'viola']), b = fromMusicXML(toMusicXML(s), 'x').score; expect([x.id, ...lanes(b)]).toEqual([x.id, ...lanes(s)]); expect(b.parts![0].inst).toBe(x.id); } });
+  it('every instrument survives alone', () => { for (const x of INSTRUMENTS) { const s = everyone([x.id, 'viola']), b = fromMusicXML(toMusicXML(s), 'x').score; for (const e of s.events) if (x.kit && e.v < 2) e.notes = e.notes.map((n) => ({ p: pieceOf(x.kit!, n.p).p })); expect([x.id, ...lanes(b)]).toEqual([x.id, ...lanes(s)]); expect(b.parts![0].inst).toBe(x.id); } });
   it('come back from MIDI with the same instruments', () => {
     const s = everyone(['flute', 'organ', 'steel', 'violin']), b = fromMidi(toMidi(s), 'x').score;
     expect(M.partsOf(b).map((p) => p.inst)).toEqual(['flute', 'organ', 'steel', 'violin']); expect(lanes(b)).toEqual(lanes(s));

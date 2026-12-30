@@ -1,7 +1,8 @@
 // Reads a MIDI file. It holds pitches and timing but no notation, so hands,
 // voices and tidy lengths have to be worked out again.
+import { pieceOf } from '../drums';
 import { guessInstrument, instrument } from '../instruments';
-import { MAX_STAVES, PPQ, SMALLEST, endOf, measureLen, measureStarts, newScore, partName, tidyClefs, uid, type KeySig, type Part, type Tempo, type TimeSig } from '../model';
+import { MAX_STAVES, layHits, staffInfo, PPQ, SMALLEST, endOf, measureLen, measureStarts, newScore, partName, tidyClefs, uid, type KeySig, type Part, type Tempo, type TimeSig } from '../model';
 import { leftHand, type Moment, type Struck } from '../hands';
 import { joinTies, list, seat, settle, type Loose } from './tidy';
 import type { Imported } from './assemble';
@@ -15,7 +16,9 @@ export function fromMidi(data: Uint8Array, name = ''): Imported {
   const ppq = v.getUint16(12);
   if (!ppq || ppq & 0x8000) throw new Error('Unsupported MIDI timing');
   const hits: Hit[] = [], tempos: { t: number; bpm: number }[] = [], times: { t: number; num: number; den: number }[] = [], keys: { t: number; f: number }[] = [];
-  let title = '', drums = false;
+  let title = '';
+  /** Channel 10 is for drums, whatever else the file says. */
+  const drums = (from: string) => from.endsWith('/9');
   const program = new Map<string, number>(), names = new Map<number, string>();
   const T = (t: number) => (t * PPQ) / ppq;
   for (let i = 8 + v.getUint32(4), n = 0; i + 8 <= data.length; n++) {
@@ -41,14 +44,14 @@ export function fromMidi(data: Uint8Array, name = ''): Imported {
         run = st;
         const kind = st & 0xf0, ch = st & 15, a = data[i++], b = kind === 0xc0 || kind === 0xd0 ? 0 : data[i++], k = ch * 128 + a;
         if (kind === 0xc0 && !program.has(n + '/' + ch)) program.set(n + '/' + ch, a);
-        if (kind === 0x90 && b && ch === 9) drums = true;
-        if (kind === 0x90 && b && ch !== 9) { const h: Hit = { p: a, a: T(t), b: -1, from: n + '/' + ch }; hits.push(h); open.set(k, [...(open.get(k) ?? []), h]); }
+        if (kind === 0x90 && b) { const h: Hit = { p: a, a: T(t), b: -1, from: n + '/' + ch }; hits.push(h); open.set(k, [...(open.get(k) ?? []), h]); }
         else if (kind === 0x80 || (kind === 0x90 && !b)) { const h = open.get(k)?.shift(); if (h) h.b = T(t); }
       }
     }
     for (const l of open.values()) for (const h of l) if (h.b < 0) h.b = T(t);
     i = end;
   }
+  for (const h of hits) if (drums(h.from)) h.b = Math.max(h.b, h.a + SMALLEST); // only the start of a hit counts
   const real = hits.filter((h) => h.b > h.a).sort((x, y) => x.a - y.a || x.p - y.p);
 
   // Measures first, so everything else can be placed in them.
@@ -72,11 +75,12 @@ export function fromMidi(data: Uint8Array, name = ''): Imported {
   // Tracks and channels, gathered into instruments. "Pipe organ: Pedals" and "Pipe organ: Left hand" are one.
   const groups = [...new Set(real.map((h) => h.from))].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })), mean = (g: string) => { const l = real.filter((h) => h.from === g); return l.reduce((a, h) => a + h.p, 0) / l.length; };
   const nameOf = (g: string) => (+g.split('/')[0] ? names.get(+g.split('/')[0]) ?? '' : '').replace(/:? *(right|left) hand$|: *[^:]*$/i, '').trim().slice(0, 40);
-  const seen = groups.map((g) => { const gm = program.get(g); return guessInstrument(nameOf(g), gm || undefined) ?? instrument('piano'); });
+  const seen = groups.map((g) => { if (drums(g)) return instrument(/perc/i.test(nameOf(g)) ? 'percussion' : 'drums'); const gm = program.get(g); return guessInstrument(nameOf(g), gm || undefined) ?? instrument('piano'); });
   const bands: { inst: typeof seen[0]; name: string; from: string[] }[] = [];
   groups.forEach((g, i) => {
-    const inst = seen[i], name = nameOf(g), old = inst.staves.length > 1 ? bands.findLast((b) => b.inst === inst && b.name === name && b.from.length < inst.staves.length) : undefined;
-    if (old) old.from.push(g); else bands.push({ inst, name, from: [g] });
+    const inst = seen[i], name = nameOf(g), old = inst.kit?.ten ? bands.find((b) => b.inst === inst) // each drum may have a track of its own
+      : inst.staves.length > 1 ? bands.findLast((b) => b.inst === inst && b.name === name && b.from.length < inst.staves.length) : undefined;
+    if (old) { old.from.push(g); if (inst.kit) old.name = ''; } else bands.push({ inst, name, from: [g] });
   });
   // Nothing but piano, or nobody said: treat it as one player, however many tracks there are.
   if (bands.length > 1 && seen.every((x) => x.id === 'piano') && !groups.every((g) => /piano/i.test(nameOf(g)))) bands.splice(0, bands.length, { inst: seen[0], name: '', from: groups });
@@ -84,8 +88,9 @@ export function fromMidi(data: Uint8Array, name = ''): Imported {
   const parts: Part[] = [], staffFor = new Map<Hit, number>();
   let base = 0;
   for (const b of bands) {
-    const mine = real.filter((h) => b.from.includes(h.from)), n = b.inst.staves.length, full = b.from.length === n;
-    if (full) [...b.from].sort((x, y) => mean(y) - mean(x)).forEach((g, k) => { for (const h of mine) if (h.from === g) staffFor.set(h, base + k); });
+    const mine = real.filter((h) => b.from.includes(h.from)), n = b.inst.staves.length, kit = b.inst.kit, full = !!kit || b.from.length === n;
+    if (kit) for (const h of mine) { staffFor.set(h, base); h.p = pieceOf(kit, h.p).p; }
+    else if (full) [...b.from].sort((x, y) => mean(y) - mean(x)).forEach((g, k) => { for (const h of mine) if (h.from === g) staffFor.set(h, base + k); });
     else { const l = byHand(mine); for (const h of mine) staffFor.set(h, base + +(l.has(h))); }
     const count = full ? n : 2;
     parts.push({ inst: b.inst.id, ...(b.inst.reads ? { transposed: true } : {}), ...(count === n ? {} : { staves: count }), ...(b.name && b.name.toLowerCase() !== b.inst.name.toLowerCase() && bands.length > 1 ? { name: b.name } : {}) });
@@ -117,6 +122,10 @@ export function fromMidi(data: Uint8Array, name = ''): Imported {
   const loose: Loose[] = [];
   for (let staff = 0; staff < base; staff++) {
     const mine = real.filter((h) => staffFor.get(h) === staff).map((h) => ({ p: h.p, a: snap(h.a), b: h.b }));
+    if (score.parts && staffInfo(score, staff).inst.kit) {
+      const { events } = layHits(score, staff * 2, mine.map((h) => ({ start: h.a, notes: [{ p: h.p }] }))).score;
+      loose.push(...events.map(({ v: _, ...e }) => ({ ...e, staff, rank: 0 }))); continue;
+    }
     const starts = [...new Set(mine.map((h) => h.a))].sort((x, y) => x - y);
     const chords = new Map<string, Loose>();
     for (const h of mine) {
@@ -151,7 +160,6 @@ export function fromMidi(data: Uint8Array, name = ''): Imported {
   const notes = ['A MIDI file holds the notes but not the page, so Sharp worked out the hands and rhythms itself. Slurs, dynamics and other symbols aren\'t in the file. If you can get a MusicXML file instead, it will match the original better.'];
   if (bands.length > 1) notes.push(`This file has ${bands.length} instruments: ${bands.map((_, i) => partName(score, i)).join(', ')}.`);
   else if (groups.length > (bands[0]?.inst.staves.length ?? 2)) notes.push(`This file has ${groups.length} tracks for one instrument. They were all put together.`);
-  if (drums) notes.push('Sharp doesn\'t have drums, so those were left out.');
   if (lost) notes.push(`${lost} ${lost === 1 ? 'note' : 'notes'} didn't fit, because Sharp has two voices for each staff.`);
   if (flat.odd.length) notes.push(`Check the rhythm in ${list(flat.odd)}.`);
   if (!done.events.length) notes.push('There were no notes in this file.');

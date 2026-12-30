@@ -1,4 +1,5 @@
 // Turns the note timeline into written notation for one measure.
+import { pieceOf, type Shape } from './drums';
 import { PPQ, SMALLEST, at, clefAt, findTies, noteKey, placedLines, beatLen, endOf, isCompound, layerOf, measureLen, keyShift, staffOf, type Ev, type Clef, type Note, type Score, type Ties, layout, voicesOf } from './model';
 
 export interface Spelled { step: string; alter: number; octave: number }
@@ -8,6 +9,7 @@ export interface Head extends Spelled {
   accidental: string | null; // '#', 'b', 'n', '##', 'bb' when it must be printed
   tieFrom: boolean; // tied from the previous written note
   tieTo: boolean;
+  shape?: Shape; // for drums
   shift: number; // octaves written away from the sound (8va and so on)
 }
 export interface Item {
@@ -25,7 +27,7 @@ export interface Item {
   wholeMeasure?: boolean;
   clef?: Clef; // the clef it is written in
   turn?: boolean; // that clef is new here and is printed before it
-  grace?: { step: string; octave: number; accidental: string | null }[];
+  grace?: { step: string; octave: number; accidental: string | null; shape?: Shape }[];
 }
 
 // --------------------------------------------------------------- spelling ---
@@ -239,11 +241,11 @@ export interface MeasureView {
 export interface Context { ties: Ties; shift: (e: Ev) => number }
 export const OCTAVES: Record<string, number> = { '8va': 1, '15ma': 2, '8vb': -1, '15mb': -2 };
 export function context(s: Score): Context {
-  const oct = placedLines(s).filter((l) => OCTAVES[l.kind]), home = layout(s).map((x) => x.octave);
+  const oct = placedLines(s).filter((l) => OCTAVES[l.kind]), home = layout(s).map((x) => (x.inst.kit ? null : x.octave));
   return {
     ties: findTies(s.events),
     // Guitars, basses and piccolos are written an octave away from where they sound.
-    shift: (e) => { const k = staffOf(e.v), l = oct.find((x) => x.staff === k && e.start >= x.start && e.start < x.end); return (home[k] ?? 0) + (l ? OCTAVES[l.kind] : 0); },
+    shift: (e) => { const k = staffOf(e.v), l = home[k] === null ? undefined : oct.find((x) => x.staff === k && e.start >= x.start && e.start < x.end); return (home[k] ?? 0) + (l ? OCTAVES[l.kind] : 0); },
   };
 }
 
@@ -260,6 +262,15 @@ export function notateMeasure(s: Score, m: number, start: number, evs = s.events
 
   // Spelling and accidentals, per staff, in reading order.
   for (const staff of staves) {
+    const kit = home[staff].inst.kit;
+    if (kit) {
+      const place = (p: number) => { const x = pieceOf(kit, p); return { step: x.at[0], octave: +x.at[1], ...(x.head ? { shape: x.head } : {}) }; };
+      for (const it of voices.flatMap((x, v) => (staffOf(v) === staff ? x : []))) {
+        for (const h of it.heads) Object.assign(h, place(h.p));
+        if (it.first && it.ev!.grace) it.grace = it.ev!.grace.notes.map((p) => ({ ...place(p), accidental: null }));
+      }
+      continue;
+    }
     const state = new Map<string, number>(), { up } = home[staff], own = fifths + keyShift(home[staff], fifths);
     const items = voices.flatMap((x, v) => (staffOf(v) === staff ? x : [])).filter((i) => i.kind === 'note');
     items.sort((a, b) => a.start - b.start);

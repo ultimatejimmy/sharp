@@ -1,4 +1,5 @@
 // Everything the app knows, and everything it can do.
+import { fromKey, nextPiece, pieceOf } from './drums';
 import { type Running, tidyRunning } from './running';
 import * as M from './model';
 import type { Ev, Part, Score, Sel, Staff, VoiceId } from './model';
@@ -382,6 +383,8 @@ class Store implements Host {
   // ----------------------------------------------------------- instruments ---
   /** The staff being written on, and so the instrument being heard. */
   get staff(): Staff { return M.staffInfo(this.score!, M.staffOf(this.voice)); }
+  /** The drums being written for, if any. */
+  get kit() { return this.score ? this.staff.inst.kit : undefined; }
   /** Which staves the next notes go to: one, or the two hands of this instrument. */
   get reach(): [number, number] { const { i, first } = this.staff; return this.hands ? [first, first + 1] : [i, i]; }
   private inReach(v: VoiceId) { const [a, b] = this.reach; return this.hands ? M.staffOf(v) >= a && M.staffOf(v) <= b : v === this.voice; }
@@ -492,12 +495,18 @@ class Store implements Host {
   }
   transpose(d: number) {
     if (!this.score || !this.sel.size) return;
-    const all = [...this.sel].map((k) => +k.slice(k.lastIndexOf(':') + 1));
-    if (Math.min(...all) + d < 21 || Math.max(...all) + d > 108) return;
-    const r = M.mapNotes(this.score, this.sel, ({ flip: _, str: _s, ...n }) => ({ ...n, p: n.p + d }));
-    this.commit(r.score, r.sel);
-    if (this.sel.size === 1) this.blip([...all][0] + d);
+    const s = this.score, to = (n: M.Note, e: Ev) => { const kit = M.kitOf(s, e.v); return kit ? nextPiece(kit, n.p, d) : n.p + d; };
+    if (this.targets.some((e) => e.notes.some((n) => this.sel.has(M.noteKey(e.id, n.p)) && (M.kitOf(s, e.v) ? to(n, e) === pieceOf(M.kitOf(s, e.v)!, n.p).p : n.p + d < 21 || n.p + d > 108)))) return;
+    this.remake(to);
   }
+  /** Turn the selected notes into others, and let a single one be heard. */
+  private remake(to: (n: M.Note, e: Ev) => number) {
+    const r = M.mapNotes(this.score!, this.sel, ({ flip: _, str: _s, ...n }, e) => ({ ...n, p: to(n, e) }));
+    this.commit(r.score, r.sel);
+    if (r.sel.size === 1) this.blip(+[...r.sel][0].split(':').at(-1)!);
+  }
+  /** Make the selected drum hits another drum. */
+  setDrum(p: number) { if (this.score && this.sel.size) this.remake((n, e) => (M.kitOf(this.score!, e.v) ? p : n.p)); }
   private blip(p: number) { this.piano.start(); this.piano.noteOn(p, 70); setTimeout(() => this.piano.noteOff(p), 350); }
   color(c?: string) {
     if (!this.score) return;
@@ -661,6 +670,7 @@ class Store implements Host {
   aTempo() { const t = this.need(); if (t) this.touch(M.patchEvent(this.score!, t[0].id, { aTempo: t[0].aTempo ? undefined : true })); }
   line(kind: M.LineKind) {
     const t = this.need(); if (!t) return;
+    if (['8va', '15ma', '8vb', '15mb'].includes(kind) && t.every((e) => M.kitOf(this.score!, e.v))) return this.say('Drums aren\'t written in octaves, so there is nothing to move.');
     const a = t[0]; let b = t.reduce((x, e) => (M.endOf(e) > M.endOf(x) ? e : x));
     if (kind === 'slur') {
       const own = t.filter((e) => e.v === a.v);
@@ -704,6 +714,7 @@ class Store implements Host {
     const s = this.score; if (!s) return;
     const { staffs, from, to } = this.clefSpan;
     if (!staffs.length) return this.say('Tap a note first, so Sharp knows which staff to change.');
+    if (staffs.every((k) => M.kitOf(s, k * 2))) return this.say('Drums have a clef of their own, which always stays the same.');
     this.touch(staffs.reduce((x, k) => M.setClef(x, k, from, to, c), s));
   }
   hasClef(c: M.Clef) { const { staffs, from } = this.clefSpan; return !!this.score && staffs.length > 0 && staffs.every((k) => M.clefAt(this.score!, k, from) === c); }
@@ -723,7 +734,7 @@ class Store implements Host {
   get chordIdeas(): string[] {
     const s = this.score!, t = this.chordSpot, h = this.here(t), beat = M.beatLen(h.time), len = M.measureLen(h.time), next = s.chords?.find((c) => c.t > t)?.t ?? Infinity;
     const reach = [beat, len / 2, len].map((x) => Math.min(t + x, h.start + len, next));
-    return nameChord(notesAround(s.events, t, reach), h.fifths).map((x) => moveChord(x, this.chordShift));
+    return nameChord(notesAround(s.events.filter((e) => !M.kitOf(s, e.v)), t, reach), h.fifths).map((x) => moveChord(x, this.chordShift));
   }
   /** Returns false when it isn't a chord. Nothing at all takes the symbol away. */
   putChord(typed: string): boolean {
@@ -772,11 +783,13 @@ class Store implements Host {
   }
 
   // --------------------------------------------------------------- playing in ---
+  /** What each key held down on the keyboard is playing: a drum, or just itself. */
+  private keys = new Map<number, number>();
   async connect() {
     this.piano.start();
     await connectMidi({
-      on: (p, v, t) => this.noteOn(p, v, t),
-      off: (p, t) => this.noteOff(p, t),
+      on: (p, v, t) => { const q = this.kit ? fromKey(this.kit, p) : p; this.keys.set(p, q); this.noteOn(q, v, t); },
+      off: (p, t) => { this.noteOff(this.keys.get(p) ?? p, t); this.keys.delete(p); },
       pedal: (d) => this.piano.pedal(d),
       status: (s, name) => {
         const was = this.midi; this.midi = s; this.midiName = name;
@@ -850,6 +863,7 @@ class Store implements Host {
     return last.every((x) => x.length) && r - l > 4 ? (r + l) / 2 : 60;
   }
   private stepOn(p: number, str?: number) {
+    if (this.kit) return this.stepHit(p);
     const s = this.score!, right = this.reach[0] * 2, note: M.Note = str === undefined ? { p } : { p, str };
     const v: VoiceId = !this.hands ? this.voice : p >= this.between(right) ? right : right + 2;
     const c = this.stepChord, id = c?.ids.get(v);
@@ -859,6 +873,14 @@ class Store implements Host {
     if (c) { c.ids.set(v, e.id); this.show(next); return; }
     this.commit(next, new Set());
     this.stepChord = { start: e.start, dur: e.dur, ids: new Map([[v, e.id]]) };
+  }
+  /** A drum joins whatever is played at that moment, and takes nothing away. */
+  private stepHit(p: number) {
+    const s = this.score!, c = this.stepChord, id = c?.ids.get(this.voice);
+    if (id) return this.show(M.addToChord(s, id, [{ p }]));
+    const r = M.layHits(s, this.voice, [{ start: this.cursor, dur: this.dur, notes: [{ p }] }]);
+    this.stepChord = { start: this.cursor, dur: this.dur, ids: new Map([[this.voice, [...r.ids][0]]]) };
+    this.commit(r.score, new Set());
   }
   skip() { this.moveTo(this.cursor + this.dur); }
   private moveTo(t: number) {
@@ -896,6 +918,10 @@ class Store implements Host {
     const click = t.t0 !== null;
     const zero = click ? t.t0! / 1000 : t.notes[0].on;
     const played = t.notes.map((n) => ({ ...n, on: n.on - zero, off: n.off - zero }));
+    if (this.kit) { // how long a drum's key was held says nothing
+      const on = [...new Set(played.map((n) => n.on))].sort((a, b) => a - b), last = on.at(-1)!;
+      for (const n of played) n.off = on.find((x) => x > n.on + 0.05) ?? n.on + Math.min(1, Math.max(0.1, last - (on.findLast((x) => x < last - 0.05) ?? last - 0.4)));
+    }
     const { bpm } = this.here();
     const learned = click ? null : this.learned;
     const base = this.score;
@@ -909,6 +935,16 @@ class Store implements Host {
       num: time.num, den: time.den, startPos: r.at - st[m], bpm: r.bpm, sure: r.sure,
       finest: this.set.finest, triplets: this.set.triplets, click: r.click, length: r.length, hands: r.hands,
     });
+    if (M.kitOf(r.base, r.voice)) { // hits join the beat that is already there, so it can be built up a drum at a time
+      const slots = new Map<number, M.Note[]>();
+      for (const x of r.guess.slots) slots.set(r.at + x.start, [...(slots.get(r.at + x.start) ?? []), ...x.notes.map((n) => ({ p: n.p }))]);
+      const l = M.layHits(r.base, r.voice, [...slots].map(([start, notes]) => ({ start, notes })));
+      r.ids = l.ids;
+      // Go on where the beat would have: as long after the last hit as that came after the one before, but not into the next measure.
+      const last = Math.max(...slots.keys()), ends = M.measureStarts(l.score), bar = ends[M.measureAt(ends, last) + 1];
+      r.guess.length = Math.max(...l.score.events.filter((e) => l.ids.has(e.id)).map(M.endOf), Math.min(r.at + r.guess.length, bar)) - r.at;
+      return l.score;
+    }
     const evs = toEvents(r.guess, r.at, { voice: r.voice, splitHeld: this.set.splitHeld, splitHands: r.hands, beat: M.beatLen(time), pos: r.at - st[m] });
     r.ids = new Set(evs.map((e) => e.id));
     return M.placeEvents(r.base, evs);

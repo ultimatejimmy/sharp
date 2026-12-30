@@ -17,7 +17,7 @@ const KEYS: Record<string, string> = { '-7': 'Cb', '-6': 'Gb', '-5': 'Db', '-4':
 const STEP: Record<string, number> = { C: 0, D: 1, E: 2, F: 3, G: 4, A: 5, B: 6 };
 const diatonic = (h: { octave: number; step: string }) => h.octave * 7 + STEP[h.step];
 /** The middle line of each clef, counted in white keys like diatonic(). */
-const MIDDLE: Record<Clef, number> = { treble: 34, bass: 22, alto: 28 };
+const MIDDLE: Record<Clef, number> = { treble: 34, bass: 22, alto: 28, percussion: 34 };
 /** The little 8 or 15 on the clef of an instrument that sounds away from where it is written. */
 const EIGHT: Record<string, string | undefined> = { '-2': '15mb', '-1': '8vb', '1': '8va', '2': '15ma' };
 const TAB_GAP = 12; // between the lines of the tab
@@ -112,7 +112,7 @@ function evenLines(count: number, need: (m: number, first: boolean) => number, r
   return out;
 }
 const itemKey = (i: Item) => `${i.kind[0]}${i.start},${i.type},${i.dots},${i.tuplet}${i.ratio?.[0] ?? ''}${i.first ? 'f' : ''}${i.first && (i.ev!.marks || i.ev!.dyn || i.ev!.grace || i.ev!.aTempo || i.ev!.lyrics) ? JSON.stringify([i.ev!.marks, i.ev!.dyn, i.ev!.grace, i.grace, i.ev!.aTempo, i.ev!.lyrics]) : ''}${i.wholeMeasure ? 'W' : ''}${i.clef![0]}${i.turn ? '!' : ''}${i.ev?.id ?? ''}` +
-  i.heads.map((h) => `${h.step}${h.alter}${h.octave}${h.accidental ?? ''}${h.color ?? ''}${h.tieFrom ? '<' : ''}${h.tieTo ? '>' : ''}`).join('/');
+  i.heads.map((h) => `${h.shape ?? ''}${h.step}${h.alter}${h.octave}${h.accidental ?? ''}${h.color ?? ''}${h.tieFrom ? '<' : ''}${h.tieTo ? '>' : ''}`).join('/');
 
 /** The staves a line covers, with those of one instrument that are braced together. */
 const bands = (staves: Staff[]) => staves.filter((x) => !x.k).map((x) => staves.filter((q) => q.pi === x.pi));
@@ -181,14 +181,14 @@ class MidClef extends NoteSubGroup {
 
 interface Built { voices: Voice[]; notes: (StemmableNote | StaveNote)[][]; beams: Beam[]; tuplets: Tuplet[]; formatter: Formatter; heads: Head[][][]; starts: number[][] }
 
-function build(view: MeasureView, beat: number, len: number, fifths: number, octaves: number[]): Built {
+function build(view: MeasureView, beat: number, len: number, staves: Staff[]): Built {
   const voices: Voice[] = [], notes: Built['notes'] = [], beams: Beam[] = [], tuplets: Tuplet[] = [], heads: Head[][][] = [];
   view.voices.forEach((items, v) => {
     notes[v] = []; heads[v] = [];
     if (!items.length) return;
     const other = view.voices[v ^ 1].some((i) => i.kind === 'note');
     const two = other && items.some((i) => i.kind === 'note');
-    const stem = layerOf(v) ? -1 : 1;
+    const stem = layerOf(v) ? -1 : 1, fixed = two || !!staves[staffOf(v)].inst.kit; // the stems of drums all go up
     items.forEach((it, i) => {
       const clef = it.clef!;
       const duration = DUR[it.type];
@@ -203,9 +203,11 @@ function build(view: MeasureView, beat: number, len: number, fifths: number, oct
         const hs = [...it.heads].sort((a, b) => diatonic(a) - diatonic(b) || a.p - b.p);
         heads[v][i] = hs;
         n = new StaveNote({
-          keys: hs.map((h) => `${h.step.toLowerCase()}${h.alter > 0 ? '#'.repeat(h.alter) : 'b'.repeat(-h.alter)}/${h.octave}`),
-          duration, dots: it.dots, clef, ...(two ? { stemDirection: stem } : { autoStem: true }),
+          keys: hs.map((h) => `${h.step.toLowerCase()}${h.alter > 0 ? '#'.repeat(h.alter) : 'b'.repeat(-h.alter)}/${h.octave}${h.shape ? '/' + h.shape : ''}`),
+          duration, dots: it.dots, clef, ...(fixed ? { stemDirection: two ? stem : 1 } : { autoStem: true }),
         });
+        // A triangle is only wide enough to meet its stem at the foot.
+        if (hs[0]?.shape === 'TU') (n as StaveNote).getStem()?.setOptions({ stemUpYBaseOffset: 4.5 });
         hs.forEach((h, k) => {
           if (h.accidental) n.addModifier(new Accidental(h.accidental), k);
           if (h.color) (n as StaveNote).setKeyStyle(k, { fillStyle: h.color, strokeStyle: h.color });
@@ -235,7 +237,7 @@ function build(view: MeasureView, beat: number, len: number, fifths: number, oct
     let run: StemmableNote[] = [], cur = '', turned = false;
     const flush = () => {
       if (run.length > 1) {
-        const b = new Beam(run, !two);
+        const b = new Beam(run, !fixed);
         // Either side of a new clef the notes sit at unrelated heights; a level beam reads better than a steep one.
         b.renderOptions.maxSlope = 0.13; b.renderOptions.minSlope = -0.13;
         if (turned) b.renderOptions.flatBeams = true;
@@ -252,7 +254,7 @@ function build(view: MeasureView, beat: number, len: number, fifths: number, oct
     });
     flush();
     // Clefs before grace notes: they are drawn in this order, and the clef moves the grace notes along.
-    items.forEach((it, i) => { if (it.turn) notes[v][i].addModifier(new MidClef([new ClefNote(it.clef!, 'small', EIGHT[octaves[staffOf(v)]])]), 0); });
+    items.forEach((it, i) => { if (it.turn) notes[v][i].addModifier(new MidClef([new ClefNote(it.clef!, 'small', EIGHT[staves[staffOf(v)].eight])]), 0); });
     // Marks go on last, once beams have settled which way the stems point.
     items.forEach((it, i) => {
       if (!it.first || it.kind !== 'note') return;
@@ -270,7 +272,7 @@ function build(view: MeasureView, beat: number, len: number, fifths: number, oct
       }
       if (grace?.notes.length) {
         const g = new GraceNoteGroup(it.grace!.map((x) => {
-          const q = new GraceNote({ keys: [`${x.step.toLowerCase()}/${x.octave}`], duration: grace.notes.length > 1 ? '16' : '8', slash: grace.slash, clef: it.clef! });
+          const q = new GraceNote({ keys: [`${x.step.toLowerCase()}/${x.octave}${x.shape ? '/' + x.shape : ''}`], duration: grace.notes.length > 1 ? '16' : '8', slash: grace.slash, clef: it.clef! });
           if (x.accidental) q.addModifier(new Accidental(x.accidental), 0);
           return q;
         }), false);
@@ -284,7 +286,7 @@ function build(view: MeasureView, beat: number, len: number, fifths: number, oct
     voices.push(voice);
   });
   const formatter = new Formatter();
-  for (const staff of octaves.keys()) {
+  for (const staff of staves.keys()) {
     const vs = voices.filter((x) => (x as Voice & { staff: number }).staff === staff);
     if (vs.length) formatter.joinVoices(vs);
   }
@@ -449,7 +451,7 @@ export class ScoreView {
     }
     const memo: Remembered[] = [], ctx = context(s), plain = !ctx.ties.out.size && !(s.lines ?? []).some((l) => OCTAVES[l.kind]);
     this.lines = placedLines(s); this.sung = sung(s); this.verses = verses(s);
-    const staves = layout(s), octaves = staves.map((x) => x.eight), tab = fingering(s), parts = partsOf(s);
+    const staves = layout(s), tab = fingering(s), parts = partsOf(s);
     const looks = (page ? 'page' : '') + staves.map((x) => x.inst.id + x.k + (x.part.tab ? 't' : '') + (x.up ? 'w' : '')).join() + parts.map((_, i) => partName(s, i)).join();
     if (looks !== this.looks) { this.looks = looks; this.memo = []; this.cache.clear(); this.widths.clear(); this.tights.clear(); }
     const clefSig = (a: number, b: number) => (!s.clefs ? '' : staves.map((x) => clefAt(s, x.i, a)).join('') + s.clefs.filter((c) => c.t > a && c.t <= b).map((c) => c.t - a + c.clef + c.staff));
@@ -465,7 +467,7 @@ export class ScoreView {
       const key = view.voices.map((x) => x.map(itemKey).join(' ')).join('|') + `@${time.num}/${time.den}/${fifths}/${view.clefs}/${view.ends}` + chords.map((c) => `~${c.t}${c.name}`).join('');
       let min = this.widths.get(key);
       if (min === undefined) {
-        const b = build(view, beatLen(time), st[m + 1] - st[m], fifths, octaves);
+        const b = build(view, beatLen(time), st[m + 1] - st[m], staves);
         min = Math.max(104, b.formatter.preCalculateMinTotalWidth(b.voices) * 1.15 + 24);
         // That is roomy. A measure that fills a line on its own can go closer before it has to shrink.
         if (page) { b.formatter.format(b.voices, min); min = Math.max(view.voices.some((x) => x.some((i) => i.kind === 'note')) ? 124 : 96, Math.min(b.formatter.getMinTotalWidth() * 1.55 + 30, b.formatter.getMinTotalWidth() * 1.13 + 96)); }
@@ -487,7 +489,7 @@ export class ScoreView {
 
     const lines: { from: number; to: number }[] = [];
     const head = (m: number, first: boolean) => {
-      const k0 = at(s.keys, m).fifths, fifths = Math.max(...staves.map((x) => Math.abs(k0 + keyShift(x, k0))));
+      const k0 = at(s.keys, m).fifths, fifths = Math.max(...staves.map((x) => (x.inst.kit ? 0 : Math.abs(k0 + keyShift(x, k0)))));
       return (first ? 42 + fifths * 10 : s.keys.some((k) => k.m === m) ? 14 + fifths * 10 : 0) + (s.times.some((t) => t.m === m) ? 28 : 0) + (s.signs?.some((x) => x.m === m && /^repeat/.test(x.kind)) ? 20 : 0) + (staves.some((x) => endClef(prep, m, x.i)) ? 24 : 0);
     };
     const room = (m: number) => width - 34 - nameRoom(s, m === 0, page);
@@ -573,7 +575,7 @@ export class ScoreView {
     const hi = staves.map(() => 0), lo = staves.map(() => 0), dyn = staves.map((x) => line(x.i, 'cresc', 'dim'));
     let words = line(null, 'rit', 'accel');
     for (let m = from; m < to; m++) prep[m].view.voices.forEach((x, v, all) => {
-      const split = all[v ^ 1].some((i) => i.kind === 'note'), k = staffOf(v);
+      const k = staffOf(v), split = all[v ^ 1].some((i) => i.kind === 'note') || (!!staves[k].inst.kit && !layerOf(v));
       // Beams: stems grow to reach past the farthest note of the group, so mixed groups stand tall.
       const beat = (i: Item) => Math.floor(i.start / 480), reach = (i: Item): number => {
         const g = x.filter((q) => q.kind === 'note' && q.type <= 240 && beat(q) === beat(i)).map((q) => q.heads.map((h) => diatonic(h) - MIDDLE[q.clef!]));
@@ -674,7 +676,7 @@ export class ScoreView {
         const next = endClef(prep, m, k);
         if (next) { stave.addEndClef(next, 'small', EIGHT[octaves[k]]); tail = 24; }
         const changed = s.keys.findIndex((q) => q.m === m), own = (f: number) => KEYS[f + keyShift(staves[k], f)];
-        if (i === 0 || changed >= 0) stave.addKeySignature(own(fifths), changed > 0 ? own(s.keys[changed - 1].fifths) : undefined);
+        if ((i === 0 || changed >= 0) && !staves[k].inst.kit) stave.addKeySignature(own(fifths), changed > 0 ? own(s.keys[changed - 1].fifths) : undefined); // drums have no key
         if (s.times.some((t) => t.m === m)) stave.addTimeSignature(`${time.num}/${time.den}`);
         const sign = (kind: string) => signs.some((x) => x.kind === kind && x.m === m);
         if (sign('repeatStart')) { stave.setBegBarType(Barline.type.REPEAT_BEGIN); (stave.getModifiers()[0] as Barline).setWidth(10); }
@@ -713,7 +715,7 @@ export class ScoreView {
         ctx.fillText(String(m + 1), page ? x : x + 2, rows[0].y - 17); ctx.restore();
       }
 
-      const b = build(prep[m].view, beatLen(time), starts[m + 1] - starts[m], fifths, octaves);
+      const b = build(prep[m].view, beatLen(time), starts[m + 1] - starts[m], staves);
       builts.push(b);
       const nx = staffs[0].getNoteStartX();
       spread(b, Math.max(30, x + w - nx - 14 - tail), cuesOf(prep[m].view, this.chordsIn(s, starts[m], starts[m + 1])));
