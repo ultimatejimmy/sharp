@@ -22,7 +22,7 @@ export function seat(list: Loose[]): { events: Ev[]; lost: number; as: Map<strin
     const free = seats.find((v) => !clash(lanes[v], e).hit);
     if (free !== undefined) { lanes[free].splice(clash(lanes[free], e).i, 0, { ...e, v: free }); continue; }
     const same = seats.map((v) => clash(lanes[v], e).hit!).find((h) => h.start === e.start && h.dur === e.dur);
-    if (same) { same.notes = mergeNotes(same.notes, e.notes); as.set(e.id, same.id); }
+    if (same) { same.lyrics ??= e.lyrics; if (!same.lyrics) delete same.lyrics; same.notes = mergeNotes(same.notes, e.notes); as.set(e.id, same.id); }
     else lost += e.notes.length;
   }
   return { events: lanes.flat().sort((a, b) => a.start - b.start || a.v - b.v), lost, as };
@@ -77,7 +77,7 @@ export function joinTies(s: Score): Score {
     for (;;) {
       const a = live.get(id); if (!a) break;
       const b = live.get(next.get(a.v + '/' + endOf(a)) ?? '');
-      if (!b || b === a || b.marks || b.dyn || b.grace || b.aTempo || !a.duplet !== !b.duplet || a.notes.length !== b.notes.length || !a.notes.every((n, i) => n.tie && n.p === b.notes[i].p)) break;
+      if (!b || b === a || b.marks || b.dyn || b.grace || b.aTempo || b.lyrics || !a.duplet !== !b.duplet || a.notes.length !== b.notes.length || !a.notes.every((n, i) => n.tie && n.p === b.notes[i].p)) break;
       const one: Ev = { ...a, dur: a.dur + b.dur, notes: a.notes.map(({ tie: _, ...n }, i) => (b.notes[i].tie ? { ...n, tie: true } : n)) };
       const from = measureAt(st, a.start), to = measureAt(st, endOf(b) - 1), old = byM.slice(from, to + 1);
       const ms = old.map((_, i) => from + i), before = ms.map(looks);

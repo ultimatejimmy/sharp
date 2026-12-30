@@ -88,7 +88,7 @@ export function fromMidi(data: Uint8Array, name = ''): Imported {
     if (full) [...b.from].sort((x, y) => mean(y) - mean(x)).forEach((g, k) => { for (const h of mine) if (h.from === g) staffFor.set(h, base + k); });
     else { const l = byHand(mine); for (const h of mine) staffFor.set(h, base + +(l.has(h))); }
     const count = full ? n : 2;
-    parts.push({ inst: b.inst.id, ...(count === n ? {} : { staves: count }), ...(b.name && b.name.toLowerCase() !== b.inst.name.toLowerCase() && bands.length > 1 ? { name: b.name } : {}) });
+    parts.push({ inst: b.inst.id, ...(b.inst.reads ? { transposed: true } : {}), ...(count === n ? {} : { staves: count }), ...(b.name && b.name.toLowerCase() !== b.inst.name.toLowerCase() && bands.length > 1 ? { name: b.name } : {}) });
     base += count;
   }
   if (parts.length) { score.parts = newScore({ parts }).parts; score.clefs = tidyClefs([], score); }

@@ -1,9 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ArrowDownUp, Download, Ellipsis, FileInput, FolderOpen, ListMusic, Plus, Search, Settings, Star, X } from 'lucide-preact';
-import { partName, partsOf, tidyHead, type Score } from '../model';
+import { freshPart, partName, partsOf, tidyHead, type Score } from '../model';
 import { allTags, finds, fold, hasTag, minutes, seconds, shelf, sorted, SORTS, type SortKey } from '../library';
 import { InstrumentOptions } from './Instruments';
-import { instrument } from '../instruments';
 import { ACCOUNTS, store } from '../store';
 import { AccountButton, AccountSheet, status } from './Account';
 import { Playlists } from './Playlists';
@@ -104,7 +103,7 @@ function NewScore({ onClose }: { onClose: () => void }) {
     e.preventDefault();
     const [num, den] = time.split('/').map(Number);
     void store.connect();
-    store.create({ title: title.trim() || 'Untitled', composer: composer.trim(), head: tidyHead({ arranger }), num, den, fifths, bpm, parts: [{ inst, ...(instrument(inst).strings ? { tab: true } : {}) }] });
+    store.create({ title: title.trim() || 'Untitled', composer: composer.trim(), head: tidyHead({ arranger }), num, den, fifths, bpm, parts: [freshPart(inst)] });
   };
   return (
     <Sheet title="New arrangement" onClose={onClose}>

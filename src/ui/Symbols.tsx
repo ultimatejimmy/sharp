@@ -1,6 +1,9 @@
 import type { ComponentChildren } from 'preact';
-import { X } from 'lucide-preact';
-import { DYNS, partName, partsOf, staffInfo, type Dyn, type LineKind, type Mark, type SignKind } from '../model';
+import { useState } from 'preact/hooks';
+import { ChevronLeft, ChevronRight, X } from 'lucide-preact';
+import { showChord } from '../chords';
+import { VERSES } from '../lyrics';
+import { DYNS, beatLen, partName, partsOf, staffInfo, type Dyn, type LineKind, type Mark, type SignKind } from '../model';
 import { DYN_GLYPH } from '../render';
 import { ofMeasure, type Tab } from '../store';
 import { keysFor, Pick, Switch, TempoField, timesFor, useStore } from './parts';
@@ -29,8 +32,41 @@ const Sym = ({ on, go, name, music, children, label }: { on?: boolean; go: () =>
   <button class="sym" aria-label={label ?? name} title={label ?? name} aria-pressed={!!on} onClick={go}><b class={music ? 'm' + (children === '\uE050' ? ' gclef' : children === '\uE047' || children === '\uE048' ? ' low' : ' big') : ''}>{typeof children === 'string' && children in BARS ? <Bars of={children} /> : children}</b><small>{name}</small></button>
 );
 
+/** Which beat a chord symbol goes on, like 3 or 2½. */
+const beatName = (s: ReturnType<typeof useStore>) => { const h = s.here(s.chordSpot), b = (s.chordSpot - h.start) / beatLen(h.time), whole = Math.floor(b), f = b - whole; return `${whole + 1}${Math.abs(f - 0.5) < 0.01 ? '½' : f > 0.01 ? '+' : ''}`; };
 const MEASURE: [Tab, string][] = [['key', 'Key'], ['time', 'Time'], ['tempo', 'Tempo'], ['measure', 'Measure']];
-const SYMBOLS: [Tab, string][] = [['marks', 'Marks'], ['dynamics', 'Dynamics'], ['lines', 'Lines'], ['repeats', 'Repeats'], ['clefs', 'Clefs']];
+const SYMBOLS: [Tab, string][] = [['marks', 'Marks'], ['dynamics', 'Dynamics'], ['lines', 'Lines'], ['repeats', 'Repeats'], ['clefs', 'Clefs'], ['chords', 'Chords'], ['lyrics', 'Lyrics']];
+
+/** Chord symbols, one beat at a time. */
+function Chords() {
+  const s = useStore(), now = s.chordHere, spot = s.chordSpot, [draft, setDraft] = useState<{ at: number; text: string } | null>(null), [bad, setBad] = useState(false);
+  const text = draft?.at === spot ? draft.text : now, ideas = s.chordIdeas;
+  /** Keep what was typed. Something that isn't a chord stays in the box. */
+  const keep = () => { if (draft?.at !== spot) return true; const ok = s.putChord(draft.text); setBad(!ok); if (ok) setDraft(null); return ok; };
+  const go = (by: 1 | -1) => { if (keep()) s.chordStep(by); };
+  return (
+    <form class="line" onSubmit={(e) => { e.preventDefault(); go(1); }}>
+      <button type="button" class="icon" aria-label="Beat before" title="Beat before" onClick={() => go(-1)}><ChevronLeft /></button>
+      <input class="chordbox" aria-label="Chord" placeholder="Chord" maxLength={20} autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck={false} enterkeyhint="next" value={text} onInput={(e) => { setBad(false); setDraft({ at: spot, text: e.currentTarget.value }); }} onBlur={keep} />
+      <button class="icon" aria-label="Next beat" title="Next beat"><ChevronRight /></button>
+      {ideas.length > 0 && <span class="soft">Sounds like</span>}
+      {ideas.map((x) => <button type="button" key={x} class="btn" aria-pressed={x === now} onClick={() => { setDraft(null); setBad(false); s.putChord(x === now ? '' : x); }}>{showChord(x)}</button>)}
+      {bad ? <span class="warn" role="alert">Sharp doesn’t know that chord. Try Am7, Bb or D/F#.</span> : !ideas.length && <span class="soft">Type a chord like Am7, Bb or D/F#.</span>}
+    </form>
+  );
+}
+/** The words of one voice, typed in one go and spread over its notes. */
+function Lyrics() {
+  const s = useStore(), { v, from } = s.lyricSpot, at = `${s.score!.id} ${v} ${from} ${s.verse}`, [draft, setDraft] = useState<{ at: string; text: string; over: number } | null>(null), mine = draft?.at === at ? draft : null;
+  return (
+    <div class="line words">
+      <label class="field">Verse<select value={s.verse} onChange={(e) => s.setVerse(+e.currentTarget.value)}>{Array.from({ length: VERSES }, (_, i) => <option key={i} value={i}>{i + 1}</option>)}</select></label>
+      <textarea aria-label="Lyrics" rows={2} maxLength={5000} placeholder="A-ma-zing grace, how sweet the sound" autocapitalize="off" value={mine?.text ?? s.lyrics}
+        onInput={(e) => { const text = e.currentTarget.value; setDraft({ at, text, over: s.setLyrics(text) }); }} onBlur={() => { setDraft(null); s.doneTyping(); }} />
+      <span class="soft">{mine?.over ? <strong>{mine.over === 1 ? 'The last syllable has' : `The last ${mine.over} syllables have`} no note yet.</strong> : <>A hyphen splits a word between notes. <b>_</b> holds it over one more note, <b>*</b> skips a note.</>}</span>
+    </div>
+  );
+}
 
 /** Everything that goes on the page besides notes. It lies over the bottom of the music. */
 export function Panel({ tab }: { tab: Tab }) {
@@ -50,8 +86,8 @@ export function Panel({ tab }: { tab: Tab }) {
       <div class="line tabs">
         <Pick label="Key, time, tempo and measures" value={tab} set={(t) => s.openTab(t)} options={MEASURE} />
         <Pick label="Kind of symbol" value={tab} set={(t) => s.openTab(t)} options={SYMBOLS} />
-        <span class="soft">{tab === 'measure' ? 'Tap the music to choose another measure.' : ofMeasure(tab) ? (m ? `From measure ${m + 1} on. Tap the music to choose another.` : 'From the start. Tap the music to choose another measure.') : tab === 'clefs' ? clefHint : tab === 'repeats' ? `Goes on ${from === to ? `measure ${from + 1}` : `measures ${from + 1} to ${to + 1}`}. Tap the music to choose another.` : s.sel.size ? 'Goes on the selected notes. Tap again to remove.' : 'Goes on the last note. Tap a note to choose another.'}</span>
-        {!ofMeasure(tab) && tab !== 'clefs' && <button class="btn" onClick={() => s.clearSymbols()}>Clear symbols</button>}
+        <span class="soft">{tab === 'measure' ? 'Tap the music to choose another measure.' : ofMeasure(tab) ? (m ? `From measure ${m + 1} on. Tap the music to choose another.` : 'From the start. Tap the music to choose another measure.') : tab === 'clefs' ? clefHint : tab === 'chords' ? `At measure ${s.here(s.chordSpot).m + 1}, beat ${beatName(s)}. Tap the music to choose another place.` : tab === 'lyrics' ? (s.sel.size ? 'From the selected note on.' : 'For the whole line of music. Tap a note to start from there.') : tab === 'repeats' ? `Goes on ${from === to ? `measure ${from + 1}` : `measures ${from + 1} to ${to + 1}`}. Tap the music to choose another.` : s.sel.size ? 'Goes on the selected notes. Tap again to remove.' : 'Goes on the last note. Tap a note to choose another.'}</span>
+        {!ofMeasure(tab) && !['clefs', 'chords', 'lyrics'].includes(tab) && <button class="btn" onClick={() => s.clearSymbols()}>Clear symbols</button>}
         <button class="icon plain shut" aria-label="Close" onClick={() => s.openTab(null)}><X /></button>
       </div>
       {tab === 'key' && <div class="options wide" role="group" aria-label="Key">
@@ -99,6 +135,8 @@ export function Panel({ tab }: { tab: Tab }) {
         <Sym music on={s.hasClef('bass')} go={() => s.clef('bass')} name="Bass clef">{'\uE062'}</Sym>
         <Sym music on={s.hasClef('alto')} go={() => s.clef('alto')} name="Alto clef">{'\uE05C'}</Sym>
       </div>}
+      {tab === 'chords' && <Chords />}
+      {tab === 'lyrics' && <Lyrics />}
       {tab === 'repeats' && <div class="syms">
         {SIGN.map(([k, g, name, music, n]) => <Sym key={k + (n ?? '')} music={music} on={s.hasSign(k, n)} go={() => s.sign(k, n)} name={name} label={/^al /.test(name) ? `${g} ${name}` : undefined}>{g}</Sym>)}
       </div>}

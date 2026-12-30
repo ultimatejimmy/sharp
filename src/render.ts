@@ -1,8 +1,10 @@
 // Draws the score. Each line of music is its own SVG, cached by content, so an
 // edit only redraws the line it is on - that keeps a tablet responsive.
 import { VexFlow, Accidental, Articulation, Barline, Beam, ClefNote, Dot, Formatter, GhostNote, GraceNote, GraceNoteGroup, Modifier, NoteSubGroup, Ornament, Renderer, type RenderContext, Stave, StaveConnector, StaveNote, StaveTie, Tuplet, Voice, type StemmableNote } from 'vexflow/core';
+import { moveChord, showChord } from './chords';
+import { sung, verses, type Sung } from './lyrics';
 import { fingering, type Place } from './tab';
-import { at, beatLen, clefAt, endOf, layerOf, layout, measureAt, measureStarts, noteKey, partName, partsOf, placedLines, staffOf, stringsOf, type Staff, type Clef, type Dyn, type Ev, type Mark, type Placed, type Score, type VoiceId } from './model';
+import { at, beatLen, clefAt, endOf, keyShift, layerOf, layout, measureAt, measureStarts, noteKey, partName, partsOf, placedLines, staffOf, stringsOf, type Staff, type Clef, type Dyn, type Ev, type Mark, type Placed, type Score, type VoiceId } from './model';
 import { JUMPS } from './export/musicxml';
 import { OCTAVES, context, notateMeasure, type Head, type Item, type MeasureView } from './notate';
 
@@ -37,14 +39,57 @@ interface RowBox { y: number; end: number }
 /** A stretch of tab line left open for a fret number. */
 interface Gap { k: number; string: number; a: number; b: number }
 interface Prepared { view: MeasureView; key: string; min: number }
+/** Text that needs room beside its note: how far it reaches to each side. row: texts in one row must not touch. */
+interface Cue { row: string; t: number; l: number; r: number }
 interface Remembered { evs: Ev[]; start: number; num: number; den: number; fifths: number; rests: boolean; sig: string; out: Prepared }
 
+const WORDS = 12.5, CHORD = 15; // sizes of the lyrics and the chord symbols
+const pens = new Map<string, number>(); let pen: CanvasRenderingContext2D | null = null;
+/** How wide a text comes out, before anything is drawn. The drawing library counts in points, so this does too. */
+function textWidth(t: string, size: number): number {
+  const k = size + t; let w = pens.get(k);
+  if (w === undefined) { pen ??= document.createElement('canvas').getContext('2d')!; pen.font = `${size}pt Edwin, serif`; if (pens.size > 5000) pens.clear(); pens.set(k, (w = pen.measureText(t).width)); }
+  return w;
+}
+/** The words and chord symbols of one measure. */
+function cuesOf(view: MeasureView, chords: { t: number; name: string }[]): Cue[] {
+  const out: Cue[] = chords.map((c) => ({ row: 'chord', t: c.t, l: 0, r: textWidth(showChord(c.name), CHORD) + 4 }));
+  view.voices.forEach((items, v) => items.forEach((it) => { if (it.kind === 'note' && it.first) it.ev!.lyrics?.forEach((w, n) => {
+    if (!w || w === '_') return;
+    const half = textWidth(w.replace(/(.)-$/, '$1'), WORDS) / 2; out.push({ row: `${v}.${n}`, t: it.start, l: half - 6, r: half + 6 + (w.endsWith('-') ? 9 : 2) });
+  }); }));
+  return out.sort((a, b) => a.t - b.t);
+}
+/** Move notes apart until the texts under and over them have room. Returns how much too little room there was. */
+function part(b: Built, cues: Cue[], room: number): number {
+  const { list, map } = b.formatter.getTickContexts()!, all = list.map((t) => map[t]), was = all.map((c) => c.getX()), last = all.length - 1;
+  const at = new Map<number, number>(); // which column each moment is in
+  b.notes.forEach((ns, v) => ns.forEach((n, i) => at.set(b.starts[v][i], all.indexOf(n.getTickContext()))));
+  const slots = [...at].sort((p, q) => p[0] - q[0]), mine = cues.map((c) => ({ ...c, i: (slots.findLast(([t]) => t <= c.t) ?? slots[0])[1] }));
+  // A chord symbol between two notes hangs on the note before it, and the next note only has to clear what is left.
+  const gap = was.map((x, i) => { if (!i) return 0; const p = all[i - 1].getMetrics(), q = all[i].getMetrics(); return Math.min(x - was[i - 1], p.notePx + p.totalRightPx + q.totalLeftPx + 5); });
+  const x = [...was], pairs: { i: number; j: number; need: number }[] = [], ends = new Map<string, (typeof mine)[number]>();
+  for (const c of mine) { const p = ends.get(c.row); if (p && p.i < c.i) pairs.push({ i: p.i, j: c.i, need: p.r + c.l + 5 }); ends.set(c.row, c); }
+  for (const c of mine) if (c.i === 0) x[0] = Math.max(x[0], c.l - 20);
+  for (let j = 1; j <= last; j++) { x[j] = Math.max(x[j], x[j - 1] + gap[j]); for (const p of pairs) if (p.j === j) x[j] = Math.max(x[j], x[p.i] + p.need); }
+  const m = all[last].getMetrics(), limit = all.map(() => Infinity); limit[last] = Math.max(room - m.notePx - m.totalRightPx - 4, was[last]);
+  for (const c of ends.values()) limit[c.i] = Math.min(limit[c.i], room - 2 - c.r); // the library starts its notes 12 in
+  const over = Math.max(0, ...x.map((v, i) => v - limit[i]));
+  if (over > 0) for (let i = last; i >= 0; i--) {
+    x[i] = Math.min(x[i], limit[i], ...(i < last ? [x[i + 1] - gap[i + 1]] : []), ...pairs.filter((p) => p.i === i).map((p) => x[p.j] - p.need));
+    x[i] = Math.max(x[i], Math.min(was[0], x[i] + over));
+  }
+  x.forEach((v, i) => { if (v !== was[i]) all[i].setX(v); });
+  return over;
+}
+
 /** Space the notes over the room there is. The library can overshoot by half in crowded measures, so pull those back in. */
-function spread(b: Built, room: number) {
+function spread(b: Built, room: number, cues: Cue[] = []) {
   b.formatter.format(b.voices, room);
   const { list, map } = b.formatter.getTickContexts()!, all = list.map((t) => map[t]), first = all[0].getX(), last = all[all.length - 1];
   const most = room - last.getMetrics().notePx - last.getMetrics().totalRightPx - 4;
   if (all.length > 1 && last.getX() > most && most > first) { const f = (most - first) / (last.getX() - first); for (const c of all) c.setX(first + (c.getX() - first) * f); }
+  if (cues.length) part(b, cues, room);
 }
 /** How far below its easy width a printed line may be squeezed. */
 const SQUEEZE = 0.86;
@@ -66,7 +111,7 @@ function evenLines(count: number, need: (m: number, first: boolean) => number, r
   for (let to = count; to > 0; to = prev[to]) out.unshift({ from: prev[to], to });
   return out;
 }
-const itemKey = (i: Item) => `${i.kind[0]}${i.start},${i.type},${i.dots},${i.tuplet}${i.ratio?.[0] ?? ''}${i.first ? 'f' : ''}${i.first && (i.ev!.marks || i.ev!.dyn || i.ev!.grace || i.ev!.aTempo) ? JSON.stringify([i.ev!.marks, i.ev!.dyn, i.ev!.grace, i.grace, i.ev!.aTempo]) : ''}${i.wholeMeasure ? 'W' : ''}${i.clef![0]}${i.turn ? '!' : ''}${i.ev?.id ?? ''}` +
+const itemKey = (i: Item) => `${i.kind[0]}${i.start},${i.type},${i.dots},${i.tuplet}${i.ratio?.[0] ?? ''}${i.first ? 'f' : ''}${i.first && (i.ev!.marks || i.ev!.dyn || i.ev!.grace || i.ev!.aTempo || i.ev!.lyrics) ? JSON.stringify([i.ev!.marks, i.ev!.dyn, i.ev!.grace, i.grace, i.ev!.aTempo, i.ev!.lyrics]) : ''}${i.wholeMeasure ? 'W' : ''}${i.clef![0]}${i.turn ? '!' : ''}${i.ev?.id ?? ''}` +
   i.heads.map((h) => `${h.step}${h.alter}${h.octave}${h.accidental ?? ''}${h.color ?? ''}${h.tieFrom ? '<' : ''}${h.tieTo ? '>' : ''}`).join('/');
 
 /** The staves a line covers, with those of one instrument that are braced together. */
@@ -134,7 +179,7 @@ class MidClef extends NoteSubGroup {
   }
 }
 
-interface Built { voices: Voice[]; notes: (StemmableNote | StaveNote)[][]; beams: Beam[]; tuplets: Tuplet[]; formatter: Formatter; heads: Head[][][] }
+interface Built { voices: Voice[]; notes: (StemmableNote | StaveNote)[][]; beams: Beam[]; tuplets: Tuplet[]; formatter: Formatter; heads: Head[][][]; starts: number[][] }
 
 function build(view: MeasureView, beat: number, len: number, fifths: number, octaves: number[]): Built {
   const voices: Voice[] = [], notes: Built['notes'] = [], beams: Beam[] = [], tuplets: Tuplet[] = [], heads: Head[][][] = [];
@@ -243,12 +288,12 @@ function build(view: MeasureView, beat: number, len: number, fifths: number, oct
     const vs = voices.filter((x) => (x as Voice & { staff: number }).staff === staff);
     if (vs.length) formatter.joinVoices(vs);
   }
-  return { voices, notes, beams, tuplets, formatter, heads };
+  return { voices, notes, beams, tuplets, formatter, heads, starts: view.voices.map((x) => x.map((i) => i.start)) };
 }
 
 interface Spot { x: number; top: number; bottom: number; headTop: number; headBottom: number; up: boolean; roomAbove: number; roomBelow: number; v: number; ev: Ev }
 interface Layout {
-  lines: Placed[]; signs: NonNullable<Score['signs']>; boxes: MeasureBox[]; spots: Map<string, Spot>;
+  lines: Placed[]; sung: Sung[]; chords: { t: number; name: string }[]; signs: NonNullable<Score['signs']>; boxes: MeasureBox[]; spots: Map<string, Spot>;
   up: (staff: number, row: string) => number; down: (staff: number, row: string) => number; low: (staff: number) => number;
   t0: number; t1: number; from: number; to: number; xAt: (tick: number) => number;
 }
@@ -304,6 +349,21 @@ function drawSymbols(ctx: RenderContext, o: Layout) {
       if (x2 > x1 + w + 6) stroke([[x1 + w + 4, ly], [x2, ly]], true);
       if (closes) stroke([[x2, ly], [x2, ly + (high ? 9 : -9)]]);
     }
+  }
+
+  // Chord symbols start where their note does.
+  o.chords.forEach((c) => { font('Edwin, serif', CHORD); ctx.fillText(showChord(c.name), o.xAt(c.t) - 6, o.up(0, 'chord')); });
+  // Words stand centred under their notes, joined by hyphens inside a word and by a line where the last syllable is held.
+  for (const w of o.sung) {
+    const a = o.spots.get(w.id), y = o.down(staffOf(w.v), `${w.v}.${w.n}`), half = textWidth(w.text, WORDS) / 2; font('Edwin, serif', WORDS);
+    if (a) ctx.fillText(w.text, a.x - half, y);
+    if (!w.join) continue;
+    if (!w.until) { if (a) ctx.fillText('-', a.x + half, y); continue; } // the word has not been finished yet
+    const from = a ? a.x + half : left - 4, b = w.until && w.to < o.t1 ? o.spots.get(w.until) : undefined;
+    if (w.join === '_') { const to = b ? b.x + 6 : right; if (to > from + 6) stroke([[from + 3, y + 1], [to, y + 1]]); continue; }
+    const next = b?.ev.lyrics?.[w.n] ?? '', to = b ? b.x - textWidth(next.replace(/(.)-$/, '$1'), WORDS) / 2 : right, room = to - from, wide = textWidth('-', WORDS), count = Math.max(1, Math.round(room / 80));
+    font('Edwin, serif', WORDS);
+    if (room > wide + 1) for (let i = 0; i < count; i++) ctx.fillText('-', from + (room * (i + 0.5)) / count - wide / 2, y);
   }
 
   for (const g of o.signs) {
@@ -370,6 +430,8 @@ export class ScoreView {
   private memo: Remembered[] = [];
   private looks = ''; // the instruments the caches were made for
   private lines: Placed[] = [];
+  private sung: Sung[] = [];
+  private verses: { v: VoiceId; n: number }[] = [];
   private page = false; // laid out for paper: closer together than on a screen, where fingers need room
   private timer = 0;
   /** onDrawn runs when lines that were waiting have been filled in. */
@@ -386,21 +448,21 @@ export class ScoreView {
       for (let m = measureAt(st, e.start); m < s.measures && st[m] < endOf(e); m++) buckets[m].push(e);
     }
     const memo: Remembered[] = [], ctx = context(s), plain = !ctx.ties.out.size && !(s.lines ?? []).some((l) => OCTAVES[l.kind]);
-    this.lines = placedLines(s);
-    const staves = layout(s), octaves = staves.map((x) => x.octave), tab = fingering(s), parts = partsOf(s);
-    const looks = (page ? 'page' : '') + staves.map((x) => x.inst.id + x.k + (x.part.tab ? 't' : '')).join() + parts.map((_, i) => partName(s, i)).join();
+    this.lines = placedLines(s); this.sung = sung(s); this.verses = verses(s);
+    const staves = layout(s), octaves = staves.map((x) => x.eight), tab = fingering(s), parts = partsOf(s);
+    const looks = (page ? 'page' : '') + staves.map((x) => x.inst.id + x.k + (x.part.tab ? 't' : '') + (x.up ? 'w' : '')).join() + parts.map((_, i) => partName(s, i)).join();
     if (looks !== this.looks) { this.looks = looks; this.memo = []; this.cache.clear(); this.widths.clear(); this.tights.clear(); }
     const clefSig = (a: number, b: number) => (!s.clefs ? '' : staves.map((x) => clefAt(s, x.i, a)).join('') + s.clefs.filter((c) => c.t > a && c.t <= b).map((c) => c.t - a + c.clef + c.staff));
     const prep: Prepared[] = buckets.map((evs, m) => {
       const time = at(s.times, m), fifths = at(s.keys, m).fifths, rests = !!s.showAllRests, start = st[m];
-      const old = this.memo[m];
+      const old = this.memo[m], chords = this.chordsIn(s, start, st[m + 1]);
       // Ties and octave lines depend on notes in other measures too.
-      const sig = clefSig(start, st[m + 1]) + (plain ? '' : evs.map((e) => ctx.shift(e) + e.notes.map((n) => (ctx.ties.out.has(noteKey(e.id, n.p)) ? 'o' : '') + (ctx.ties.into.has(noteKey(e.id, n.p)) ? 'i' : '')).join()).join(';'));
+      const sig = chords.map((c) => c.t + c.name).join() + clefSig(start, st[m + 1]) + (plain ? '' : evs.map((e) => ctx.shift(e) + e.notes.map((n) => (ctx.ties.out.has(noteKey(e.id, n.p)) ? 'o' : '') + (ctx.ties.into.has(noteKey(e.id, n.p)) ? 'i' : '')).join()).join(';'));
       // Notes are never changed in place, so the same objects mean the same music.
       if (old && old.start === start && old.num === time.num && old.den === time.den && old.fifths === fifths && old.rests === rests && old.sig === sig &&
         old.evs.length === evs.length && old.evs.every((e, i) => e === evs[i])) { memo[m] = old; return old.out; }
       const view = notateMeasure(s, m, st[m], evs, ctx);
-      const key = view.voices.map((x) => x.map(itemKey).join(' ')).join('|') + `@${time.num}/${time.den}/${fifths}/${view.clefs}/${view.ends}`;
+      const key = view.voices.map((x) => x.map(itemKey).join(' ')).join('|') + `@${time.num}/${time.den}/${fifths}/${view.clefs}/${view.ends}` + chords.map((c) => `~${c.t}${c.name}`).join('');
       let min = this.widths.get(key);
       if (min === undefined) {
         const b = build(view, beatLen(time), st[m + 1] - st[m], fifths, octaves);
@@ -408,6 +470,13 @@ export class ScoreView {
         // That is roomy. A measure that fills a line on its own can go closer before it has to shrink.
         if (page) { b.formatter.format(b.voices, min); min = Math.max(view.voices.some((x) => x.some((i) => i.kind === 'note')) ? 124 : 96, Math.min(b.formatter.getMinTotalWidth() * 1.55 + 30, b.formatter.getMinTotalWidth() * 1.13 + 96)); }
         else if (min > 500) { b.formatter.format(b.voices, min); this.tights.set(key, b.formatter.getMinTotalWidth() * 1.25 + 24); }
+        const cues = cuesOf(view, chords);
+        if (cues.length) {
+          b.formatter.format(b.voices, min - 26);
+          const over = part(b, cues, min - 26);
+          // Words can't be squeezed together the way notes can.
+          if (over > 0) { min = (min + over + 2) / (page ? 0.92 : 1); if (this.tights.has(key)) this.tights.set(key, Math.max(this.tights.get(key)!, min)); }
+        }
         this.widths.set(key, min);
       }
       const out = { view, key, min };
@@ -418,7 +487,7 @@ export class ScoreView {
 
     const lines: { from: number; to: number }[] = [];
     const head = (m: number, first: boolean) => {
-      const fifths = Math.abs(at(s.keys, m).fifths);
+      const k0 = at(s.keys, m).fifths, fifths = Math.max(...staves.map((x) => Math.abs(k0 + keyShift(x, k0))));
       return (first ? 42 + fifths * 10 : s.keys.some((k) => k.m === m) ? 14 + fifths * 10 : 0) + (s.times.some((t) => t.m === m) ? 28 : 0) + (s.signs?.some((x) => x.m === m && /^repeat/.test(x.kind)) ? 20 : 0) + (staves.some((x) => endClef(prep, m, x.i)) ? 24 : 0);
     };
     const room = (m: number) => width - 34 - nameRoom(s, m === 0, page);
@@ -438,7 +507,7 @@ export class ScoreView {
       const marks = [];
       for (let m = from; m < to; m++) marks.push([s.keys.find((x) => x.m === m)?.fifths, s.times.some((x) => x.m === m), s.tempos.find((x) => x.m === m)?.bpm]);
       const a = st[from], b = st[to];
-      marks.push(s.signs?.filter((x) => x.m < to && (x.to ?? x.m) >= from), this.lines.filter((l) => l.start < b && l.end > a).map((l) => [l.kind, l.from.id, l.to.id, l.start - a, l.end - a]));
+      marks.push(s.signs?.filter((x) => x.m < to && (x.to ?? x.m) >= from), this.lines.filter((l) => l.start < b && l.end > a).map((l) => [l.kind, l.from.id, l.to.id, l.start - a, l.end - a]), this.sungIn(a, b).map((w) => [w.v, w.n, w.id, w.text, w.join, w.until, w.to - a]), this.verses);
       const key = JSON.stringify([from, Math.round(width), at(s.keys, from).fifths, to === s.measures, marks]) + prep.slice(from, to).map((p) => p.key).join('#');
       const frets = tab.size ? prep.slice(from, to).flatMap((_, i) => buckets[from + i].flatMap((e) => e.notes.map((n) => { const f = tab.get(noteKey(e.id, n.p)); return f ? `${f.string}.${f.fret}` : ''; }))).join() : '';
       let sys = this.cache.get(key + frets) ?? this.draw(s, prep, from, to, width, key + frets, head, tab);
@@ -475,6 +544,15 @@ export class ScoreView {
     if (waiting.length) this.timer = window.setTimeout(some, 30);
   }
 
+  /** The chord symbols of a stretch, in ticks from its start and in the key the top staff reads. */
+  private chordsIn(s: Score, a: number, b: number) {
+    if (!s.chords) return [];
+    const top = layout(s)[0], st = this.starts;
+    return s.chords.filter((c) => c.t >= a && c.t < b).map((c) => ({ t: c.t - a, name: moveChord(c.name, keyShift(top, at(s.keys, measureAt(st, c.t)).fifths)) }));
+  }
+  /** The syllables of a stretch, with those from earlier lines that still carry on. */
+  private sungIn(a: number, b: number) { return this.sung.filter((w) => w.start < b && (w.start >= a || (w.join === '_' ? w.to >= a : w.to > a))); }
+
   private draw(s: Score, prep: Prepared[], from: number, to: number, paper: number, key: string, head: (m: number, f: boolean) => number, tab: Map<string, Place>, real?: Reach): System {
     const el = document.createElement('div');
     el.className = 'system';
@@ -486,10 +564,11 @@ export class ScoreView {
     const starts = this.starts, t0 = starts[from], t1 = starts[to];
     const lines = this.lines.filter((l) => l.start < t1 && l.end > t0);
     const signs = (s.signs ?? []).filter((x) => x.m < to && (x.to ?? x.m) >= from);
+    const words0 = this.sungIn(t0, t1), chords = this.chordsIn(s, t0, t1), said = this.verses.filter(({ v, n }) => words0.some((w) => w.v === v && w.n === n));
     const line = (staff: number | null, ...kinds: string[]) => lines.some((l) => kinds.includes(l.kind) && (staff === null || l.staff === staff));
 
     // Leave room for whatever sticks out above, between and below the staves.
-    const staves = layout(s), octaves = staves.map((x) => x.octave), groups = bands(staves), low = (i: number) => staves[i].first + staves[i].n - 1;
+    const staves = layout(s), octaves = staves.map((x) => x.eight), groups = bands(staves), low = (i: number) => staves[i].first + staves[i].n - 1;
     const page = this.page, tall: number[][] = [], deep: number[][] = []; // the same for each measure on its own
     const hi = staves.map(() => 0), lo = staves.map(() => 0), dyn = staves.map((x) => line(x.i, 'cresc', 'dim'));
     let words = line(null, 'rit', 'accel');
@@ -522,16 +601,16 @@ export class ScoreView {
     const pedals = staves.map((x) => x.i === low(x.i) && lines.some((l) => l.kind === 'pedal' && low(l.staff) === x.i));
     for (const { i } of staves) {
       if (line(i, 'slur')) { hi[i] += 3; lo[i] += 3; }
-      if (dyn[i] || pedals[i]) lo[i] = Math.max(lo[i], 3);
+      if (dyn[i] || pedals[i] || said.some(({ v }) => staffOf(v) === i)) lo[i] = Math.max(lo[i], 3);
     }
     const stack = (...rows: [string, boolean][]) => rows.filter((r) => r[1]).map((r) => r[0]);
-    const over = staves.map(({ i }) => stack(['oct', line(i, '8va', '15ma')], ...(i ? [] : [['ending', signs.some((x) => x.kind === 'ending')], ['words', words || s.tempos.some((x) => x.m >= from && x.m < to)], ['nav', signs.some((x) => x.kind === 'segno' || x.kind === 'coda' || !!JUMPS[x.kind])]] as [string, boolean][])));
-    const under = staves.map(({ i }) => stack(['octLow', line(i, '8vb', '15mb')], ['dyn', dyn[i]], ['pedal', pedals[i]]));
+    const over = staves.map(({ i }) => stack(['oct', line(i, '8va', '15ma')], ...(i ? [] : [['chord', chords.length > 0], ['ending', signs.some((x) => x.kind === 'ending')], ['words', words || s.tempos.some((x) => x.m >= from && x.m < to)], ['nav', signs.some((x) => x.kind === 'segno' || x.kind === 'coda' || !!JUMPS[x.kind])]] as [string, boolean][])));
+    const under = staves.map(({ i }) => stack(['octLow', line(i, '8vb', '15mb')], ...said.filter(({ v }) => staffOf(v) === i).map(({ v, n }): [string, boolean] => [`${v}.${n}`, true]), ['dyn', dyn[i]], ['pedal', pedals[i]]));
     const ROW = page ? 21 : 23;
     // Dynamics and pedal marks share one height, clear of the notes in the measures that have any.
     const marked = staves.map(({ i }) => Array.from({ length: to - from }, (_, q) => {
       const a = starts[from + q], b = starts[from + q + 1];
-      return !page || prep[from + q].view.voices.some((x, v) => staffOf(v) === i && x.some((e) => e.kind === 'note' && e.first && e.ev!.dyn))
+      return !page || prep[from + q].view.voices.some((x, v) => staffOf(v) === i && x.some((e) => e.kind === 'note' && e.first && (e.ev!.dyn || e.ev!.lyrics)))
         || lines.some((l) => l.start < b && l.end > a && l.kind !== 'slur' && (l.kind === 'pedal' ? pedals[i] && low(l.staff) === i : l.staff === i));
     }));
     if (page) staves.forEach(({ i }) => { if (under[i].length) lo[i] = Math.max(line(i, 'slur') ? 5 : 3, ...marked[i].map((x, q) => (x ? (deep[q]?.[i] ?? 0) + 0.8 : 0))); });
@@ -594,8 +673,8 @@ export class ScoreView {
         if (i === 0) stave.addClef(prep[m].view.clefs[k], undefined, EIGHT[octaves[k]]);
         const next = endClef(prep, m, k);
         if (next) { stave.addEndClef(next, 'small', EIGHT[octaves[k]]); tail = 24; }
-        const changed = s.keys.findIndex((q) => q.m === m);
-        if (i === 0 || changed >= 0) stave.addKeySignature(KEYS[fifths], changed > 0 ? KEYS[s.keys[changed - 1].fifths] : undefined);
+        const changed = s.keys.findIndex((q) => q.m === m), own = (f: number) => KEYS[f + keyShift(staves[k], f)];
+        if (i === 0 || changed >= 0) stave.addKeySignature(own(fifths), changed > 0 ? own(s.keys[changed - 1].fifths) : undefined);
         if (s.times.some((t) => t.m === m)) stave.addTimeSignature(`${time.num}/${time.den}`);
         const sign = (kind: string) => signs.some((x) => x.kind === kind && x.m === m);
         if (sign('repeatStart')) { stave.setBegBarType(Barline.type.REPEAT_BEGIN); (stave.getModifiers()[0] as Barline).setWidth(10); }
@@ -637,7 +716,7 @@ export class ScoreView {
       const b = build(prep[m].view, beatLen(time), starts[m + 1] - starts[m], fifths, octaves);
       builts.push(b);
       const nx = staffs[0].getNoteStartX();
-      spread(b, Math.max(30, x + w - nx - 14 - tail));
+      spread(b, Math.max(30, x + w - nx - 14 - tail), cuesOf(prep[m].view, this.chordsIn(s, starts[m], starts[m + 1])));
       b.voices.forEach((vo) => vo.setStave(staffs[(vo as Voice & { staff: number }).staff]).draw(ctx));
       b.beams.forEach((q) => q.setContext(ctx).draw());
       b.tuplets.forEach((q) => q.setContext(ctx).draw());
@@ -694,7 +773,7 @@ export class ScoreView {
       });
     }
 
-    drawSymbols(ctx, { lines, signs, boxes, spots, up, down, low, t0, t1, from, to, xAt: (tick) => {
+    drawSymbols(ctx, { lines, sung: words0, chords: chords.map((c) => ({ ...c, t: c.t + t0 })), signs, boxes, spots, up, down, low, t0, t1, from, to, xAt: (tick) => {
       const box = boxes[Math.min(boxes.length - 1, Math.max(0, measureAt(starts, tick) - from))];
       return this.tickX(this.curve(box), tick - starts[box.m]);
     } });

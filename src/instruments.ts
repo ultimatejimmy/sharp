@@ -9,7 +9,15 @@ export interface Instrument {
   staves: StaffDef[];
   sound: string; // file in public/sounds; empty for the built-in piano
   strings?: number[]; // open strings from the top line of the tab down
+  reads?: Reads;
 }
+/**
+ * How this instrument's player reads: so many semitones and fifths above what everyone hears, on top of any octaves.
+ * A clarinet in B flat reads D where a piano has C. clef and octave: when they differ from the usual staff.
+ */
+export interface Reads { in: string; up: number; fifths: number; clef?: Clef; octave?: number }
+const BB = { in: 'B♭', up: 2, fifths: 2 }, EB = { in: 'E♭', up: 9, fifths: 3 }, INF = { in: 'F', up: 7, fifths: 1 };
+const READS: Record<string, Reads> = { clarinet: BB, trumpet: BB, 'soprano-sax': BB, 'tenor-sax': BB, 'alto-sax': EB, 'bari-sax': { ...EB, clef: 'treble', octave: -1 }, horn: INF, 'english-horn': INF };
 const st = (clef: Clef, octave = 0, label = ''): StaffDef => ({ clef, octave, label });
 const hands = (octave = 0) => [st('treble', octave, 'Right hand'), st('bass', octave, 'Left hand')];
 const pair = (what: string) => [st('treble', 0, 'High ' + what), st('bass', 0, 'Low ' + what)];
@@ -23,7 +31,7 @@ export const TUNINGS: Record<string, { name: string; strings: number[] }> = {
   dadgad: { name: 'DADGAD', strings: [62, 57, 55, 50, 45, 38] },
   openG: { name: 'Open G', strings: [62, 59, 55, 50, 43, 38] },
 };
-const one = (id: string, name: string, short: string, family: string, gm: number, range: [number, number], staves: StaffDef[], sound: string, strings?: number[]): Instrument => ({ id, name, short, family, gm, range, staves, sound, strings });
+const one = (id: string, name: string, short: string, family: string, gm: number, range: [number, number], staves: StaffDef[], sound: string, strings?: number[]): Instrument => ({ id, name, short, family, gm, range, staves, sound, strings, ...(READS[id] ? { reads: READS[id] } : {}) });
 
 export const INSTRUMENTS: Instrument[] = [
   one('piano', 'Piano', 'Pno.', 'Keyboards', 0, [21, 108], hands(), ''),

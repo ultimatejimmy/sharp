@@ -739,6 +739,34 @@ function fakeMidi() {
       await page.getByRole('button', { name: 'Print', exact: true }).click(); await page.waitForFunction(() => window.rows !== undefined); assert.equal(await page.evaluate(() => window.rows), 1);
       return errors;
     },
+    async chords() {
+      const { page, ctx, errors } = await start({}, 'Named'); const box = page.getByRole('textbox', { name: 'Chord' }), next = page.getByRole('button', { name: 'Next beat' });
+      await input(page, 'Note by note'); await page.evaluate(() => playPhrase([[[60, 64, 67], .3], [[62, 66, 69], .3], [67, .3], [60, .3]], 120));
+      await page.waitForTimeout(200); await page.getByRole('button', { name: 'Symbols' }).click(); await page.getByRole('radio', { name: 'Chords' }).click();
+      const idea = page.locator('.symbols form .btn').first(); assert.equal(await idea.innerText(), 'C'); await idea.click(); assert.equal(await box.inputValue(), 'C');
+      await next.click(); await box.fill('bbm7'); await page.keyboard.press('Enter'); await box.fill('nonsense'); await next.click(); await page.getByText(/doesn’t know that chord/).waitFor();
+      await box.fill('d/f#'); await next.click(); let s = await saved(page); assert.deepEqual(s.chords, [{ t: 0, name: 'C' }, { t: 480, name: 'Bbm7' }, { t: 960, name: 'D/F#' }]);
+      const drawn = () => page.evaluate(() => [...document.querySelectorAll('.system text')].map((t) => t.textContent)); for (const x of ['C', 'B♭m7', 'D/F♯']) assert.ok((await drawn()).includes(x), x); await shot(page, 'chords');
+      await page.getByRole('button', { name: 'Beat before' }).click(); await box.fill(''); await next.click(); assert.equal((await saved(page)).chords.length, 2);
+      await page.getByRole('button', { name: 'Undo' }).click(); assert.equal((await saved(page)).chords.length, 3); await ctx.close(); return errors;
+    },
+    async lyrics() {
+      const { page, ctx, errors } = await start({ viewport: { width: 1280, height: 430 }, isMobile: true }, 'Sung'); const words = page.getByRole('textbox', { name: 'Lyrics' });
+      await input(page, 'Note by note'); await page.evaluate(() => playPhrase([60, 62, 64, 65, 67].map((p) => [p, .3]), 120));
+      await page.waitForTimeout(200); await page.getByRole('button', { name: 'Symbols' }).click(); await page.getByRole('radio', { name: 'Lyrics' }).click();
+      await words.tap(); await words.pressSequentially('A-ma-zing grace_ extra'); await page.getByText(/last syllable has no note/).waitFor();
+      let s = await saved(page); assert.deepEqual(s.events.map((e) => e.lyrics[0]), ['A-', 'ma-', 'zing', 'grace', '_']); await shot(page, 'lyrics');
+      // The bar comes back once the words are done, and Close must not move away from under the finger.
+      await page.getByRole('button', { name: 'Close' }).tap(); await page.locator('.symbols').waitFor({ state: 'detached' }); await page.locator('.dock').waitFor();
+      // Everything typed in one go is one step.
+      await page.getByRole('button', { name: 'Undo' }).click(); s = await saved(page); assert.ok(s.events.length === 5 && !s.events.some((e) => e.lyrics)); await ctx.close(); return errors;
+    },
+    async clarinet() {
+      const { page, ctx, errors } = await start({}, 'Reads higher', 'Clarinet'); await input(page, 'Note by note'); await page.evaluate(() => playPhrase([[60, .3]], 120)); await page.waitForTimeout(200);
+      let s = await saved(page); assert.deepEqual([s.parts[0].transposed, s.events[0].notes[0].p], [true, 60]); const y = () => page.evaluate(() => document.querySelector('.vf-notehead').getBoundingClientRect().y - document.querySelector('.system').getBoundingClientRect().y), high = await y(); await shot(page, 'clarinet');
+      await page.getByTitle(/^Instruments/).click(); await page.getByText(/way the player reads it \(in B♭\)/).click(); await page.getByRole('button', { name: 'Close' }).click();
+      assert.ok(await y() > high + 3, 'the note goes down a step'); s = await saved(page); assert.deepEqual([s.parts[0].transposed, s.events[0].notes[0].p], [undefined, 60]); await ctx.close(); return errors;
+    },
     // Search engines and AI tools often read the page without running it.
     async unscripted() {
       const ctx = await browser.newContext({ javaScriptEnabled: false }), page = await ctx.newPage(), read = () => page.locator('body').innerText();

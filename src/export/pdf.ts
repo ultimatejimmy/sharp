@@ -86,7 +86,7 @@ class Ink {
 const numbers = (d: string) => (d.match(/-?\d*\.?\d+(?:e-?\d+)?/g) ?? []).map(Number);
 
 /** One line of music, as PDF drawing commands. */
-function drawing(svg: SVGSVGElement, fonts: Fonts, ink: Ink): string {
+function drawing(svg: SVGSVGElement, fonts: Fonts, ink: Ink, image: (t: string, size: number, bold: boolean) => { id: number; data: ReturnType<typeof picture> }): string {
   const out: string[] = []; let fill = '', stroke = '', w = -1, dash = '';
   for (const el of svg.querySelectorAll('path,rect,text')) {
     const c = getComputedStyle(el), num = (k: string) => parseFloat(el.getAttribute(k) ?? '0') || 0;
@@ -95,7 +95,12 @@ function drawing(svg: SVGSVGElement, fonts: Fonts, ink: Ink): string {
     const s = text || c.stroke === 'none' || !parseFloat(c.strokeWidth) ? null : paint(c.stroke);
     if (f && f.rgb !== fill) out.push((fill = f.rgb) + ' rg');
     if (text) {
-      let x = num('x'); const z = parseFloat(c.fontSize) / 1000, y = num('y');
+      let x = num('x'); const z = parseFloat(c.fontSize) / 1000, y = num('y'), own = /^"?Leland/.test(c.fontFamily), t = el.textContent ?? '';
+      // Lyrics in letters the outlines don't have.
+      if (f && !own && [...t].some((q) => !faceOf(q, false, false))) {
+        const { id, data: p } = image(t, z * 1000, +c.fontWeight > 500), h = (p.h / p.w) * p.wide; ink.add(x, x + p.wide, y - p.up, y - p.up + h);
+        out.push(`q ${n(p.wide)} 0 0 ${n(-h)} ${n(x)} ${n(y - p.up + h)} cm /I${id} Do Q`); continue;
+      }
       for (const q of el.textContent ?? '') { const face = faceOf(q, /^"?Leland/.test(c.fontFamily), false); if (!face) continue; const [adv, d] = SHAPES[face][q], v = numbers(d), ys = v.filter((_, i) => i % 2); if (f && v.length) ink.add(x, x + adv * z, y - Math.max(...ys) * z, y - Math.min(...ys) * z); x += adv * z; }
       if (f) out.push(write(fonts, el.textContent ?? '', num('x'), num('y'), parseFloat(c.fontSize), { music: /^"?Leland/.test(c.fontFamily), bold: +c.fontWeight > 500, italic: c.fontStyle === 'italic' })); continue; }
     if (!f && !s) continue;
@@ -197,8 +202,10 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
     const { left, right } = by, top = y;
     for (const t of left) words(t, 10.5, false, 'left'); const a = y; y = top; for (const t of right) words(t, 10.5, false, 'right'); y = Math.max(a, y, under);
     if (s.head?.notes) { y += 3; for (const t of s.head.notes.split('\n')) words(t, 10, false, 'left', inner); }
+    const drawn = new Map<string, { id: number; data: ReturnType<typeof picture> }>();
+    const imageOf = (t: string, size: number, bold: boolean) => { const k = `${size}${bold}${t}`; let p = drawn.get(k); if (!p) { p = { id: file.id(), data: picture(t, size, bold) }; drawn.set(k, p); images.push(p); } return p; };
     const rows = [...host.querySelectorAll<SVGSVGElement>('.ink svg')].map((svg) => {
-      const ink = new Ink(), body = drawing(svg, fonts, ink), { width: w } = svg.viewBox.baseVal;
+      const ink = new Ink(), body = drawing(svg, fonts, ink, imageOf), { width: w } = svg.viewBox.baseVal;
       return { body, ink, k: inner / w, h: ((ink.last - ink.first) * inner) / w };
     });
     /** From the bottom of one line's ink to the top of the next, when they are as close as they may get. */
@@ -222,12 +229,11 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
       }
     });
     if (copyright) { const at = y; y = ph - (apart ? 42 + run.footer.size : 38); words(copyright, 8.5, false); y = at; }
-    const drawn = new Map<string, { id: number; data: ReturnType<typeof picture> }>();
     /** One line of up to three texts. Long ones shrink, and are cut short only when that is not enough. */
     const across = (page: string[], x: NonNullable<ReturnType<typeof rowOn>>, base: number, size: number, bold: boolean, italic: boolean) => {
       const from = MARGIN + EDGE, room = inner - EDGE * 2, gap = 14;
       const plain = (t: string) => [...t].every((c) => faceOf(c, false, bold, italic));
-      const image = (t: string) => { const k = `${size}${bold}${t}`; let p = drawn.get(k); if (!p) { p = { id: file.id(), data: picture(t, size, bold) }; drawn.set(k, p); images.push(p); } return p; };
+      const image = (t: string) => imageOf(t, size, bold);
       const wide = (t: string) => (!t ? 0 : plain(t) ? width(t, size, bold, italic) : image(t).data.wide);
       const put = (t: string, most: number, x0: (w: number) => number) => {
         if (!t) return;

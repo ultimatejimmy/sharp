@@ -1,5 +1,7 @@
 import { tidyRunning } from './running';
 import { tidyTags } from './library';
+import { parseChord } from './chords';
+import { VERSES } from './lyrics';
 import { INSTRUMENTS } from './instruments';
 import { DYNS, LINES, MARKS, MAX_STAVES, SIGNS, layout, staffOf, tidyClefs, tidyHead, type Part, type Score } from './model';
 
@@ -29,7 +31,7 @@ export function parseBackup(text: string): Score[] {
   const list: unknown[] = Array.isArray(data?.scores) ? data.scores : [data];
   const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
   const marks = (x: unknown, f: string[]) => Array.isArray(x) && x.length > 0 && x[0].m === 0 && x.every((k) => num(k.m) && f.every((n) => num(k[n])));
-  const part = (p: Part) => !!p && INSTRUMENTS.some((i) => i.id === p.inst) && (p.name === undefined || typeof p.name === 'string') && (p.tuning === undefined || typeof p.tuning === 'string') && (p.staves === undefined || (Number.isInteger(p.staves) && p.staves > 0 && p.staves < 6)) && (p.level === undefined || (num(p.level) && p.level >= 0 && p.level <= 1));
+  const part = (p: Part) => !!p && INSTRUMENTS.some((i) => i.id === p.inst) && (p.name === undefined || typeof p.name === 'string') && (p.tuning === undefined || typeof p.tuning === 'string') && (p.staves === undefined || (Number.isInteger(p.staves) && p.staves > 0 && p.staves < 6)) && (p.level === undefined || (num(p.level) && p.level >= 0 && p.level <= 1)) && (p.transposed === undefined || typeof p.transposed === 'boolean');
   const parts = (x: Score) => x.parts === undefined || (Array.isArray(x.parts) && x.parts.length > 0 && x.parts.length <= MAX_STAVES && x.parts.every(part));
   const ok = list.filter((s): s is Score => {
     const x = s as Score;
@@ -48,10 +50,12 @@ export function parseBackup(text: string): Score[] {
     for (const e of s.events) {
       if (e.marks) e.marks = Array.isArray(e.marks) ? e.marks.filter((m) => MARKS.includes(m)) : undefined;
       if (e.dyn && !DYNS.includes(e.dyn)) delete e.dyn;
+      if (e.lyrics) { if (Array.isArray(e.lyrics)) e.lyrics = e.lyrics.slice(0, VERSES).map((w) => (typeof w === 'string' ? w.slice(0, 41) : '')); else delete e.lyrics; }
       if (e.grace && !(Array.isArray(e.grace.notes) && e.grace.notes.length < 20 && e.grace.notes.every((p) => num(p) && p >= 0 && p < 128))) delete e.grace;
     }
     s.lines = Array.isArray(s.lines) ? s.lines.filter((l) => LINES.includes(l?.kind) && typeof l.id === 'string' && typeof l.a === 'string' && typeof l.b === 'string') : undefined;
     s.clefs = Array.isArray(s.clefs) ? tidyClefs(s.clefs.filter((c) => Number.isInteger(c?.staff) && c.staff >= 0 && c.staff < layout(s).length && ['treble', 'bass', 'alto'].includes(c.clef) && num(c.t) && c.t >= 0), s) : undefined;
+    if (s.chords) { s.chords = Array.isArray(s.chords) ? s.chords.filter((c) => num(c?.t) && c.t >= 0 && typeof c.name === 'string' && parseChord(c.name) === c.name).sort((a, b) => a.t - b.t) : []; if (!s.chords.length) delete s.chords; }
     s.signs = Array.isArray(s.signs) ? s.signs.filter((x) => SIGNS.includes(x?.kind) && num(x.m) && x.m >= 0 && (x.kind !== 'ending' || (num(x.to) && num(x.n) && x.to >= x.m))) : undefined;
   }
   if (!ok.length) throw new Error('No scores found in that file.');

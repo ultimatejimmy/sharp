@@ -1,5 +1,7 @@
+import { chordXml, moveChord } from '../chords';
+import { sung } from '../lyrics';
 import { fingering, type Place } from '../tab';
-import { PPQ, at, clefAt, layerOf, layout, measureLen, measureStarts, noteKey, partName, partsOf, placedLines, staffOf, type Clef, type Placed, type Score, type Staff } from '../model';
+import { PPQ, at, clefAt, keyShift, layerOf, layout, measureLen, measureStarts, noteKey, partName, partsOf, placedLines, staffOf, type Clef, type Placed, type Score, type Staff } from '../model';
 import { OCTAVES, context, notateMeasure, spell, type Item, type MeasureView } from '../notate';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -11,9 +13,20 @@ export const JUMPS: Record<string, string> = { fine: 'Fine', dc: 'D.C.', ds: 'D.
 
 const CLEF: Record<Clef, string> = { treble: '<sign>G</sign><line>2</line>', bass: '<sign>F</sign><line>4</line>', alto: '<sign>C</sign><line>3</line>' };
 /** Staves are numbered within their instrument here. */
-const clefXml = (st: Staff, c: Clef) => `<clef number="${st.k + 1}">${CLEF[c]}${st.octave ? `<clef-octave-change>${st.octave}</clef-octave-change>` : ''}</clef>`;
+const clefXml = (st: Staff, c: Clef) => `<clef number="${st.k + 1}">${CLEF[c]}${st.eight ? `<clef-octave-change>${st.eight}</clef-octave-change>` : ''}</clef>`;
 const dir = (type: string, k: number, place = 'below', sound = '') =>
   `<direction placement="${place}"><direction-type>${type}</direction-type><staff>${k + 1}</staff>${sound}</direction>`;
+
+/** The syllables of each note. Between two parts of a word nothing needs to be said about the notes in between. */
+function lyricsXml(s: Score): Map<string, string> {
+  const out = new Map<string, string>(), add = (id: string, x: string) => out.set(id, (out.get(id) ?? '') + x), all = sung(s), mid = new Set(all.flatMap((w) => (w.join === '-' && w.until ? [`${w.until}/${w.n}`] : [])));
+  for (const w of all) {
+    const on = w.join === '-', was = mid.has(`${w.id}/${w.n}`);
+    add(w.id, `<lyric number="${w.n + 1}"><syllabic>${on ? (was ? 'middle' : 'begin') : was ? 'end' : 'single'}</syllabic><text>${esc(w.text)}</text>${w.join === '_' ? '<extend type="start"/>' : ''}</lyric>`);
+    if (w.join === '_' && w.until) add(w.until, `<lyric number="${w.n + 1}"><extend type="stop"/></lyric>`);
+  }
+  return out;
+}
 
 /** The directions that open or close each line, keyed by the note they hang on. */
 function lineDirections(lines: Placed[], staves: Staff[]) {
@@ -39,7 +52,7 @@ function lineDirections(lines: Placed[], staves: Staff[]) {
 }
 
 export function toMusicXML(s: Score): string {
-  const st = measureStarts(s), ctx = context(s), staves = layout(s), dirs = lineDirections(placedLines(s), staves), tab = fingering(s);
+  const st = measureStarts(s), ctx = context(s), staves = layout(s), dirs = lineDirections(placedLines(s), staves), tab = fingering(s), words = lyricsXml(s);
   const views = Array.from({ length: s.measures }, (_, m) => notateMeasure(s, m, st[m], undefined, ctx)), parts = partsOf(s);
   const channel = (i: number) => (i % 15 >= 9 ? (i % 15) + 2 : (i % 15) + 1); // channel 10 is for drums
   const list = parts.map((p, i) => {
@@ -54,12 +67,15 @@ export function toMusicXML(s: Score): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
 <score-partwise version="4.0"><work><work-title>${esc(s.title)}</work-title></work><identification>${made.map(([k, v]) => `<creator type="${k}">${esc(v)}</creator>`).join('')}${h.copyright ? `<rights>${esc(h.copyright)}</rights>` : ''}<encoding><software>Sharp</software></encoding>${tabs || h.notes || s.running ? `<miscellaneous>${tabs ? `<miscellaneous-field name="tab">${tabs}</miscellaneous-field>` : ''}${h.notes ? `<miscellaneous-field name="notes">${esc(h.notes)}</miscellaneous-field>` : ''}${s.running ? `<miscellaneous-field name="header-footer">${esc(JSON.stringify(s.running))}</miscellaneous-field>` : ''}</miscellaneous>` : ''}</identification>${credits}<part-list>${list}</part-list>
-${parts.map((_, i) => `<part id="P${i + 1}">\n${partXml(s, st, views, staves.filter((x) => x.pi === i), dirs, tab)}\n</part>`).join('\n')}</score-partwise>
+${parts.map((_, i) => `<part id="P${i + 1}">\n${partXml(s, st, views, staves.filter((x) => x.pi === i), dirs, tab, words)}\n</part>`).join('\n')}</score-partwise>
 `;
 }
 
-function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], dirs: ReturnType<typeof lineDirections>, tab: Map<string, Place>): string {
-  const signs = s.signs ?? [], lead = staves[0].i === 0; // tempo and signs for everyone go in the top part
+function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], dirs: ReturnType<typeof lineDirections>, tab: Map<string, Place>, words: Map<string, string>): string {
+  const signs = s.signs ?? [], lead = staves[0].i === 0, { up } = staves[0]; // tempo and signs for everyone go in the top part
+  // Players of some instruments read other notes than everyone hears.
+  const written = (f: number) => f + keyShift(staves[0], f), octave = up ? staves[0].octave : 0;
+  const transpose = up ? `<transpose><diatonic>${-Math.round((up * 7) / 12)}</diatonic><chromatic>${-up}</chromatic>${octave ? `<octave-change>${octave}</octave-change>` : ''}</transpose>` : '';
   const out: string[] = [];
   let ends: (Clef | null)[] = [];
   for (let m = 0; m < s.measures; m++) {
@@ -75,9 +91,9 @@ function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], 
     if (m === 0 || newKey || newTime || turn) {
       out.push('<attributes>');
       if (m === 0) out.push(`<divisions>${PPQ}</divisions>`);
-      if (newKey) out.push(`<key><fifths>${fifths}</fifths></key>`);
+      if (newKey) out.push(`<key><fifths>${written(fifths)}</fifths></key>`);
       if (newTime) out.push(`<time><beats>${time.num}</beats><beat-type>${time.den}</beat-type></time>`);
-      if (m === 0) out.push(`<staves>${staves.length}</staves>` + staves.map((x) => clefXml(x, clefAt(s, x.i, 0))).join(''));
+      if (m === 0) out.push(`<staves>${staves.length}</staves>` + staves.map((x) => clefXml(x, clefAt(s, x.i, 0))).join('') + transpose);
       out.push(turn);
       out.push('</attributes>');
     }
@@ -87,12 +103,14 @@ function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], 
     if (has('coda') && lead) out.push(dir('<coda/>', 0, 'above', '<sound coda="coda"/>'));
 
     let first = true;
+    const chords = lead ? (s.chords ?? []).filter((c) => c.t >= st[m] && c.t < st[m] + len) : [];
     view.voices.forEach((items, v) => {
       const mine = staves.find((x) => x.i === staffOf(v)); if (!mine || !items.length) return;
       const voice = mine.k * 4 + layerOf(v) + 1;
       if (!first) out.push(`<backup><duration>${len}</duration></backup>`);
-      first = false;
+      const top = first; first = false;
       items.forEach((it, i) => {
+        if (top) for (const c of chords) if (c.t - st[m] >= it.start && c.t - st[m] < it.start + it.ticks) out.push(chordXml(moveChord(c.name, keyShift(staves[0], fifths)), c.t - st[m] - it.start, 1));
         if (it.turn) out.push(`<attributes>${clefXml(mine, it.clef!)}</attributes>`);
         if (it.first) {
           out.push(...(dirs.open.get(it.ev!.id) ?? []));
@@ -100,11 +118,11 @@ function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], 
           if (it.ev!.aTempo) out.push(dir('<words font-style="italic">a tempo</words>', 0, 'above'));
           const g = it.ev!.grace;
           g?.notes.forEach((p) => {
-            const x = spell(p, fifths);
+            const x = spell(p + up - 12 * octave, written(fifths));
             out.push(`<note><grace${g.slash ? ' slash="yes"' : ''}/><pitch><step>${x.step}</step>${x.alter ? `<alter>${x.alter}</alter>` : ''}<octave>${x.octave}</octave></pitch><voice>${voice}</voice><type>${g.notes.length > 1 ? '16th' : 'eighth'}</type><staff>${mine.k + 1}</staff></note>`);
           });
         }
-        out.push(note(it, mine.k, voice, items[i - 1], items[i + 1], dirs.slurs, mine.part.tab ? tab : null));
+        out.push(note(it, mine.k, voice, items[i - 1], items[i + 1], dirs.slurs, mine.part.tab ? tab : null, octave, words));
         if (it.last) out.push(...(dirs.close.get(it.ev!.id) ?? []));
       });
     });
@@ -120,7 +138,7 @@ function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], 
   return out.join('\n');
 }
 
-function note(it: Item, k: number, voice: number, prev: Item | undefined, next: Item | undefined, slurs: Map<string, string[]>, tab: Map<string, Place> | null): string {
+function note(it: Item, k: number, voice: number, prev: Item | undefined, next: Item | undefined, slurs: Map<string, string[]>, tab: Map<string, Place> | null, octave: number, words: Map<string, string>): string {
   const staff = k + 1;
   if (it.kind === 'hidden' && !it.tuplet) return `<forward><duration>${it.ticks}</duration><voice>${voice}</voice><staff>${staff}</staff></forward>`;
   const type = it.wholeMeasure ? '' : `<type>${TYPE[it.type]}</type>${'<dot/>'.repeat(it.dots)}`;
@@ -138,7 +156,7 @@ function note(it: Item, k: number, voice: number, prev: Item | undefined, next: 
     const color = h.color ? ` color="${h.color.toUpperCase()}"` : '';
     const ties = (h.tieFrom ? '<tie type="stop"/>' : '') + (h.tieTo ? '<tie type="start"/>' : '');
     const nots = (h.tieFrom ? '<tied type="stop"/>' : '') + (h.tieTo ? '<tied type="start"/>' : '') + (i === 0 ? extra : '') + where(h.p);
-    // MusicXML records the sounding pitch; the octave line explains the written one.
-    return `<note${color}>${i ? '<chord/>' : ''}<pitch><step>${h.step}</step>${h.alter ? `<alter>${h.alter}</alter>` : ''}<octave>${h.octave + h.shift}</octave></pitch><duration>${it.ticks}</duration>${ties}<voice>${voice}</voice>${type}${h.accidental ? `<accidental>${ACC[h.accidental]}</accidental>` : ''}${mod}${color ? `<notehead${color}>normal</notehead>` : ''}<staff>${staff}</staff>${nots ? `<notations>${nots}</notations>` : ''}</note>`;
+    // MusicXML records the sounding pitch; the octave line explains the written one. Transposing instruments are the exception.
+    return `<note${color}>${i ? '<chord/>' : ''}<pitch><step>${h.step}</step>${h.alter ? `<alter>${h.alter}</alter>` : ''}<octave>${h.octave + h.shift - octave}</octave></pitch><duration>${it.ticks}</duration>${ties}<voice>${voice}</voice>${type}${h.accidental ? `<accidental>${ACC[h.accidental]}</accidental>` : ''}${mod}${color ? `<notehead${color}>normal</notehead>` : ''}<staff>${staff}</staff>${nots ? `<notations>${nots}</notations>` : ''}${i === 0 && it.first ? words.get(it.ev!.id) ?? '' : ''}</note>`;
   }).join('');
 }

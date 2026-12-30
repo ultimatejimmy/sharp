@@ -19,6 +19,8 @@ There is nothing to buy, there are no ads, and you don't need an account. It run
 - **Articulations and ornaments:** staccato, staccatissimo, tenuto, portato, accent, marcato, fermata, trill, mordent, lower mordent and turn.
 - **Lines:** slurs, crescendo and diminuendo hairpins, pedal, 8va, 8vb, 15ma and 15mb.
 - **Dynamics and tempo:** dynamics, tempo changes anywhere, ritardando, accelerando and a tempo.
+- **Chord symbols:** Sharp suggests a name from the notes that are played there, or you type one such as Am7, B♭ or D/F♯.
+- **Lyrics:** up to four verses. You type the words in one go and Sharp spreads them under the notes, with hyphens and held syllables.
 - **Form:** repeats, 1st, 2nd and 3rd endings, double and final bar lines, D.C., D.S., segno, coda and Fine.
 - **Changes along the way:** key signature, time signature and clef (treble, bass or alto).
 - **Note colors.**
@@ -37,6 +39,8 @@ Playback follows the notation: it takes the repeats and endings, and plays the d
 A score can have one instrument or many together, each with its own volume. Pipe organ has a pedal staff. Guitars, bass, ukulele and banjo have tablature and an on-screen fretboard, and guitar has alternate tunings: {{tunings}}.
 
 {{instruments}}
+
+Clarinet, trumpet, saxophones, horn and English horn are written the way their players read them (a clarinet in B♭, for example), and sound at the right pitch. This can be turned off for each instrument.
 
 ## Importing
 
@@ -71,6 +75,6 @@ None of the exports cost anything.
 
 ## Not there yet
 
-- Drums and other unpitched percussion, chord symbols, lyrics under the notes, and guitar bends and slides.
-- Transposing instruments such as clarinet, saxophone and trumpet are written at the pitch they sound.
+- Drums and other unpitched percussion, and guitar bends and slides.
+- PDF files are imported without their chord symbols and lyrics. MusicXML files bring both.
 - Two people can't edit a score at the same time.

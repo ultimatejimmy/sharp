@@ -1,5 +1,5 @@
 // Turns the note timeline into written notation for one measure.
-import { PPQ, SMALLEST, at, clefAt, findTies, noteKey, placedLines, beatLen, endOf, isCompound, layerOf, measureLen, staffOf, type Ev, type Clef, type Note, type Score, type Ties, layout, voicesOf } from './model';
+import { PPQ, SMALLEST, at, clefAt, findTies, noteKey, placedLines, beatLen, endOf, isCompound, layerOf, measureLen, keyShift, staffOf, type Ev, type Clef, type Note, type Score, type Ties, layout, voicesOf } from './model';
 
 export interface Spelled { step: string; alter: number; octave: number }
 export interface Head extends Spelled {
@@ -254,26 +254,26 @@ export function notateMeasure(s: Score, m: number, start: number, evs = s.events
   const mid = !compound && len === 1920 ? 960 : 0;
   const meter: Meter = { len, beat, compound, mid };
   const here = evs.filter((e) => e.start < start + len && endOf(e) > start);
-  const staves = layout(s).map((x) => x.i);
+  const home = layout(s), staves = home.map((x) => x.i);
   const voices = voicesOf(s).map((v) =>
     layoutVoice(here.filter((e) => e.v === v), start, meter, here.filter((e) => e.v === (v ^ 1)), layerOf(v) === 1, !!s.showAllRests, ctx.ties, ctx.shift));
 
   // Spelling and accidentals, per staff, in reading order.
   for (const staff of staves) {
-    const state = new Map<string, number>();
+    const state = new Map<string, number>(), { up } = home[staff], own = fifths + keyShift(home[staff], fifths);
     const items = voices.flatMap((x, v) => (staffOf(v) === staff ? x : [])).filter((i) => i.kind === 'note');
     items.sort((a, b) => a.start - b.start);
     for (const it of items) {
       if (it.first && it.ev!.grace) it.grace = it.ev!.grace.notes.map((p) => {
-        const x = spell(p - 12 * ctx.shift(it.ev!), fifths), k = x.step + x.octave, accidental = (state.get(k) ?? keyAlter(x.step, fifths)) === x.alter ? null : ACC[x.alter];
+        const x = spell(p + up - 12 * ctx.shift(it.ev!), own), k = x.step + x.octave, accidental = (state.get(k) ?? keyAlter(x.step, own)) === x.alter ? null : ACC[x.alter];
         if (accidental) state.set(k, x.alter);
         return { step: x.step, octave: x.octave, accidental };
       });
       it.heads.forEach((h, i) => {
-        Object.assign(h, spell(h.p, fifths, it.ev!.notes[i].flip));
+        Object.assign(h, spell(h.p + up, own, it.ev!.notes[i].flip));
         h.octave -= h.shift;
         const k = h.step + h.octave;
-        const cur = state.get(k) ?? keyAlter(h.step, fifths);
+        const cur = state.get(k) ?? keyAlter(h.step, own);
         if (h.tieFrom) return;
         if (cur !== h.alter) { h.accidental = ACC[h.alter]; state.set(k, h.alter); }
       });

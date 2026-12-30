@@ -3,6 +3,8 @@ import { type Running, tidyRunning } from './running';
 import * as M from './model';
 import type { Ev, Part, Score, Sel, Staff, VoiceId } from './model';
 import { instrument } from './instruments';
+import { moveChord, nameChord, notesAround, parseChord } from './chords';
+import { readWords, writeWords } from './lyrics';
 import { Band } from './audio';
 import { adoptLists, fold, hasTag, type Playlist, type Sort, tidyLists, tidyTags, withTag } from './library';
 import { connectMidi, midiAllowed, type MidiStatus } from './midi';
@@ -29,7 +31,7 @@ interface Take { notes: Played[]; open: Map<number, Played>; t0: number | null }
 export interface Review { base: Score; played: Played[]; guess: Guess; at: number; voice: VoiceId; hands: boolean; click: boolean; bpm: number; sure: number; length?: number; ids: Set<string> }
 
 /** The panel's tabs. The first four are about measures, the others go on notes. */
-export type Tab = 'key' | 'time' | 'tempo' | 'measure' | 'marks' | 'dynamics' | 'lines' | 'repeats' | 'clefs';
+export type Tab = 'key' | 'time' | 'tempo' | 'measure' | 'marks' | 'dynamics' | 'lines' | 'repeats' | 'clefs' | 'chords' | 'lyrics';
 export const ofMeasure = (t: Tab | null) => t === 'key' || t === 'time' || t === 'tempo' || t === 'measure';
 class Store implements Host {
   cloud = new Cloud(this, undefined, () => this.emit());
@@ -319,7 +321,7 @@ class Store implements Host {
     if (this.playing) this.halt();
     this.places.set(this.score, this.cursor);
     this.undoStack.push(this.score); if (this.undoStack.length > 300) this.undoStack.shift();
-    this.redoStack = [];
+    this.redoStack = []; this.typing = '';
     this.settle();
     if (sel) this.sel = sel;
     this.show(s);
@@ -348,7 +350,7 @@ class Store implements Host {
     to.push(this.score);
     this.places.set(this.score, this.cursor);
     this.cursor = this.review?.at ?? this.places.get(s) ?? this.cursor;
-    this.review = null; this.stepChord = null;
+    this.review = null; this.stepChord = null; this.typing = '';
     const ids = new Map(s.events.map((e) => [e.id, e]));
     this.sel = new Set([...this.sel].filter((k) => { const i = k.lastIndexOf(':'); return ids.get(k.slice(0, i))?.notes.some((n) => n.p === +k.slice(i + 1)); }));
     const { head: _, running: _2, ...rest } = s, { title, composer, head, running } = this.score;
@@ -393,7 +395,7 @@ class Store implements Host {
   }
   addPart(id: string) {
     const s = this.score; if (!s) return;
-    const part: Part = { inst: id, ...(instrument(id).strings ? { tab: true } : {}) };
+    const part = M.freshPart(id);
     if (M.layout(s).length + instrument(id).staves.length > M.MAX_STAVES) return this.say('That is as many instruments as one score can hold.');
     this.reshape(M.addPart(s, part), M.partsOf(s).length);
   }
@@ -412,8 +414,8 @@ class Store implements Host {
   }
   swapPart(pi: number, id: string) {
     const s = this.score; if (!s) return;
-    const { inst: was, staves: _, name: _n, tab: _t, tuning: _u, ...rest } = M.partsOf(s)[pi]; if (was === id) return;
-    const part: Part = { ...rest, inst: id, ...(instrument(id).strings ? { tab: true } : {}) }, next = M.changePart(s, pi, part);
+    const { inst: was, staves: _, name: _n, tab: _t, tuning: _u, transposed: _w, ...rest } = M.partsOf(s)[pi]; if (was === id) return;
+    const part: Part = { ...rest, ...M.freshPart(id) }, next = M.changePart(s, pi, part);
     this.reshape(next, pi);
     if (M.partsOf(next)[pi].staves) this.say('There are notes on more staves than this instrument needs, so they were all kept. Move them together and you can remove the extra staff.');
   }
@@ -434,6 +436,8 @@ class Store implements Host {
     });
     const next: Score = { ...s, parts: M.plainParts(parts) };
     if (!next.parts) delete next.parts;
+    // The usual clef can change with the way it's written.
+    if ('transposed' in p && next.clefs) next.clefs = M.tidyClefs(next.clefs, next);
     if ('level' in p) this.show(next); else this.commit(next);
   }
   /** Play this note on another string. */
@@ -629,7 +633,13 @@ class Store implements Host {
   }
 
   // --------------------------------------------------------------- symbols ---
-  openTab(tab: Tab | null) { if (tab && !ofMeasure(tab)) this.lastSymbols = tab; this.panel = tab; this.graceFor = null; this.emit(); }
+  openTab(tab: Tab | null) {
+    if (tab && !ofMeasure(tab)) this.lastSymbols = tab;
+    this.panel = tab; this.graceFor = null; this.typing = '';
+    // The marker waits behind the last note, where there is nothing to name yet.
+    if (tab === 'chords' && this.score && !this.sel.size && this.cursor >= Math.max(1, ...this.score.events.map(M.endOf))) this.cursor = 0;
+    this.emit();
+  }
   openSymbols() { this.openTab(this.panel && !ofMeasure(this.panel) ? null : this.lastSymbols); }
   /** What a symbol goes on: the selection, or else the note just before the marker. */
   get targets(): Ev[] {
@@ -699,6 +709,52 @@ class Store implements Host {
   hasClef(c: M.Clef) { const { staffs, from } = this.clefSpan; return !!this.score && staffs.length > 0 && staffs.every((k) => M.clefAt(this.score!, k, from) === c); }
   hasSign(kind: M.SignKind, n?: number) { const [a, b] = this.signSpan; return !!this.score?.signs?.some((x) => x.kind === kind && (x.to === undefined ? x.m >= a && x.m <= b : a <= x.to && b >= x.m && x.n === n)); }
   clearSymbols() { const t = this.need(); if (t) this.touch(M.clearSymbols(this.score!, new Set(t.map((e) => e.id)))); }
+
+  // --------------------------------------------------- chords and lyrics ---
+  /** The moment a chord symbol goes on: the first selected note, or the marker. */
+  get chordSpot(): number {
+    const s = this.score!, t = this.sel.size ? Math.min(...this.targets.map((e) => e.start)) : this.cursor;
+    return Math.min(t, M.measureStarts(s)[s.measures] - 1);
+  }
+  /** How far chord symbols are shown from concert pitch: the top staff may be for a player who reads in another key. */
+  private get chordShift() { return M.keyShift(M.layout(this.score!)[0], this.here(this.chordSpot).fifths); }
+  get chordHere(): string { const c = this.score!.chords?.find((x) => x.t === this.chordSpot); return c ? moveChord(c.name, this.chordShift) : ''; }
+  /** Names for what is played here, best guess first. */
+  get chordIdeas(): string[] {
+    const s = this.score!, t = this.chordSpot, h = this.here(t), beat = M.beatLen(h.time), len = M.measureLen(h.time), next = s.chords?.find((c) => c.t > t)?.t ?? Infinity;
+    const reach = [beat, len / 2, len].map((x) => Math.min(t + x, h.start + len, next));
+    return nameChord(notesAround(s.events, t, reach), h.fifths).map((x) => moveChord(x, this.chordShift));
+  }
+  /** Returns false when it isn't a chord. Nothing at all takes the symbol away. */
+  putChord(typed: string): boolean {
+    const s = this.score; if (!s) return false;
+    const name = typed.trim() ? parseChord(typed) : null; if (typed.trim() && !name) return false;
+    if ((name ?? '') !== this.chordHere) this.touch(M.setChord(s, this.chordSpot, name && moveChord(name, -this.chordShift)));
+    return true;
+  }
+  /** To the next or previous beat. */
+  chordStep(by: 1 | -1) {
+    const s = this.score!, t = this.chordSpot, st = M.measureStarts(s), h = this.here(t), beat = M.beatLen(h.time), k = (t - h.start) / beat;
+    let to = by > 0 ? Math.min(h.start + (Math.floor(k) + 1) * beat, st[h.m + 1]) : h.start + (Math.ceil(k) - 1) * beat;
+    if (to < h.start) { const p = this.here(Math.max(0, h.start - 1)), b = M.beatLen(p.time); to = h.m ? p.start + (Math.ceil(M.measureLen(p.time) / b) - 1) * b : 0; }
+    if (to >= st[s.measures]) return;
+    this.sel = new Set(); this.moveCursor(to);
+  }
+
+  verse = 0;
+  /** Which words are being typed, so that a whole line of them is one step for undo. */
+  private typing = '';
+  /** The notes the words go under: from the first selected one on, or the whole voice. */
+  get lyricSpot(): { v: VoiceId; from: number } { const t = this.sel.size ? this.targets : []; return t.length ? { v: t[0].v, from: t[0].start } : { v: this.voice, from: 0 }; }
+  get lyrics(): string { const { v, from } = this.lyricSpot; return readWords(this.score!, v, from, this.verse); }
+  /** Returns how many syllables found no note. */
+  setLyrics(text: string): number {
+    const { v, from } = this.lyricSpot, key = `${v} ${from} ${this.verse}`, { score, over } = writeWords(this.score!, v, from, this.verse, text);
+    if (score.events.some((e, i) => e !== this.score!.events[i])) { if (this.typing === key) this.show(score); else { this.touch(score); this.typing = key; } }
+    return over;
+  }
+  doneTyping() { this.typing = ''; }
+  setVerse(n: number) { this.verse = n; this.typing = ''; this.emit(); }
   startGrace(slash: boolean) {
     const t = this.need(); if (!t) return;
     const e = t[0];

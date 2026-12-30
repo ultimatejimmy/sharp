@@ -17,7 +17,7 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 - **Import** PDFs exported from flat.io, MuseScore and similar apps (real notation, not scans), plus MusicXML and MIDI, with all their instruments. It tells you which measures to double-check.
 - **Top of the page:** title, subtitle, composer, arranger, words, notes for the player and copyright.
 
-Not there yet: drums and other unpitched percussion, chord symbols, guitar bends and slides. Clarinet, saxophone, trumpet and other transposing instruments are written at the pitch they sound.
+Clarinet, saxophone, trumpet, horn and other transposing instruments are written the way their players read them, which can be turned off for each one. Chord symbols and up to four verses of lyrics are under Symbols. Not there yet: drums and other unpitched percussion, guitar bends and slides, and chord symbols and lyrics from imported PDFs.
 
 Scores are stored on the device. Use "Back up all" to move them, or sign in to sync them.
 

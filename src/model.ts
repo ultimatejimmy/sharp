@@ -36,6 +36,7 @@ export interface Ev {
   dyn?: Dyn;
   grace?: { notes: number[]; slash: boolean };
   aTempo?: boolean;
+  lyrics?: string[]; // a syllable for each verse, as described in lyrics.ts
 }
 export const MARKS = ['staccato', 'staccatissimo', 'tenuto', 'portato', 'accent', 'marcato', 'fermata', 'trill', 'mordent', 'lowerMordent', 'turn'] as const;
 export type Mark = (typeof MARKS)[number];
@@ -56,8 +57,10 @@ export interface KeySig { m: number; fifths: number }
 export interface Tempo { m: number; bpm: number } // quarter notes per minute
 /** From tick t on, this staff is written in this clef. Kept in ticks so it stays with the notes. */
 export interface ClefChange { t: number; staff: number; clef: Clef }
-/** One instrument in the score. staves: when it has more or fewer than usual, like an organ without pedals. */
-export interface Part { inst: string; name?: string; staves?: number; tab?: boolean; tuning?: string; level?: number }
+/** A chord symbol, in concert pitch. In ticks too, because chords often change while a note is held. */
+export interface Chord { t: number; name: string }
+/** One instrument in the score. staves: when it has more or fewer than usual, like an organ without pedals. transposed: written the way its player reads it. */
+export interface Part { inst: string; name?: string; staves?: number; tab?: boolean; tuning?: string; level?: number; transposed?: boolean }
 /** What else is written at the top of the page, and the copyright line at its foot. */
 export interface Head { subtitle?: string; arranger?: string; lyricist?: string; notes?: string; copyright?: string }
 export const HEAD = ['subtitle', 'arranger', 'lyricist', 'notes', 'copyright'] as const;
@@ -99,6 +102,7 @@ export interface Score {
   lines?: Line[];
   signs?: Sign[];
   clefs?: ClefChange[]; // sorted; none means every staff keeps its usual clef
+  chords?: Chord[]; // sorted, over the top staff
   parts?: Part[]; // top to bottom; none means one piano
   showAllRests?: boolean;
   created: number;
@@ -108,7 +112,9 @@ export interface Score {
 // ------------------------------------------------------------- instruments ---
 
 /** One staff on the page. i counts from the top of the page, k from the top of its instrument, which has n staves from first on. */
-export interface Staff { i: number; k: number; n: number; first: number; pi: number; part: Part; inst: Instrument; clef: Clef; octave: number; label: string }
+export interface Staff { i: number; k: number; n: number; first: number; pi: number; part: Part; inst: Instrument; clef: Clef; octave: number; label: string;
+  /** What the player reads above the sound, besides octaves: semitones and fifths. eight: the octaves its clef sign shows. */
+  up: number; fifths: number; eight: number }
 const PIANO: Part[] = [{ inst: 'piano' }];
 export const partsOf = (s: Pick<Score, 'parts'>): Part[] => (s.parts?.length ? s.parts : PIANO);
 export const MAX_STAVES = 32;
@@ -123,15 +129,19 @@ export function layout(s: Pick<Score, 'parts'>): Staff[] {
   const parts = partsOf(s), old = layouts.get(parts); if (old) return old;
   const out: Staff[] = [];
   parts.forEach((part, pi) => {
-    const inst = instrument(part.inst), n = part.staves ?? inst.staves.length, first = out.length;
+    const inst = instrument(part.inst), n = part.staves ?? inst.staves.length, first = out.length, r = part.transposed ? inst.reads : undefined;
     for (let k = 0; k < n; k++) {
       const d = inst.staves[k] ?? { clef: 'bass' as const, octave: 0, label: '' };
-      out.push({ i: first + k, k, n, first, pi, part, inst, clef: d.clef, octave: d.octave, label: d.label || (n > 1 ? `Staff ${k + 1}` : '') });
+      out.push({ i: first + k, k, n, first, pi, part, inst, clef: r?.clef ?? d.clef, octave: r?.octave ?? d.octave, label: d.label || (n > 1 ? `Staff ${k + 1}` : ''), up: r?.up ?? 0, fifths: r?.fifths ?? 0, eight: r ? 0 : d.octave });
     }
   });
   layouts.set(parts, out);
   return out;
 }
+/** An instrument as it starts out in a score. */
+export const freshPart = (id: string): Part => ({ inst: id, ...(instrument(id).strings ? { tab: true } : {}), ...(instrument(id).reads ? { transposed: true } : {}) });
+/** How far a staff's key signature is from everyone else's, in fifths. Eight sharps are written as four flats. */
+export const keyShift = (x: Staff, fifths: number) => (fifths + x.fifths > 7 ? x.fifths - 12 : x.fifths);
 export const staffInfo = (s: Pick<Score, 'parts'>, staff: number): Staff => layout(s)[staff] ?? layout(s)[0];
 export const voicesOf = (s: Pick<Score, 'parts'>): VoiceId[] => layout(s).flatMap((x) => [x.i * 2, x.i * 2 + 1]);
 /** What an instrument is called in this score. Two violins become Violin 1 and Violin 2. */
@@ -172,6 +182,7 @@ export function changePart(s: Score, pi: number, p: Part): Score {
   const want = p.staves ?? instrument(p.inst).staves.length, n = Math.max(want, full), usual = n === instrument(p.inst).staves.length;
   const { staves: _, ...rest } = p, part: Part = usual ? rest : { ...rest, staves: n };
   if (!instrument(p.inst).strings) delete part.tab;
+  if (!instrument(p.inst).reads) delete part.transposed;
   const parts = partsOf(s).map((x, i) => (i === pi ? part : x));
   return rearrange(s, parts, parts.flatMap((_, i) => (i === pi ? range(0, n).map((k) => own[k] ?? null) : stavesOf(s, i))));
 }
@@ -355,6 +366,12 @@ export function setClef(s: Score, staff: number, from: number, to: number | null
   return { ...s, clefs: tidyClefs([...kept, { t: from, staff, clef }, ...back], s) };
 }
 
+/** Put a chord symbol at a tick, or take it away. */
+export function setChord(s: Score, t: number, name: string | null): Score {
+  const { chords, ...r } = s, list = [...(chords ?? []).filter((c) => c.t !== t), ...(name ? [{ t, name }] : [])].sort((a, b) => a.t - b.t);
+  return list.length ? { ...r, chords: list } : r;
+}
+
 // ---------------------------------------------------------------- lengths ---
 
 const offGrid = (t: number) => t % SMALLEST !== 0;
@@ -463,7 +480,10 @@ export function moveToVoice(s: Score, sel: Sel, v: VoiceId): { score: Score; sel
   for (const e of s.events) {
     const notes = e.notes.filter((n) => sel.has(noteKey(e.id, n.p)));
     // A note that moves whole keeps its identity, and so its slurs and other lines.
-    if (notes.length && e.v !== v) lifted.push({ ...e, id: notes.length === e.notes.length ? e.id : uid(), v, notes });
+    if (!notes.length || e.v === v) continue;
+    // Only a whole chord takes its words along.
+    const whole = notes.length === e.notes.length, { lyrics, ...r } = e;
+    lifted.push({ ...r, ...(whole && lyrics ? { lyrics } : {}), id: whole ? e.id : uid(), v, notes });
   }
   if (!lifted.length) return { score: s, sel };
   const rest = s.events.flatMap((e) => {
@@ -530,12 +550,13 @@ export function insertMeasure(s: Score, m: number): Score {
   return withEvents({
     ...s, measures: s.measures + 1, ...moveSigns(s, (x) => (x >= m ? x + 1 : x)),
     clefs: s.clefs?.map((c) => (c.t > start ? { ...c, t: c.t + len } : c)),
+    ...(s.chords ? { chords: s.chords.map((c) => (c.t >= start ? { ...c, t: c.t + len } : c)) } : {}),
     times: shiftMarks(s.times, next, 1), keys: shiftMarks(s.keys, next, 1), tempos: shiftMarks(s.tempos, next, 1),
   }, events);
 }
 
 export function deleteMeasure(s: Score, m: number): Score {
-  if (s.measures <= 1) return { ...s, events: [], clefs: undefined };
+  if (s.measures <= 1) return { ...s, events: [], clefs: undefined, chords: undefined };
   const st = measureStarts(s), a = st[m], b = st[m + 1];
   const events: Ev[] = [];
   for (const e of s.events) {
@@ -554,7 +575,8 @@ export function deleteMeasure(s: Score, m: number): Score {
   };
   // The clef in force after the deleted measure stays in force.
   const clefs = s.clefs && tidyClefs(s.clefs.map((c) => (c.t <= a ? c : { ...c, t: Math.max(a, c.t - (b - a)) })), s);
-  return withEvents({ ...s, clefs, ...moveSigns(s, (x) => (x === m ? null : x > m ? x - 1 : x)), measures: s.measures - 1, times: drop(s.times), keys: drop(s.keys), tempos: drop(s.tempos) }, events);
+  const chords = s.chords?.flatMap((c) => (c.t < a ? [c] : c.t < b ? [] : [{ ...c, t: c.t - (b - a) }]));
+  return withEvents({ ...s, clefs, ...(chords ? { chords } : {}), ...moveSigns(s, (x) => (x === m ? null : x > m ? x - 1 : x)), measures: s.measures - 1, times: drop(s.times), keys: drop(s.keys), tempos: drop(s.tempos) }, events);
 }
 
 export function setMark<T extends { m: number }>(list: T[], mark: T, same: (a: T, b: T) => boolean): T[] {

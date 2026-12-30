@@ -30,6 +30,7 @@ export function Instruments({ onClose }: { onClose: () => void }) {
               <label class="field">Volume<input type="range" min="0" max="1" step="0.05" value={p.level ?? 1} onInput={(e) => s.tunePart(i, { level: +e.currentTarget.value })} /></label>
               {inst.strings?.length === 6 && <label class="field">Tuning<select value={p.tuning ?? ''} onChange={(e) => s.tunePart(i, { tuning: e.currentTarget.value || undefined })}><option value="">Standard</option>{Object.entries(TUNINGS).map(([k, t]) => <option key={k} value={k}>{t.name}</option>)}</select></label>}
               {inst.strings && <Switch on={!!p.tab} set={(tab) => s.tunePart(i, { tab: tab || undefined })}>Show tab under the notes</Switch>}
+              {inst.reads && <Switch on={!!p.transposed} set={(on) => s.tunePart(i, { transposed: on || undefined })}>Write it the way the player reads it (in {inst.reads.in})</Switch>}
               {(inst.staves.length > 1 || n > 1) && <div class="field">Staves<Pick label="Staves" value={n} set={(x) => s.setStaves(i, x)} options={Array.from({ length: most }, (_, k) => [k + 1, String(k + 1)])} /></div>}
               {far.length > 0 && <div class="field"><span>{far.length === 1 ? '1 note is' : `${far.length} notes are`} too high or low for this instrument</span><button class="btn" onClick={() => { s.select(new Set(far)); onClose(); }}>Show</button></div>}
             </>}
