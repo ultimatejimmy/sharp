@@ -11,6 +11,8 @@ const FAKE = 8795, PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@
 
 (async () => {
   const state = mkdtempSync(join(tmpdir(), 'sharp-server-')); let log = '';
+  // Stands in for GitHub, where problem reports go.
+  const filed = [], github = require('node:http').createServer((q, r) => { let t = ''; q.on('data', (d) => { t += d; }); q.on('end', () => { r.setHeader('content-type', 'application/json'); filed.push({ to: `${q.method} ${q.url}`, key: q.headers.authorization, ...JSON.parse(t) }); r.end('{}'); }); }).listen(FAKE + 1);
   // Stands in for Google's search, and remembers what it was asked.
   const asked = [], google = require('node:http').createServer((q, r) => {
     const u = new URL(q.url, 'http://x'); asked.push({ path: u.pathname, key: q.headers['x-goog-api-key'], ...Object.fromEntries(u.searchParams) }); r.setHeader('content-type', 'application/json');
@@ -18,7 +20,7 @@ const FAKE = 8795, PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@
     const ids = ['HarborSong1', 'GrownUpsVid', 'NoEmbedding', 'HarborSong2'];
     r.end(JSON.stringify({ items: u.pathname === '/search' ? ids.map((videoId) => ({ id: { videoId } })) : ids.toReversed().map((id) => ({ id, snippet: { title: `${id} & "more"`, channelTitle: 'C. Major - Topic' }, contentDetails: { duration: 'PT1H2M3S', contentRating: id === 'GrownUpsVid' ? { ytRating: 'ytAgeRestricted' } : {} }, status: { embeddable: id !== 'NoEmbedding' } })) }));
   }).listen(FAKE);
-  const dev = spawn(join(__dirname, '../server/node_modules/.bin/wrangler'), ['dev', '--local', '--test-scheduled', '--port', String(PORT), '--persist-to', state, '--host', `localhost:${PORT}`, '--var', 'DEV_MODE:true', '--var', `INVITED:${ME}, ${OTHER} ,${THIRD}`, '--var', 'YOUTUBE_API_KEY:made-up', '--var', `YOUTUBE_API:http://localhost:${FAKE}/`], { cwd: join(__dirname, '../server'), detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+  const dev = spawn(join(__dirname, '../server/node_modules/.bin/wrangler'), ['dev', '--local', '--test-scheduled', '--port', String(PORT), '--persist-to', state, '--host', `localhost:${PORT}`, '--var', 'DEV_MODE:true', '--var', `INVITED:${ME}, ${OTHER} ,${THIRD}`, '--var', 'YOUTUBE_API_KEY:made-up', '--var', 'GITHUB_TOKEN:made-up', '--var', 'REPORTS_REPO:me/reports', '--var', `GITHUB_API:http://localhost:${FAKE + 1}`, '--var', `YOUTUBE_API:http://localhost:${FAKE}/`], { cwd: join(__dirname, '../server'), detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
   dev.stdout.on('data', (d) => { log += d; }); dev.stderr.on('data', (d) => { log += d; });
   // A second one without a list of who may come in.
   const state2 = mkdtempSync(join(tmpdir(), 'sharp-server-')), PORT2 = PORT + 1; let log2 = '';
@@ -71,6 +73,11 @@ const FAKE = 8795, PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@
       assert.equal((await a('me')).videos, true); const found = await a('videos?q=' + encodeURIComponent('  Harbor   Theme ')); assert.deepEqual(found.items.map((x) => x.id), ['HarborSong1', 'HarborSong2']); assert.deepEqual(found.items[0], { id: 'HarborSong1', title: 'HarborSong1 & "more"', channel: 'C. Major', seconds: 3723 });
       assert.deepEqual([asked[0].q, asked[0].safeSearch, asked[0].videoCategoryId, asked[0].videoEmbeddable, asked[0].videoSyndicated, asked[0].key], ['harbor theme', 'strict', '10', 'true', 'true', 'made-up']);
       const n = asked.length; assert.equal((await b('videos?q=harbor%20theme')).items.length, 2); assert.equal(asked.length, n); assert.equal((await a('videos?q=%20')).status, 400); assert.match((await a('videos?q=broken')).error, /used up/);
+      // A report is filed as plain text, without saying who sent it, and nothing extra gets through.
+      assert.equal((await a('me')).reports, true); assert.equal((await stranger('report', { text: 'hello' })).status, 401); assert.equal((await a('report', { text: ' ' })).status, 400); assert.equal(filed.length, 0);
+      assert.equal((await a('report', { text: 'It broke @someone\n``` <b>', about: 'Version: 1', score: 'private' })).ok, true);
+      assert.deepEqual(filed.map((x) => [x.to, x.key]), [['POST /repos/me/reports/issues', 'Bearer made-up']]);
+      assert.equal(filed[0].title, 'It broke @someone'); assert.ok(filed[0].body.startsWith('````text\nIt broke @someone\n``` <b>\n````\n'), filed[0].body); assert.ok(!/example\.com|private/.test(JSON.stringify(filed)));
       // More than one page.
       for (let i = 0; i < 3; i++) await a('sync', { items: [...Array(8)].map((_, k) => ({ id: `p${i}-${k}`, base: 0, data: 'd', title: '', at: 1 })) });
       const p1 = await a('sync?since=0'); assert.equal(p1.more, true); assert.equal(p1.items.length, 10);

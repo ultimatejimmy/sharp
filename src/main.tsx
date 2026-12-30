@@ -4,8 +4,10 @@ import './ui/style.css';
 import { App } from './ui/App';
 import { loadFonts } from './render';
 import { store } from './store';
+import { watch } from './trail';
 import { videoFrom } from './video';
 
+watch();
 const root = document.getElementById('root')!;
 void loadFonts().then(() => {
   document.getElementById('about')?.remove(); // what index.html says to readers that don't run the app

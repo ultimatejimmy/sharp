@@ -12,13 +12,14 @@ import { Heading } from './Heading';
 import { Instruments } from './Instruments';
 import { Keys } from './Keys';
 import { RunningSheet } from './Running';
+import { Report } from './Report';
 import { SettingsSheet } from './SettingsSheet';
 import { PublishSheet } from './Publish';
 import { More, SPEEDS } from './More';
 import { VideoPanel, videoKeys } from './Video';
 import { download, safeName } from './files';
 
-type Panel = 'share' | 'publish' | 'settings' | 'parts' | 'running' | 'more' | null;
+type Panel = 'share' | 'publish' | 'settings' | 'parts' | 'running' | 'more' | 'report' | null;
 
 export function Editor() {
   const s = useStore(), score = s.score!;
@@ -132,6 +133,7 @@ export function Editor() {
       </div>
       {s.queue && <Queue />}
       <div class="dock"><Dock openParts={() => setPanel('parts')} />{s.set.piano && <Keys />}</div>
+      {panel === 'report' && <Report onClose={() => setPanel(null)} />}
       {panel === 'settings' && <SettingsSheet onClose={() => setPanel(null)} />}
       {panel === 'running' && <RunningSheet part={part >= 0 ? partName(score, part) : ''} onClose={() => setPanel(null)} />}
       {panel === 'parts' && <Instruments onClose={() => setPanel(null)} />}

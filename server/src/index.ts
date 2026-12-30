@@ -1,7 +1,7 @@
 // Accounts, syncing and older versions for Sharp Composer. The app itself is served as plain files.
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse, type AuthenticationResponseJSON, type RegistrationResponseJSON } from '@simplewebauthn/server';
 
-interface Env { DB: D1Database; ASSETS: Fetcher; MAIL_FROM: string; BREVO_API_KEY?: string; INVITED?: string; DEV_MODE?: string; YOUTUBE_API_KEY?: string; YOUTUBE_API?: string }
+interface Env { DB: D1Database; ASSETS: Fetcher; MAIL_FROM: string; BREVO_API_KEY?: string; INVITED?: string; DEV_MODE?: string; YOUTUBE_API_KEY?: string; YOUTUBE_API?: string; GITHUB_TOKEN?: string; REPORTS_REPO?: string; GITHUB_API?: string }
 interface User { id: string; email: string }
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
@@ -145,7 +145,7 @@ async function useKey(env: Env, req: Request, b: { ticket?: unknown; response: A
 }
 async function me(env: Env, user: User, headers = {}) {
   const [keys, sessions] = await env.DB.batch([env.DB.prepare('SELECT id, name, created FROM passkeys WHERE user = ? ORDER BY created').bind(user.id), env.DB.prepare('SELECT COUNT(*) n FROM sessions WHERE user = ? AND seen > ?').bind(user.id, Date.now() - SESSION)]);
-  return json({ email: user.email, passkeys: keys.results, devices: (sessions.results[0] as { n: number }).n, videos: !!env.YOUTUBE_API_KEY }, headers);
+  return json({ email: user.email, passkeys: keys.results, devices: (sessions.results[0] as { n: number }).n, videos: !!env.YOUTUBE_API_KEY, reports: reporting(env) }, headers);
 }
 
 // --------------------------------------------------------------- YouTube ---
@@ -177,6 +177,21 @@ async function videos(env: Env, req: Request, user: User, asked: string) {
   }).sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
   await env.DB.prepare('INSERT OR REPLACE INTO searches(key, data, at) VALUES(?, ?, ?)').bind(key, JSON.stringify(items), now).run();
   return json({ items });
+}
+
+// ------------------------------------------------------- problem reports ---
+const reporting = (env: Env) => !!env.GITHUB_TOKEN && !!env.REPORTS_REPO;
+/** Shown exactly as written: inside a fence nothing links, notifies anyone or loads. */
+const fenced = (t: string) => { const f = '`'.repeat(Math.max(2, ...[...t.matchAll(/`+/g)].map((x) => x[0].length)) + 1); return `${f}text\n${t}\n${f}`; };
+/** Files a report as an issue that anyone can read. It says nothing about who sent it. */
+async function report(env: Env, user: User, b: { text?: unknown; about?: unknown }) {
+  if (!reporting(env)) throw new Refusal(503, 'Reports are not set up yet.');
+  const text = String(b.text ?? '').trim().slice(0, 3000), about = String(b.about ?? '').slice(0, 12_000); if (text.length < 3) throw new Refusal(400, 'Say what went wrong first.');
+  await limit(env, 'report ' + user.id, 10, DAY, 'That was a lot of reports for one day. Try again tomorrow.');
+  await limit(env, 'report', 50, DAY, 'Too many reports came in today. Try again tomorrow.');
+  const r = await fetch(`${env.GITHUB_API ?? 'https://api.github.com'}/repos/${env.REPORTS_REPO}/issues`, { method: 'POST', headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'sharp-composer', 'x-github-api-version': '2022-11-28' }, body: JSON.stringify({ title: text.split('\n')[0].slice(0, 80), body: `${fenced(text)}\n\n${fenced(about)}\n\nSent from inside Sharp.` }) });
+  if (!r.ok) { console.log(`GitHub issue failed: ${r.status} ${(await r.text()).slice(0, 300)}`); throw new Refusal(502, 'The report could not be sent. Try again later.'); }
+  return json({ ok: true });
 }
 
 // --------------------------------------------------------------- syncing ---
@@ -228,7 +243,7 @@ async function version(env: Env, { user }: Who, id: string, rev: number) {
 // --------------------------------------------------------------- routing ---
 async function api(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url), path = url.pathname.slice(5), get = req.method === 'GET';
-  if (path === 'health') return json({ ok: true, email: !!env.BREVO_API_KEY, videos: !!env.YOUTUBE_API_KEY, invited: guests(env).length || 'anyone' });
+  if (path === 'health') return json({ ok: true, email: !!env.BREVO_API_KEY, videos: !!env.YOUTUBE_API_KEY, reports: reporting(env), invited: guests(env).length || 'anyone' });
   await tables(env);
   // Nothing may be changed on behalf of another website.
   if (!get) {
@@ -256,6 +271,7 @@ async function api(req: Request, env: Env): Promise<Response> {
     case 'version': return version(env, w, url.searchParams.get('id') ?? '', +(url.searchParams.get('rev') ?? 0) || 0);
   } else switch (path) {
     case 'sync': return push(env, w, b);
+    case 'report': return report(env, user, b);
     case 'key/new': return newKey(env, req, w);
     case 'key/add': return addKey(env, req, w, b);
     case 'key/remove': await env.DB.prepare('DELETE FROM passkeys WHERE user = ? AND id = ?').bind(user.id, String(b.id)).run(); return me(env, user);

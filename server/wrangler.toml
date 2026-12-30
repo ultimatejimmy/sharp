@@ -24,6 +24,7 @@ crons = ["23 4 * * *"] # clears out what has expired
 
 [vars]
 MAIL_FROM = "Sharp Composer <sharp@jimmypautz.com>"
+REPORTS_REPO = "ultimatejimmy/sharp" # problem reports become issues here
 
 [observability]
 enabled = true
@@ -31,4 +32,5 @@ enabled = true
 # Secrets, set in the Cloudflare dashboard and never in this file:
 #   BREVO_API_KEY  sends the sign-in codes
 #   YOUTUBE_API_KEY  optional: lets people who are signed in search YouTube for music
+#   GITHUB_TOKEN   optional: lets people who are signed in report problems, as issues in REPORTS_REPO
 #   INVITED        optional: only these email addresses may sign in, separated by commas. Without it anyone can

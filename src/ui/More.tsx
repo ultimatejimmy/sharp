@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact';
-import { Cable, ClipboardPaste, Copy, Gauge, Layers, Music4, Redo2, Settings, Share, TvMinimalPlay, ZoomIn, ZoomOut } from 'lucide-preact';
+import { Bug, Cable, ClipboardPaste, Copy, Gauge, Layers, Music4, Redo2, Settings, Share, TvMinimalPlay, ZoomIn, ZoomOut } from 'lucide-preact';
 import { partName, partsOf } from '../model';
 import type { Tab } from '../store';
 import { connectKeyboard, MIDI_TEXT } from './Dock';
@@ -7,7 +7,7 @@ import { keysFor, Sheet, useStore } from './parts';
 
 export const SPEEDS = [50, 60, 75, 90, 100, 125];
 /** On a phone, everything that is not needed all the time, with its name written out. */
-export function More({ onClose, open }: { onClose: () => void; open: (p: 'share' | 'settings' | 'parts') => void }) {
+export function More({ onClose, open }: { onClose: () => void; open: (p: 'share' | 'settings' | 'parts' | 'report') => void }) {
   const s = useStore(), h = s.here(), parts = partsOf(s.score!);
   const go = (f: () => void) => () => { onClose(); f(); };
   const tile = (icon: ComponentChildren, name: string, f: () => void, off = false) => <button class="btn" disabled={off} onClick={go(f)}>{icon}{name}</button>;
@@ -27,6 +27,7 @@ export function More({ onClose, open }: { onClose: () => void; open: (p: 'share'
         {row(<Cable />, 'MIDI keyboard', () => connectKeyboard(), MIDI_TEXT[s.midi])}
         {row(<Share />, 'Print or export', () => open('share'))}
         {row(<Settings />, 'Settings', () => open('settings'))}
+        {s.cloud.me?.reports && row(<Bug />, 'Report a problem', () => open('report'))}
       </div>
     </Sheet>
   );

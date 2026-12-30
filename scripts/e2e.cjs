@@ -915,6 +915,21 @@ function fakeMidi() {
       await button('Undo').click(); assert.equal((await saved(page)).events.length, 0); await more('Redo'); assert.equal((await saved(page)).events.length, 3);
       await ctx.close(); return errors;
     },
+    // A problem report shows what it will send, keeps the words if sending fails, and stays out of sight without an account.
+    async report() {
+      const { page, ctx, errors } = await start({ serviceWorkers: 'block' }, 'Harbor theme'), button = (name) => page.getByRole('button', { name, exact: true }), sent = []; let fail = true;
+      await button('Settings').click(); await page.getByRole('dialog', { name: 'Settings' }).waitFor(); assert.equal(await button('Report a problem').count(), 0); await button('Close').click();
+      await ctx.route('**/api/me', (r) => r.fulfill({ json: { email: 'a@example.com', passkeys: [], devices: 1, reports: true } })); await ctx.route('**/api/sync*', (r) => r.fulfill({ json: { items: [], seq: 0, more: false } }));
+      await ctx.route('**/api/report', (r) => { sent.push(r.request().postDataJSON()); return fail ? r.fulfill({ status: 502, json: { error: 'The report could not be sent. Try again later.' } }) : r.fulfill({ json: { ok: true } }); });
+      await page.reload(); await page.getByText('Harbor theme').first().click(); await button('Symbols').click(); await page.evaluate(() => { setTimeout(() => { throw new Error('made up for the test'); }); }); await button('Settings').click(); await button('Report a problem').click();
+      const box = page.getByRole('dialog', { name: 'Report a problem' }), send = box.getByRole('button', { name: 'Send' }); assert.equal(await send.isDisabled(), true); await box.getByLabel('What went wrong?').fill('The staccato fell off');
+      await box.getByText('What else gets sent').click(); const seen = await box.locator('pre').textContent(); await shot(page, 'report');
+      await send.click(); await box.getByText('could not be sent').waitFor(); assert.equal(await box.getByLabel('What went wrong?').inputValue(), 'The staccato fell off');
+      await box.getByRole('button', { name: 'Close' }).click(); fail = false; await page.setViewportSize({ width: 360, height: 640 }); await button('More').click(); await button('Report a problem').click(); assert.equal(await box.getByLabel('What went wrong?').inputValue(), 'The staccato fell off'); await shot(page, 'report-phone');
+      assert.ok(await page.evaluate(() => { const d = document.querySelector('dialog'); return d.scrollWidth <= d.clientWidth; })); await send.click(); await page.getByText('Sent. Thank you!').waitFor();
+      assert.equal(sent.length, 2); assert.equal(sent[0].about, seen); assert.deepEqual(Object.keys(sent[0]), ['text', 'about']); assert.match(seen, /Last taps:[\s\S]*Symbols/); assert.match(seen, /made up for the test/); assert.ok(!/Harbor|example\.com/.test(seen), seen);
+      await ctx.close(); return errors.filter((e) => !/Failed to load|made up/.test(e));
+    },
     // Signed in, YouTube can be searched from here, and the piece's own name is looked up first.
     async videosearch() {
       const { page, ctx, errors } = await start({ serviceWorkers: 'block' }, 'Harbor theme'), button = (name) => page.getByRole('button', { name, exact: true }), asked = [];

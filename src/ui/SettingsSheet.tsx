@@ -1,7 +1,11 @@
+import { useState } from 'preact/hooks';
+import { Bug } from 'lucide-preact';
+import { Report } from './Report';
 import { Pick, Sheet, Switch, useStore } from './parts';
 
 export function SettingsSheet({ onClose }: { onClose: () => void }) {
-  const s = useStore(), q = s.set;
+  const s = useStore(), q = s.set, [report, setReport] = useState(false);
+  if (report) return <Report onClose={onClose} />;
   return (
     <Sheet title="Settings" onClose={onClose}>
       <label class="field">Volume<input type="range" min="0" max="1" step="0.05" value={q.volume} onInput={(e) => s.change({ volume: +e.currentTarget.value })} /></label>
@@ -15,6 +19,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
       <Switch on={q.dragAll} set={(v) => s.change({ dragAll: v })}>Drag across more than one staff at once</Switch>
       <h3>Look</h3>
       <div class="field">Theme<Pick label="Theme" value={q.theme} options={[['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']]} set={(v) => s.change({ theme: v })} /></div>
+      {s.cloud.me?.reports && <button class="btn" onClick={() => setReport(true)}><Bug />Report a problem</button>}
       <p class="soft">Sharp Composer. Piano sound: Salamander Grand Piano by Alexander Holm, CC BY 3.0. Notation: VexFlow. MP3: LAME.</p>
     </Sheet>
   );

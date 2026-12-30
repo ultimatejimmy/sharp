@@ -13,7 +13,7 @@ export interface Host {
   fork(id: string): void;
 }
 export interface Remote { id: string; rev: number; data: string | null; title: string; at: number }
-export interface Account { email: string; passkeys: { id: string; name: string; created: number }[]; devices: number; videos?: boolean }
+export interface Account { email: string; passkeys: { id: string; name: string; created: number }[]; devices: number; videos?: boolean; reports?: boolean }
 /** A video from a search. */
 export interface Found { id: string; title: string; channel: string; seconds: number }
 export interface OldVersion { id: string; rev: number; title: string; at: number; kept: number }
