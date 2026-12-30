@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { Cable, Undo2, ChevronsUpDown, ArrowDown, ArrowUp, Music4, Delete, Ear, Hand, ListPlus, Mic, Piano, Scissors, SkipForward, X, Split, Square } from 'lucide-preact';
+import { Cable, Undo2, ChevronsUpDown, ArrowDown, ArrowUp, Music4, Delete, Ear, Hand, Layers, ListPlus, Mic, Piano, Scissors, SkipForward, X, Split, Square } from 'lucide-preact';
 import { ofMeasure, store, type Mode, type Tab } from '../store';
 import { fingering, FRETS } from '../tab';
 import { layerOf, layout, noteKey, partName, partsOf, staffInfo, staffOf, stringsOf, type Staff, type VoiceId } from '../model';
@@ -24,7 +24,7 @@ export function Tray() {
     : s.playing ? ['', null]
     : s.sel.size ? ['selected', <Selected colors={colors} setColors={setColors} />]
     : s.review ? ['fix', <Review />]
-    : s.mode === 'step' ? ['step', <div class="line"><Lengths /><button class="btn" onClick={() => s.skip()}><SkipForward />Leave a gap</button></div>]
+    : s.mode === 'step' ? ['step', <div class="line"><Lengths /><button class="btn" onClick={() => s.skip()}><SkipForward />Leave a gap</button>{s.chord && <button class="btn main" disabled={!s.chord.length} onClick={() => s.writeChord()}>Write chord</button>}</div>]
     : !s.score!.events.length ? ['start', <Start />] : ['', null];
   if (kind !== was.current) { was.current = kind; since.current = performance.now(); }
   // The page scrolls that much further, and keeps the current line out from under it.
@@ -59,7 +59,7 @@ export function Dock({ openParts }: { openParts: () => void }) {
   if (here.n > 1) voices.push(['both', 'Both', here.label === 'High strings' || !/hand/.test(own[0].label) ? 'Both staves, sorted high and low' : 'Both hands, sorted onto both staves']);
   const hand = s.hands ? 'both' : String(s.voice), setHand = (v: string) => { if (v === 'both') { s.hands = true; s.emit(); } else s.setVoice(+v as VoiceId); };
   const chip = (tab: Tab, name: string, text: string) => <button class="btn fact" aria-label={`${name}: ${text}`} aria-pressed={s.panel === tab} onClick={() => s.openTab(s.panel === tab ? null : tab)}><small>{name}</small><b>{text}</b></button>;
-  const click = s.mode === 'play' && s.set.click, tight = low && (innerWidth < 1250 || many > 1 || click);
+  const click = s.mode === 'play' && s.set.click, tight = low && (innerWidth < 1250 || many > 1 || click), slim = low && innerWidth < 1100 && s.set.piano;
   const Icon = { play: Mic, step: ListPlus, listen: Ear }[s.mode];
   return (
     <div class="line tools">
@@ -76,7 +76,8 @@ export function Dock({ openParts }: { openParts: () => void }) {
         {chip('measure', 'Measure', `${h.m + 1} of ${s.score!.measures}`)}
       </span>
       <button class={(tight ? 'icon' : 'btn') + ' push'} aria-label="Backspace" title="Delete the last note, or whatever is selected" onClick={() => s.backspace()}><Delete />{!tight && 'Backspace'}</button>
-      <button class="btn" aria-pressed={!!s.panel && !ofMeasure(s.panel)} title="Articulation, dynamics, slurs, pedal, repeats and more" onClick={() => s.openSymbols()}><Music4 />Symbols</button>
+      <button class={slim ? 'icon' : 'btn'} aria-label="Symbols" aria-pressed={!!s.panel && !ofMeasure(s.panel)} title="Articulation, dynamics, slurs, pedal, repeats and more" onClick={() => s.openSymbols()}><Music4 />{!slim && 'Symbols'}</button>
+      {s.set.piano && <button class="icon" aria-label="Build chord" title="Build chord: tap its notes one at a time" aria-pressed={!!s.chord} onClick={() => { s.build(!s.chord); if (s.chord) s.say('Tap the notes of a chord, then Write chord.'); }}><Layers /></button>}
       <button class="icon" aria-label="On-screen piano" aria-pressed={s.set.piano} onClick={() => s.change({ piano: !s.set.piano })}><Piano /></button>
     </div>
   );

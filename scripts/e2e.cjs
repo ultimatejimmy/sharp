@@ -293,7 +293,7 @@ function fakeMidi() {
       await b(/^Measure: /).click(); assert.equal(await page.locator('.tray').count(), 0, 'a second tap closes it');
       // Hands, and the metronome with its Record button, still fit on the row.
       await hand(page, 'Left hand, voice 1'); assert.equal(await inHand(page), 'Left hand, voice 1'); assert.equal((await saved(page)).measures, n - 1);
-      await b(/^Input: /).click(); await page.getByRole('switch', { name: 'Metronome' }).click(); await b('Record').waitFor(); await page.keyboard.press('Escape');
+      await b(/^Input: /).click(); await page.getByRole('switch', { name: 'Metronome' }).click(); await b('Record').waitFor(); await page.keyboard.press('Escape'); await b('On-screen piano').click(); assert.ok((await box('.tools')).height < 50, 'the chord button fits too'); await reachable(page, 'with piano'); await b('On-screen piano').click();
       assert.ok((await box('.dock')).height < 70); await reachable(page, 'with Record');
       return errors;
     },
@@ -315,10 +315,12 @@ function fakeMidi() {
       assert.equal(await write.isDisabled(), true);
       for (const p of [48, 50, 52, 55, 60]) await tap(p);
       assert.equal(await lit(), 5); await tap(50); assert.equal(await lit(), 4);
-      await write.click(); await page.waitForTimeout(500); assert.equal(await lit(), 0);
+      await shot(page, 'chord'); await write.click(); await page.waitForTimeout(500); assert.equal(await lit(), 0);
       await tap(53); await write.click();
       const next = (await saved(page)).events.slice(-2); assert.deepEqual(next.map((e) => e.notes.map((n) => n.p)), [[48, 52, 55, 60], [53]]); assert.equal(next[1].start - next[0].start, 480);
-      await tap(48); await page.getByRole('button', { name: 'Backspace' }).click(); assert.equal(await lit(), 0); assert.equal((await saved(page)).events.length, s.events.length + 3);
+      // An open panel makes way for Write chord.
+      await page.getByRole('button', { name: 'Symbols' }).click(); assert.equal(await write.count(), 0); await tap(48); assert.equal(await write.isVisible(), true);
+      await page.getByRole('button', { name: 'Backspace' }).click(); assert.equal(await lit(), 0); assert.equal((await saved(page)).events.length, s.events.length + 3);
       await page.getByRole('button', { name: 'Build chord' }).click(); assert.equal(await write.count(), 0);
       return errors;
     },

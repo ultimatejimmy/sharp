@@ -742,15 +742,15 @@ class Store implements Host {
     const has = this.chord!.find((n) => n.p === p && n.str === str), gone = this.chord!.filter((n) => n === has || n.p === p || (str !== undefined && n.str === str)); // a string plays one note at a time
     this.chord = this.chord!.filter((n) => !gone.includes(n));
     for (const n of gone) this.release(n.p);
-    if (!has) { if (this.playing) this.halt(); this.chord.push(str === undefined ? { p } : { p, str }); this.down.add(p); this.piano.start(); this.piano.noteOn(p, 84); }
+    if (!has) { if (this.playing) this.halt(); this.settle(); this.sel = new Set(); this.panel = null; this.chord.push(str === undefined ? { p } : { p, str }); this.down.add(p); this.piano.start(); this.piano.noteOn(p, 84); }
     this.emit();
   }
   writeChord() {
     const l = this.chord ?? []; if (!l.length || !this.score) return;
     for (const n of l) this.release(n.p);
     this.chord = [];
-    if (this.graceFor) for (const n of l) this.addGrace(n.p);
-    else { for (const n of l) this.stepOn(n.p, n.str); const c = this.stepChord!; this.cursor = c.start + c.dur; this.stepChord = null; }
+    for (const n of l) this.stepOn(n.p, n.str);
+    const c = this.stepChord!; this.cursor = c.start + c.dur; this.stepChord = null;
     for (const n of l) this.blip(n.p);
     this.emit();
   }
