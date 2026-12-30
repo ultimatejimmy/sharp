@@ -1,4 +1,5 @@
 // Everything the app knows, and everything it can do.
+import { Watcher, type Video } from './video';
 import { fromKey, nextPiece, pieceOf } from './drums';
 import { type Running, tidyRunning } from './running';
 import * as M from './model';
@@ -24,9 +25,9 @@ export type Tup = 0 | 2 | 3 | 5;
 const TUP: Record<Tup, number> = { 0: 1, 2: 3 / 2, 3: 2 / 3, 5: 4 / 5 };
 interface Settings {
   volume: number; pause: number; finest: 240 | 120 | 60; triplets: boolean; splitHeld: boolean;
-  zoom: number; piano: boolean; frets: boolean; last?: string; sort: Sort; running?: Running; dragAll: boolean; backedUp?: number; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
+  zoom: number; piano: boolean; frets: boolean; last?: string; sort: Sort; running?: Running; dragAll: boolean; jump: number; watching: boolean; backedUp?: number; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
 }
-const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, frets: true, dragAll: false, click: false, shift: true, theme: 'auto', sort: { by: 'changed', flip: false } };
+const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, frets: true, dragAll: false, jump: 5, watching: false, click: false, shift: true, theme: 'auto', sort: { by: 'changed', flip: false } };
 
 interface Take { notes: Played[]; open: Map<number, Played>; t0: number | null }
 export interface Review { base: Score; played: Played[]; guess: Guess; at: number; voice: VoiceId; hands: boolean; click: boolean; bpm: number; sure: number; length?: number; ids: Set<string> }
@@ -75,6 +76,11 @@ class Store implements Host {
   toast = '';
   set: Settings;
   readonly piano = new Band();
+  readonly watch = new Watcher();
+  /** Where the video that is about to open should start. */
+  startAt: number | undefined;
+  /** A video sent here from another app. */
+  shared: { id: string; t: number; title: string } | null = null;
 
   private undoStack: Score[] = [];
   private redoStack: Score[] = [];
@@ -94,6 +100,7 @@ class Store implements Host {
     // Changing any setting used to save the old, quieter usual volume too.
     try { if (this.set.volume === 0.8 && !localStorage.getItem('sharp-louder')) this.set.volume = 1; localStorage.setItem('sharp-louder', '1'); } catch { /* private mode */ }
     this.piano.setVolume(this.set.volume);
+    this.watch.onPlay = () => { if (this.playing) this.halt(); };
     this.piano.onMissing = (id) => this.say(`Couldn’t load the ${instrument(id).name.toLowerCase()} sound, so the piano fills in. Connect to the internet once and it stays on this device.`);
   }
   subscribe(f: () => void) { this.listeners.add(f); return () => { this.listeners.delete(f); }; }
@@ -160,7 +167,7 @@ class Store implements Host {
     if (here && !now && (this.saveTimer || this.take || this.playing || this.recording)) return 'later';
     this.scores = old ? this.scores.map((x) => (x === old ? s : x)) : [s, ...this.scores]; this.keep(s);
     if (here) {
-      const same = plain({ ...old, tags: 0, star: 0 }) === plain({ ...s, tags: 0, star: 0 }); this.score = s;
+      const same = plain({ ...old, tags: 0, star: 0, video: 0 }) === plain({ ...s, tags: 0, star: 0, video: 0 }); this.score = s;
       if (!same) { this.undoStack = []; this.redoStack = []; this.sel = new Set(); this.review = null; this.stepChord = null; this.graceFor = null; this.cursor = Math.min(this.cursor, M.measureStarts(s)[s.measures]); this.voice = 0; this.say('Updated with the changes from your other device.'); }
     }
     this.emit(); return true;
@@ -173,8 +180,8 @@ class Store implements Host {
   join(id: string, theirs: unknown): unknown | null {
     const mine = this.get(id)!.data as Score & Playlist, t = theirs as Score & Playlist;
     if (id.startsWith(LIST)) return { ...t, name: mine.name, scores: [...new Set([...(t.scores ?? []), ...mine.scores])] };
-    if (plain({ ...mine, tags: 0, star: 0 }) !== plain({ ...t, tags: 0, star: 0 })) return null;
-    const n = { ...mine, tags: tidyTags([...(t.tags ?? []), ...(mine.tags ?? [])]), star: mine.star || t.star }; if (!n.tags) delete n.tags; if (!n.star) delete n.star;
+    if (plain({ ...mine, tags: 0, star: 0, video: 0 }) !== plain({ ...t, tags: 0, star: 0, video: 0 })) return null;
+    const n = { ...mine, tags: tidyTags([...(t.tags ?? []), ...(mine.tags ?? [])]), star: mine.star || t.star, video: mine.video ?? t.video }; if (!n.tags) delete n.tags; if (!n.star) delete n.star; if (!n.video) delete n.video;
     return n;
   }
   fork(id: string) {
@@ -198,6 +205,7 @@ class Store implements Host {
   open(s: Score, queue: Store['queue'] = null) {
     this.queue = queue;
     if (this.set.last !== s.id) this.change({ last: s.id });
+    if (!s.video && this.set.watching) this.change({ watching: false });
     this.score = s; this.undoStack = []; this.redoStack = []; this.sel = new Set();
     this.cursor = 0; this.voice = 0; this.hands &&= this.staff.n > 1; this.review = null; this.panel = null;
     this.piano.want(M.partsOf(s).map((p) => p.inst)); this.learned = null; this.take = null;
@@ -339,6 +347,20 @@ class Store implements Host {
     const { running: _, ...s } = this.score, running = tidyRunning(r);
     this.show(running ? { ...s, running } : s);
   }
+  /** The video belongs to the score, but undo leaves it alone and it doesn't count as a change to the music. */
+  setVideo(v: Video, from?: number) {
+    if (!this.score) return;
+    const was = this.score.video?.id; this.score = { ...this.score, video: v }; this.scores = this.scores.map((x) => (x.id === this.score!.id ? this.score! : x));
+    if (was === v.id) { this.watch.mark(v); if (from !== undefined) this.watch.seek(from); } else this.startAt = from;
+    clearTimeout(this.saveTimer); this.saveTimer = window.setTimeout(() => this.save(), 400); this.emit();
+  }
+  watchVideo(on: boolean) { this.change({ watching: on }); }
+  /** Open a score, or a new one, with the video that was shared. */
+  useShared(s: Score | null) {
+    const x = this.shared; if (!x) return; this.shared = null;
+    if (s) this.open(s); else this.create({ title: x.title || 'Untitled', composer: '', num: 4, den: 4, fifths: 0, bpm: 100 });
+    this.setVideo({ ...(this.score!.video?.id === x.id ? this.score!.video : {}), id: x.id }, x.t || undefined); this.watchVideo(true);
+  }
   retitle(p: { title?: string; composer?: string }) { if (this.score) this.show({ ...this.score, ...p }); }
   get canUndo() { return this.undoStack.length > 0; }
   get canRedo() { return this.redoStack.length > 0; }
@@ -354,8 +376,8 @@ class Store implements Host {
     this.review = null; this.stepChord = null; this.typing = '';
     const ids = new Map(s.events.map((e) => [e.id, e]));
     this.sel = new Set([...this.sel].filter((k) => { const i = k.lastIndexOf(':'); return ids.get(k.slice(0, i))?.notes.some((n) => n.p === +k.slice(i + 1)); }));
-    const { head: _, running: _2, ...rest } = s, { title, composer, head, running } = this.score;
-    this.show({ ...rest, title, composer, ...(head ? { head } : {}), ...(running ? { running } : {}) });
+    const { head: _, running: _2, video: _3, ...rest } = s, { title, composer, head, running, video } = this.score;
+    this.show({ ...rest, title, composer, ...(head ? { head } : {}), ...(running ? { running } : {}), ...(video ? { video } : {}) });
     this.steady();
     this.cursor = Math.min(this.cursor, M.measureStarts(s)[s.measures]);
     this.emit();
@@ -987,7 +1009,7 @@ class Store implements Host {
     else if (this.review) from = this.review.at;
     if (from >= end) from = 0;
     if (!end) return this.say('Nothing to play yet.');
-    this.playing = true;
+    this.playing = true; this.watch.pause();
     this.piano.play(this.score, from, this.speed, (t) => { this.playhead = t; for (const f of this.frames) f(); }, () => this.ended());
     this.emit();
   }

@@ -797,6 +797,43 @@ function fakeMidi() {
       const s = await saved(page); assert.notEqual(s.id, made.id); assert.deepEqual(s.parts, [{ inst: 'drums' }]); assert.deepEqual(s.events.map((e) => e.notes.map((n) => n.p)), made.events.map((e) => e.notes.map((n) => n.p)));
       await ctx.close(); return errors;
     },
+    // A stand-in for YouTube: a clock that can be started, moved and slowed, and is as late to say so as the real one.
+    async video() {
+      const fake = `(() => { const all = window.fakes = []; window.YT = { Player: class {
+        constructor(el, o) { Object.assign(this, { el, o, t: +new URL(el.src).searchParams.get('start'), rate: 1, state: -1, calls: [], said: 0 }); all.push(this); setTimeout(() => { if (el.src.includes('blockedvid0')) return o.events.onError({ data: 150 }); o.events.onReady({ data: null }); this.tick = setInterval(() => { if (this.state === 1) this.t += .05 * this.rate; }, 50); this.tell = setInterval(() => { this.said = this.t; }, 200); }, 80); }
+        set(s) { setTimeout(() => { this.state = s; this.o.events.onStateChange({ data: s }); }, 60); }
+        playVideo() { this.calls.push('play'); this.set(3); setTimeout(() => this.set(1), 40); } pauseVideo() { this.calls.push('pause'); this.set(2); }
+        seekTo(t) { this.calls.push('seek'); setTimeout(() => { this.t = t; }, 90); } cueVideoById(v) { this.calls.push('cue'); this.t = v.startSeconds; this.set(5); }
+        getCurrentTime() { return this.state < 0 || this.state === 5 ? 0 : this.said; } getDuration() { return this.state < 0 ? 0 : 200; } setPlaybackRate(r) { this.rate = r; } destroy() { clearInterval(this.tick); clearInterval(this.tell); this.gone = true; }
+      } }; window.onYouTubeIframeAPIReady(); })()`;
+      let asked = 0; const { page, ctx, errors } = await start({}, 'Harbor theme'), button = (name) => page.getByRole('button', { name, exact: true });
+      await ctx.route('https://www.youtube.com/iframe_api', (r) => { asked++; return r.fulfill({ contentType: 'text/javascript', body: fake }); });
+      const seen = []; await ctx.route('https://www.youtube-nocookie.com/**', (r) => { seen.push(r.request().headers().referer); return r.fulfill({ contentType: 'text/html', body: '<body style="background:#123;color:#fff;font:20px sans-serif">video</body>' }); });
+      const time = () => page.evaluate(() => fakes.at(-1).t), near = async (want, by, why) => { const t = await time(); assert.ok(Math.abs(t - want) < by, `${why}: ${t}, not ${want}`); }, wait = (ms) => page.waitForTimeout(ms);
+      await button('YouTube video').click(); await page.getByLabel('YouTube link').fill('https://music.amazon.com/albums/B0'); await button('Use this video').click(); await page.getByText('Amazon Music only plays in its own app').waitFor(); assert.equal(asked, 0, 'nothing is asked of YouTube before a video is chosen');
+      await page.getByLabel('YouTube link').fill('Listen: https://youtu.be/abcDEF12_-3?si=x&t=30'); await button('Use this video').click(); await button('Play video').click(); await button('Pause video').waitFor(); await wait(700);
+      assert.equal(new URL(seen[0]).origin, new URL(url).origin, 'YouTube is told which site it plays on'); await near(30.6, .6, 'starts where the link says');
+      // Back a little, twice, fast: ten seconds, still playing.
+      let was = await time(); await button('Back 5 seconds').click(); await button('Back 5 seconds').click(); await wait(400); await near(was - 9.6, .6, 'two taps back'); await button('Pause video').waitFor();
+      await page.keyboard.press('k'); await button('Play video').waitFor(); was = await time(); await page.keyboard.press('j'); await wait(300); await near(was - 5, .2, 'back while paused'); await wait(300); await near(was - 5, .2, 'and stays paused'); await shot(page, 'video');
+      // A part that repeats, slower.
+      await page.getByTitle('Repeat from here').click(); const a = (await saved(page)).video.a; await page.getByLabel('Video speed').selectOption('0.5'); await button('Play video').click(); await wait(1700); await page.getByTitle('Repeat up to here').click();
+      const v = (await saved(page)).video; assert.deepEqual([v.id, v.a, v.loop], ['abcDEF12_-3', a, true]); assert.ok(v.b - a > .4 && v.b - a < 1.4, `half speed: ${v.b - a}`);
+      for (let i = 0; i < 8; i++) { await wait(230); const t = await time(); assert.ok(t > a - .1 && t < v.b + .4, `${t} is outside ${a} to ${v.b}`); }
+      assert.ok(await page.evaluate(() => fakes.at(-1).calls.filter((c) => c === 'seek').length) >= 5);
+      // Sharp's own playback and the video take turns, and undo leaves the video be.
+      await input(page, 'Note by note'); await page.evaluate(() => playPhrase([[60, .4], [62, .4], [64, .4]], 120)); await page.getByRole('button', { name: 'Play', exact: true }).click(); await button('Play video').waitFor(); await button('Play video').click(); await page.getByRole('button', { name: 'Play', exact: true }).waitFor();
+      await page.keyboard.press('Control+z'); assert.equal((await saved(page)).video.id, 'abcDEF12_-3');
+      // Nothing lies over the video, and everything can be reached, in both directions and on a phone.
+      for (const [width, height] of [[1280, 800], [800, 1280], [360, 780], [1280, 801]]) { await page.setViewportSize({ width, height }); if (height === 801) await button('On-screen piano').click(); await wait(350); const r = await page.evaluate(() => { const b = document.querySelector('.screen').getBoundingClientRect(), hit = [.05, .5, .95].flatMap((x) => [.05, .5, .95].map((y) => document.elementFromPoint(b.x + b.width * x, b.y + b.height * y)?.tagName)); const plays = [...document.querySelectorAll('.plays button')].filter((q) => { const c = q.getBoundingClientRect(); return document.elementFromPoint(c.x + 6, c.y + c.height / 2)?.closest('button') !== q || document.elementFromPoint(c.right - 6, c.y + c.height / 2)?.closest('button') !== q || c.height < 44; }).length; return [plays, b.width >= 199.5, b.height >= 199.5, [...new Set(hit)].join(), document.documentElement.scrollWidth <= innerWidth]; }); await shot(page, 'video-' + width + (height % 2 ? '-piano' : '')); assert.deepEqual(r, [0, true, true, 'IFRAME', true], `${width}`); }
+      await page.setViewportSize({ width: 1280, height: 800 }); was = await time(); await button('YouTube video').click(); assert.equal(await page.locator('iframe').count(), 0); await button('YouTube video').click(); await page.locator('iframe').waitFor(); await wait(200); await near(was, 1.5, 'goes on from the same place');
+      // One that may only play on YouTube says so.
+      await button('Change video').click(); await page.getByLabel('YouTube link').fill('https://www.youtube.com/watch?v=blockedvid0'); await button('Use this video').click(); await page.getByText('only lets it play on YouTube').waitFor();
+      // Shared from the YouTube app.
+      await page.goto(url + '?title=Quiet%20tide&text=https%3A%2F%2Fyoutu.be%2FQuietTide01%3Fsi%3Dq'); await page.getByRole('dialog', { name: 'Listen to this with…' }).waitFor(); await shot(page, 'video-shared'); await button('New arrangement').last().click();
+      await page.locator('iframe').waitFor(); const s = await saved(page); assert.deepEqual([s.title, s.video.id, new URL(page.url()).search], ['Quiet tide', 'QuietTide01', '']);
+      await ctx.close(); return errors;
+    },
     // Search engines and AI tools often read the page without running it.
     async unscripted() {
       const ctx = await browser.newContext({ javaScriptEnabled: false }), page = await ctx.newPage(), read = () => page.locator('body').innerText();

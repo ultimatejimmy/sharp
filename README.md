@@ -14,6 +14,7 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 - **Export** PDF, audio (MP3), MusicXML and MIDI, for all the instruments or, as PDF and audio, for just one.
 - **Change** the key, time signature, tempo and measures from the bar under the music, which always shows what they are. Panels open over the music, so the page never jumps.
 - **Select** by dragging along the notes, over as many measures as you like, and pull the ring at either end to change it. One staff at a time, or several if you turn that on in Settings.
+- **Listen on YouTube** beside the score: play, pause, jump back a few seconds, repeat a part, slow it down (`src/video.ts`). YouTube's script is only fetched once a video is chosen.
 - **Import** PDFs exported from flat.io, MuseScore and similar apps (real notation, not scans), plus MusicXML and MIDI, with all their instruments. It tells you which measures to double-check.
 - **Top of the page:** title, subtitle, composer, arranger, words, notes for the player and copyright.
 

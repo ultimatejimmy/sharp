@@ -13,6 +13,15 @@ There is nothing to buy, there are no ads, and you don't need an account. It run
 - **Two voices per hand:** no rests are shown for a voice that isn't playing, unless you ask for them.
 - **Steady note lengths:** editing one note never changes the length of another.
 
+## Listening while you write
+
+- **YouTube next to the score:** paste a link, or share a video from the YouTube app to Sharp when it is installed on an Android device. The video stays in sight beside the music.
+- **Big buttons** to play, pause and go back a few seconds (2, 3, 5 or 10). On a computer keyboard these are K, J and L.
+- **Repeat a part:** mark where it starts and ends, and it plays over and over.
+- **Slow it down** to 75%, 50% or 25% without changing the pitch.
+- Each score remembers its video and the marked part.
+- Some videos may only be played on YouTube itself. Amazon Music, Spotify and similar services can't be opened inside Sharp.
+
 ## Notation
 
 - **Rhythm:** whole notes down to 64ths, dots, ties, triplets, duplets, quintuplets and grace notes.

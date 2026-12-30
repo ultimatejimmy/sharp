@@ -1,3 +1,4 @@
+import { tidyVideo } from './video';
 import { tidyRunning } from './running';
 import { tidyTags } from './library';
 import { parseChord } from './chords';
@@ -46,6 +47,7 @@ export function parseBackup(text: string): Score[] {
     if (s.head) { s.head = tidyHead(s.head); if (!s.head) delete s.head; }
     if ('tags' in s) { s.tags = tidyTags(s.tags); if (!s.tags) delete s.tags; }
     if (s.star !== true) delete s.star;
+    if ('video' in s) { s.video = tidyVideo(s.video); if (!s.video) delete s.video; }
     if ('running' in s) { s.running = tidyRunning(s.running); if (!s.running) delete s.running; }
     for (const e of s.events) {
       if (e.marks) e.marks = Array.isArray(e.marks) ? e.marks.filter((m) => MARKS.includes(m)) : undefined;

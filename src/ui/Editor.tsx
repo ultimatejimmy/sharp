@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileAudio, FileMusic, PanelsTopLeft, Pause, Printer, Play, Plus, Redo2, Settings, Share, SkipBack, SkipForward, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
+import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileAudio, FileMusic, PanelsTopLeft, Pause, Printer, Play, Plus, Redo2, Settings, Share, SkipBack, SkipForward, TvMinimalPlay, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
 import { store } from '../store';
 import { type Point, ScoreView } from '../render';
 import { noteKey, onlyPart, partName, partsOf } from '../model';
@@ -13,6 +13,7 @@ import { Instruments } from './Instruments';
 import { Keys } from './Keys';
 import { RunningSheet } from './Running';
 import { SettingsSheet } from './SettingsSheet';
+import { VideoPanel, videoKeys } from './Video';
 import { download, safeName } from './files';
 
 type Panel = 'share' | 'settings' | 'parts' | 'running' | null;
@@ -41,7 +42,8 @@ export function Editor() {
         else if (k === 'a') run(() => s.selectAll());
         return;
       }
-      if (k === ' ') run(() => s.togglePlay());
+      if (videoKeys[k] && s.set.watching && s.score?.video) run(videoKeys[k]);
+      else if (k === ' ') run(() => s.togglePlay());
       else if (k === 'backspace') run(() => s.backspace());
       else if (k === 'delete') run(() => s.erase());
       else if (k === 'escape') { s.finishTake(); if (s.sel.size || s.graceFor || !s.panel) s.select(new Set()); else s.openTab(null); }
@@ -106,6 +108,7 @@ export function Editor() {
         <button class="icon" aria-label="Paste" title="Paste at the marker" onClick={() => s.paste()}><ClipboardPaste /></button>
         <button class="btn play" onClick={() => s.togglePlay()}>{s.playing ? <Pause /> : <Play />}<span>{s.playing ? 'Stop' : 'Play'}</span></button>
         <select class="speed" aria-label="Playback speed" value={pct} onChange={(e) => { s.speed = +e.currentTarget.value / 100; if (s.playing) s.halt(); s.emit(); }}>{[50, 60, 75, 90, 100, 125].map((x) => <option key={x} value={x}>Speed {x}%</option>)}</select>
+        <button class="icon" aria-label="YouTube video" title="Listen to a YouTube video while you write" aria-pressed={s.set.watching} onClick={() => s.watchVideo(!s.set.watching)}><TvMinimalPlay /></button>
         <Keyboard />
         <button class="icon" aria-label="Print or export" onClick={() => setPanel('share')}><Share /></button>
         <button class="icon" aria-label="Settings" onClick={() => setPanel('settings')}><Settings /></button>
@@ -115,8 +118,10 @@ export function Editor() {
           <button class="icon" aria-label="Bigger music" title="Bigger music" disabled={s.set.zoom >= 2.2} onClick={() => s.setZoom(s.set.zoom + 0.15)}><ZoomIn /></button>
         </div>
       </header>
-      <Page printing={printing} only={part} more={() => setPanel('running')} />
-      <Tray />
+      <div class="stage">
+        <div class="main"><Page printing={printing} only={part} more={() => setPanel('running')} /><Tray /></div>
+        {s.set.watching && <VideoPanel />}
+      </div>
       {s.queue && <Queue />}
       <div class="dock"><Dock openParts={() => setPanel('parts')} />{s.set.piano && <Keys />}</div>
       {panel === 'settings' && <SettingsSheet onClose={() => setPanel(null)} />}

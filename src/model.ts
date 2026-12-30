@@ -5,6 +5,7 @@
 // derived from that timeline and never written back to it. That is what
 // guarantees that editing one note cannot alter the rhythm of another.
 
+import type { Video } from './video';
 import type { Running } from './running';
 import { TUNINGS, instrument, type Clef, type Instrument } from './instruments';
 export type { Clef } from './instruments';
@@ -92,6 +93,7 @@ export interface Score {
   composer: string;
   head?: Head;
   running?: Running; // header and footer of the printed pages
+  video?: Video; // to listen to while writing
   tags?: string[];
   star?: boolean;
   measures: number;
