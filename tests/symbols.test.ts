@@ -129,3 +129,28 @@ describe('expression can be heard', () => {
     expect(p.strikes).toHaveLength(8); expect(p.length).toBe(5760); expect(p.written(2000)).toBe(80); expect(p.performed(1920)).toBe(3840);
   });
 });
+
+describe('moving a line', () => {
+  const both = () => score([0, 1, 2, 3, 4, 5].flatMap((i) => [ev(0, i * 480, 480, 72 + i), ev(2, i * 480, 480, 48 + i)]));
+  const ends = (s: M.Score | null, k: M.LineKind) => { const l = s?.lines?.find((x) => x.kind === k); return l ? `${l.a} ${l.b}` : null; };
+  const id = (s: M.Score, k: M.LineKind) => s.lines!.find((l) => l.kind === k)!.id;
+  it('goes along and to the other staff, and keeps its length', () => {
+    const s = line(both(), '8va', '0-480', '0-960');
+    expect(ends(M.carryLine(s, id(s, '8va'), '0-480', '0-960'), '8va')).toBe('0-960 0-1440');
+    expect(ends(M.carryLine(s, id(s, '8va'), '0-480', '2-480'), '8va')).toBe('2-480 2-960');
+    expect(ends(M.carryLine(s, id(s, '8va'), '0-480', '0-2400'), '8va')).toBe('0-1920 0-2400'); // stops at the last note
+    expect(M.carryLine(s, id(s, '8va'), '0-480', '0-960')!.events).toBe(s.events); // the notes sound as before
+  });
+  it('does not wipe out another line', () => {
+    const s = line(line(both(), '8va', '0-0', '0-480'), '8vb', '0-1440', '0-1920'), a = id(s, '8va');
+    expect(M.moveLine(s, a, '0-0', '0-1440')).toBeNull(); expect(M.carryLine(s, a, '0-0', '0-960')).toBeNull();
+    expect(ends(M.moveLine(s, a, '0-0', '0-960'), '8va')).toBe('0-0 0-960');
+    expect(M.moveLine(s, a, '0-960', '0-0')).toBeNull();
+  });
+  it('a slur needs two notes, and a pedal stays with its instrument', () => {
+    const s = line(line(both(), 'slur', '0-0', '0-480'), 'pedal', '2-0', '2-480');
+    expect(M.moveLine(s, id(s, 'slur'), '0-0', '0-0')).toBeNull();
+    expect(ends(M.carryLine(s, id(s, 'slur'), '0-0', '2-960'), 'slur')).toBe('2-960 2-1440');
+    expect(ends(M.carryLine(s, id(s, 'pedal'), '2-0', '0-960'), 'pedal')).toBe('2-960 2-1440');
+  });
+});

@@ -332,7 +332,7 @@ class Store implements Host {
     if (this.playing) this.halt();
     this.places.set(this.score, this.cursor);
     this.undoStack.push(this.score); if (this.undoStack.length > 300) this.undoStack.shift();
-    this.redoStack = []; this.typing = '';
+    this.redoStack = []; this.typing = ''; this.held = '';
     this.settle();
     if (sel) this.sel = sel;
     this.show(s);
@@ -388,11 +388,21 @@ class Store implements Host {
   undo() { this.travel(this.undoStack, this.redoStack); }
   redo() { this.travel(this.redoStack, this.undoStack); }
 
-  select(sel: Sel) { this.sel = sel; this.graceFor = null; if (sel.size) this.settle(); this.emit(); }
+  /** The line (8va, pedal, slur…) picked up in the music, to drag or delete. */
+  held = ''; private toldLines = false;
+  get heldLine() { return this.held ? this.score?.lines?.find((l) => l.id === this.held) : undefined; }
+  holdLine(id: string) {
+    this.select(new Set()); this.held = id; this.emit();
+    if (!this.toldLines) { this.toldLines = true; this.say('Drag it to another spot, or drag a ring to make it longer or shorter. Backspace removes it.'); }
+  }
+  /** Put the line somewhere else, as one step to undo. It stays picked up. */
+  dropLine(s: Score) { const { held } = this; if (s !== this.score) this.touch(s); this.held = held; this.emit(); }
+
+  select(sel: Sel) { this.sel = sel; this.held = ''; this.graceFor = null; if (sel.size) this.settle(); this.emit(); }
   get selIds() { return M.selEvents(this.sel); }
   moveCursor(t: number) {
     if (!this.score) return;
-    this.settle(); this.stepChord = null; this.graceFor = null;
+    this.settle(); this.stepChord = null; this.graceFor = null; this.held = '';
     this.cursor = Math.max(0, Math.min(t, M.measureStarts(this.score)[this.score.measures]));
     if (this.playing) this.togglePlay(true);
     this.emit();
@@ -555,6 +565,7 @@ class Store implements Host {
     if (this.playing) this.halt();
     if (this.take) this.finishTake();
     const last = this.chord?.at(-1); if (last) return this.gather(last.p, last.str);
+    const held = this.heldLine; if (held) return this.touch({ ...this.score, lines: this.score.lines!.filter((l) => l !== held) });
     if (this.graceFor) { // take back the last grace note
       const g = this.score.events.find((e) => e.id === this.graceFor!.id)?.grace;
       if (g?.notes.length) this.commit(M.patchEvent(this.score, this.graceFor.id, { grace: g.notes.length > 1 ? { ...g, notes: g.notes.slice(0, -1) } : undefined }));

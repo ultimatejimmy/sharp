@@ -669,13 +669,38 @@ export const patchEvent = (s: Score, id: string, p: Partial<Ev>): Score => ({ ..
 }) });
 
 const FAMILY: LineKind[][] = [['slur'], ['cresc', 'dim'], ['pedal'], ['8va', '15ma', '8vb', '15mb'], ['rit', 'accel']];
+/** Can a line of this kind that hangs on staff x also hang on staff y? Tempo belongs to everyone, and a pedal to the whole instrument. */
+const together = (s: Score, kind: LineKind, x: number, y: number) => kind === 'rit' || kind === 'accel' || x === y || (kind === 'pedal' && staffInfo(s, x).pi === staffInfo(s, y).pi);
+const inTheWay = (s: Score, a: Ev, b: Ev, kind: LineKind) => {
+  const family = FAMILY.find((f) => f.includes(kind))!, end = endOf(b);
+  return placedLines(s).filter((l) => family.includes(l.kind) && together(s, kind, l.staff, staffOf(a.v)) && l.start < end && l.end > a.start);
+};
+/** The notes an end of this line can hang on. A slur stays in its voice. */
+export const lineNotes = (s: Score, kind: LineKind, v: VoiceId) => s.events.filter((e) => (kind === 'slur' ? e.v === v : together(s, kind, staffOf(e.v), staffOf(v))));
+/** Hang a line on other notes. Null where it cannot go: over another of its kind, or an octave line over drums. */
+export function moveLine(s: Score, id: string, a: string, b: string): Score | null {
+  const l = s.lines?.find((x) => x.id === id), from = s.events.find((e) => e.id === a), to = s.events.find((e) => e.id === b);
+  if (!l || !from || !to || to.start < from.start) return null;
+  if (l.a === a && l.b === b) return s;
+  if (l.kind === 'slur' ? a === b : inTheWay(s, from, to, l.kind).some((x) => x.id !== id)) return null;
+  if (/^\d/.test(l.kind) && kitOf(s, from.v)) return null;
+  return { ...s, lines: s.lines!.map((x) => (x.id === id ? { ...x, a, b } : x)) };
+}
+/** Carry a whole line along, so that what was over one note is now over another. It keeps its length in time. */
+export function carryLine(s: Score, id: string, over: string, now: string): Score | null {
+  const l = placedLines(s).find((x) => x.id === id), was = s.events.find((e) => e.id === over), to = s.events.find((e) => e.id === now);
+  if (!l || !was || !to) return null;
+  const goes = ['pedal', 'rit', 'accel'].includes(l.kind) ? staffOf(l.from.v) : staffOf(to.v), shift = (goes - staffOf(l.from.v)) * 2;
+  let v = l.from.v + shift; if (l.kind === 'slur' && !s.events.some((e) => e.v === v)) v ^= 1;
+  const all = lineNotes(s, l.kind, v); if (!all.length) return null;
+  const by = Math.max(all[0].start - l.from.start, Math.min(all[all.length - 1].start - l.to.start, to.start - was.start));
+  const pick = (t: number, like: Ev, can: Ev[]) => can.reduce<Ev | null>((x, e) => { const d = x ? Math.abs(e.start - t) - Math.abs(x.start - t) : -1; return d < 0 || (!d && e.v === like.v + shift) ? e : x; }, null);
+  const a = pick(l.from.start + by, l.from, all)!, b = pick(l.to.start + by, l.to, all.filter((e) => e.start >= a.start && e.start <= Math.max(a.start, l.to.start + by)));
+  return b && moveLine(s, id, a.id, b.id);
+}
 /** Draw a line over these notes. Repeating the same line removes it. */
 export function toggleLine(s: Score, a: Ev, b: Ev, kind: LineKind): Score {
-  const family = FAMILY.find((f) => f.includes(kind))!;
-  const placed = placedLines(s), end = endOf(b);
-  // Tempo belongs to everyone, and a pedal to the whole instrument.
-  const together = (x: number) => family[0] === 'rit' || x === staffOf(a.v) || (family[0] === 'pedal' && staffInfo(s, x).pi === staffInfo(s, staffOf(a.v)).pi);
-  const hits = placed.filter((l) => family.includes(l.kind) && together(l.staff) && l.start < end && l.end > a.start);
+  const end = endOf(b), hits = inTheWay(s, a, b, kind);
   const same = hits.find((l) => l.kind === kind && l.start === a.start && l.end === end && (kind !== 'slur' || l.from.v === a.v));
   if (same) return { ...s, lines: s.lines!.filter((l) => l.id !== same.id) };
   // Slurs may nest and overlap; the others replace what was there.

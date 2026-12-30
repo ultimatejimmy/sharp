@@ -27,7 +27,7 @@ There is nothing to buy, there are no ads, and you don't need an account. It run
 
 - **Rhythm:** whole notes down to 64ths, dots, ties, triplets, duplets, quintuplets and grace notes.
 - **Articulations and ornaments:** staccato, staccatissimo, tenuto, portato, accent, marcato, fermata, trill, mordent, lower mordent and turn.
-- **Lines:** slurs, crescendo and diminuendo hairpins, pedal, 8va, 8vb, 15ma and 15mb.
+- **Lines:** slurs, crescendo and diminuendo hairpins, pedal, 8va, 8vb, 15ma and 15mb. Tap one to pick it up, then drag it to other notes or the other hand, or drag an end to make it longer or shorter.
 - **Dynamics and tempo:** dynamics, tempo changes anywhere, ritardando, accelerando and a tempo.
 - **Chord symbols:** Sharp suggests a name from the notes that are played there, or you type one such as Am7, B♭ or D/F♯.
 - **Lyrics:** up to four verses. You type the words in one go and Sharp spreads them under the notes, with hyphens and held syllables.

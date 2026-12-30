@@ -173,6 +173,42 @@ function fakeMidi() {
       await reachable(page, 'two hands'); assert.equal(await page.title(), 'Slowly rising · Sharp');
       return errors;
     },
+    // An 8va, pedal or any other line is picked up with a tap, dragged by its middle or an end, and deleted.
+    async linedrag() {
+      const { page, ctx, errors } = await start({ hasTouch: true }, 'Moving lines'), wait = (ms) => page.waitForTimeout(ms), b = (name) => page.getByRole('button', { name, exact: true });
+      const notes = Array.from({ length: 12 }, (_, i) => ({ id: 'n' + i, v: 0, start: i * 480, dur: 480, notes: [{ p: 72 + (i % 5) }] })), low = Array.from({ length: 12 }, (_, i) => ({ id: 'l' + i, v: 2, start: i * 480, dur: 480, notes: [{ p: 48 + (i % 5) }] }));
+      const made = { id: 'lines', format: 1, title: 'Moving lines 2', created: 1, updated: 2, measures: 3, keys: [{ m: 0, fifths: 0 }], times: [{ m: 0, num: 4, den: 4 }], tempos: [{ m: 0, bpm: 100 }], events: [...notes, ...low].sort((x, y) => x.start - y.start || x.v - y.v), lines: [{ id: 'oct', kind: '8va', a: 'n1', b: 'n3' }, { id: 'ped', kind: 'pedal', a: 'l0', b: 'l1' }, { id: 'sl', kind: 'slur', a: 'n8', b: 'n9' }] };
+      await b('All arrangements').click(); await page.setInputFiles('input[type=file]', { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(made)) }); await page.getByText('Moving lines 2').first().click(); await page.locator('.ink .vf-line').nth(2).waitFor(); await wait(400);
+      const line = async (id) => { const l = (await saved(page)).lines.find((x) => x.id === id); return l && l.a + '-' + l.b; };
+      const box = async (n = 0) => { const r = await page.locator('.ink .vf-line').nth(n).boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, r }; };
+      const pull = async (from, dx, dy = 0, name) => { await page.mouse.move(from.x, from.y); await page.mouse.down(); for (let i = 1; i <= 6; i++) await page.mouse.move(from.x + dx * i / 6, from.y + dy * i / 6); if (name) await shot(page, name); await page.mouse.up(); await wait(250); };
+      const mid = async (sel) => { const r = await page.locator(sel).boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };
+      const step = 50; // about one quarter note at this width
+      const drawn = async () => { const kinds = await page.evaluate(() => [...document.querySelectorAll('.ink .vf-line')].map((e) => e.textContent)); return kinds.findIndex((t) => t.includes('8va')); };
+      // A tap picks it up, and it turns blue with a ring at each end.
+      let o = await box(await drawn()); await page.mouse.click(o.x, o.y); assert.equal(await page.locator('.grip.end').count(), 2); await shot(page, 'line-held');
+      await pull(await mid('.linehold'), step, 0, 'line-moving'); assert.equal(await line('oct'), 'n2-n4', 'moved one note on'); await shot(page, 'line-moved');
+      await pull(await mid('.grip.end.last'), step * .6); assert.equal(await line('oct'), 'n2-n5', 'made longer');
+      await pull(await mid('.grip.end.first'), -step); assert.equal(await line('oct'), 'n1-n5', 'starts sooner');
+      await page.keyboard.press('Control+z'); assert.equal(await line('oct'), 'n2-n5', 'one step to undo');
+      // Straight away, without a tap first, and down to the other staff.
+      await page.keyboard.press('Escape'); o = await box(await drawn()); const gap = await page.evaluate(() => { const s = [...document.querySelectorAll('.ink .vf-clef')].slice(0, 2).map((e) => e.getBoundingClientRect()); return s[1].bottom - s[0].bottom; });
+      await pull(o, 0, gap, 'line-staff'); assert.equal(await line('oct'), 'l2-l5', 'to the left hand');
+      // What it is dragged over is not wiped out: a slur needs a tap first, so this selects notes.
+      await page.keyboard.press('Backspace'); assert.equal(await line('oct'), undefined); assert.equal((await saved(page)).events.length, 24, 'only the line goes');
+      // With a finger: tap, then drag.
+      const cdp = await ctx.newCDPSession(page), touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+      const ped = await page.evaluate(() => { const r = [...document.querySelectorAll('.ink .vf-line')].find((e) => /\uE650/.test(e.textContent)).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+      await page.touchscreen.tap(ped.x, ped.y); assert.equal(await page.locator('.grip.end').count(), 2, 'pedal picked up'); const g = await mid('.linehold');
+      await touch('touchStart', g.x, g.y); for (let i = 1; i <= 6; i++) await touch('touchMove', g.x + step * 2.6 * i / 6, g.y + 2); await touch('touchEnd'); await wait(250); assert.equal(await line('ped'), 'l2-l3', 'pedal moved');
+      // A slur, by its end. Then on a narrow screen, from one row of music to the next.
+      const sl = await page.evaluate(() => { const r = [...document.querySelectorAll('.ink .vf-line')].find((e) => !e.textContent).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + 1 }; });
+      await page.mouse.click(sl.x, sl.y); await pull(await mid('.grip.end.last'), step * .8); assert.equal(await line('sl'), 'n8-n10', 'slur made longer'); await page.keyboard.press('Escape');
+      await page.setViewportSize({ width: 390, height: 800 }); await wait(500); const rows = await page.evaluate(() => [...document.querySelectorAll('.system')].map((e) => e.getBoundingClientRect().height)); assert.ok(rows.length > 1);
+      await page.evaluate(() => { document.querySelector('.scroller').scrollTop = 0; }); const p2 = await page.evaluate(() => { const r = [...document.querySelectorAll('.ink .vf-line')].find((e) => /\uE650/.test(e.textContent)).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+      await page.mouse.click(p2.x, p2.y); const e2 = await mid('.grip.end.last'); await pull(e2, 150 - e2.x, rows[0], 'line-rows'); const [from, to] = (await line('ped')).split('-').map((x) => +x.slice(1)); assert.ok(from === 2 && to > 3, `over two rows: ${from}-${to}`); await shot(page, 'line-two');
+      await ctx.close(); return errors;
+    },
     async symbols() {
       const { page, errors } = await start({}, 'All the symbols');
       await page.evaluate(() => playPhrase([[72, .5], [74, .5], [76, 1], [77, 1], [79, 1]], 140)); await written(page);
