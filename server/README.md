@@ -6,12 +6,12 @@ One Cloudflare Worker serves the app (from `../docs`) and keeps accounts: emaile
 
 1. In the Cloudflare dashboard: **Workers & Pages → Create → Import a repository**, and pick this one.
    - Project name: `sharp-composer`
-   - Production branch: the one GitHub Pages uses. If there is no place to pick it, create the project anyway, then set it under **Settings → Build** and deploy again. `main` has no `server` folder, so a first deploy from there fails, which does no harm.
+   - Production branch: `main`. It can be changed later under **Settings → Build**.
    - Root directory: `server`
    - Build command: leave empty
    - Deploy command: `npx wrangler deploy`
 
-   The first deploy makes the database and connects `sharp.jimmypautz.com`. After that every push to the branch goes live by itself.
+   The first deploy makes the database and connects `sharp.jimmypautz.com`. After that every push to `main` goes live by itself.
 2. In the Worker: **Settings → Variables and Secrets**, add as type **Secret**:
    - `BREVO_API_KEY`: a Brevo API key
    - `INVITED` (optional): the only email addresses that may sign in, separated by commas. Without it anyone can sign in, up to 120 codes a day altogether

@@ -42,7 +42,7 @@ Instruments are listed in `src/instruments.ts`. A score has a list of parts, and
     npm run e2e       # builds, then plays the app with a pretend keyboard (needs Playwright)
     npm run build     # writes the published site to docs/
 
-GitHub Pages serves the `docs/` folder, so commit it after building.
+GitHub Pages serves the `docs/` folder of `main`, so commit it after building.
 
 ## Credits
 
