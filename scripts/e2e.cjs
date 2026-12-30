@@ -428,6 +428,35 @@ function fakeMidi() {
       assert.ok(Math.abs((await ys())[0] - tall) < 1);
       return errors;
     },
+    async audio() {
+      const { page, errors } = await start({}, 'Silence'), file = () => page.getByRole('button', { name: /^Audio/ }), open = () => page.getByRole('button', { name: 'Print or export' }).click();
+      await open(); await file().click(); await page.getByText('There are no notes to hear yet.').waitFor(); await page.getByRole('button', { name: 'Close' }).click();
+      await page.getByRole('button', { name: 'All arrangements' }).click();
+      const tune = [72, 76, 79, 84, 77, 74, 71, 67], events = tune.map((p, i) => ({ id: 'a' + i, v: 0, start: i * 480, dur: 480, notes: [{ p }] })).concat({ id: 'b', v: 4, start: 0, dur: 3840, notes: [{ p: 61 }] });
+      const base = { format: 1, composer: 'Someone', head: { arranger: 'Zoë' }, times: [{ m: 0, num: 4, den: 4 }], keys: [{ m: 0, fifths: 0 }], tempos: [{ m: 0, bpm: 120 }], created: 1, updated: 1 };
+      const long = Array.from({ length: 1600 }, (_, i) => ({ id: 'l' + i, v: 0, start: i * 240, dur: 240, notes: [{ p: 60 + (i % 12) }] }));
+      const bring = async (s) => { await page.locator('input[type=file]').first().setInputFiles({ name: 'x.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...base, ...s })) }); await page.locator('.scores .open', { hasText: s.title }).click(); await page.waitForSelector('.system'); await open(); };
+      await bring({ id: 'tune', title: 'Tune', measures: 2, parts: [{ inst: 'piano' }, { inst: 'cello' }], events });
+      const save = async () => { const [d] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), file().click()]); await file().waitFor(); return { name: d.suggestedFilename(), data: readFileSync(await d.path()) }; };
+      // Listen to the file: which of the tune's notes is strongest in the middle of each beat, and is the cello there?
+      const hear = (data) => page.evaluate(async ([b64, notes]) => {
+        const a = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer), x = a.getChannelData(0);
+        const power = (p, from, n) => { const w = 2 * Math.PI * 440 * 2 ** ((p - 69) / 12) / 44100; let re = 0, im = 0; for (let i = 0; i < n; i++) { const h = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / n); re += h * x[from + i] * Math.cos(w * i); im += h * x[from + i] * Math.sin(w * i); } return Math.hypot(re, im) / n; };
+        return { seconds: a.duration, tune: notes.map((_, i) => { const s = notes.map((p) => power(p, Math.round((0.1 + i * 0.5 + 0.1) * 44100), 14000)); return notes[s.indexOf(Math.max(...s))]; }), low: power(61, 60000, 30000), peak: x.reduce((m, v) => Math.max(m, Math.abs(v)), 0) };
+      }, [data.toString('base64'), tune]);
+      const all = await save(), got = await hear(all.data);
+      assert.equal(all.name, 'Tune.mp3'); assert.equal(all.data.toString('latin1', 0, 3), 'ID3'); assert.ok(all.data.includes(Buffer.from('Zoë', 'utf16le')));
+      assert.deepEqual(got.tune, tune); assert.ok(got.seconds > 4 && got.seconds < 6.6, String(got.seconds)); assert.ok(got.peak > 0.7 && got.peak <= 1.01, String(got.peak));
+      await page.getByLabel('Include').selectOption({ label: 'Only Piano' });
+      const one = await save(), alone = await hear(one.data); assert.equal(one.name, 'Tune (Piano).mp3'); assert.deepEqual(alone.tune, tune); assert.ok(alone.low < got.low / 5, `the cello is left out: ${alone.low} ${got.low}`);
+      // A long piece can be stopped halfway, and started again.
+      await page.getByRole('button', { name: 'Close' }).click(); await page.getByRole('button', { name: 'All arrangements' }).click();
+      await bring({ id: 'long', title: 'Long piece', measures: 200, events: long });
+      let saves = 0; page.on('download', () => saves++);
+      await file().click(); const busy = page.getByRole('button', { name: /^Making the audio/ }); await busy.waitFor(); await busy.click(); await file().waitFor(); await page.waitForTimeout(400); assert.equal(saves, 0);
+      await file().click(); await page.getByText(/Making the audio… [1-9]/).waitFor(); await busy.click(); await file().waitFor();
+      return errors;
+    },
     async importing() {
       // Print a made-up score to a real PDF, then bring that PDF back in and compare.
       const { page, errors } = await start({}, 'Unused');

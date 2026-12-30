@@ -11,6 +11,7 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 - **Notation:** down to 64ths, ties, triplets, duplets, quintuplets, grace notes, articulations, ornaments, dynamics, slurs, hairpins, pedal, 8va and 15ma, rit. and accel., repeats, endings, D.C., D.S. and codas. All of it plays back and exports.
 - **Clef changes** (treble, bass, alto) on any staff, for a few notes or from a point onward.
 - **Tempo, key and time signature** anywhere, note colors, copy and paste, undo.
+- **Export** PDF, audio (MP3), MusicXML and MIDI, for all the instruments or, as PDF and audio, for just one.
 - **Change** the key, time signature, tempo and measures from the bar under the music, which always shows what they are. Panels open over the music, so the page never jumps.
 - **Select** by dragging along the notes, over as many measures as you like, and pull the ring at either end to change it. One staff at a time, or several if you turn that on in Settings.
 - **Import** PDFs exported from flat.io, MuseScore and similar apps (real notation, not scans), plus MusicXML and MIDI, with all their instruments. It tells you which measures to double-check.
@@ -45,7 +46,7 @@ GitHub Pages serves the `docs/` folder, so commit it after building.
 
 ## Credits
 
-Piano: Salamander Grand Piano V3 by Alexander Holm, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Other instruments: MuseScore_General by S. Christian Collins, FluidR3Mono by Michael Cowgill and FluidR3 by Frank Wen (MIT; full notice in [`public/sounds/LICENSE.txt`](public/sounds/LICENSE.txt)). Notation: [VexFlow](https://github.com/vexflow/vexflow) (MIT). Music and text on the page: Leland and Edwin by MuseScore (SIL Open Font License; full notice in [`public/fonts/LICENSE.txt`](public/fonts/LICENSE.txt)).
+Piano: Salamander Grand Piano V3 by Alexander Holm, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Other instruments: MuseScore_General by S. Christian Collins, FluidR3Mono by Michael Cowgill and FluidR3 by Frank Wen (MIT; full notice in [`public/sounds/LICENSE.txt`](public/sounds/LICENSE.txt)). Audio files: [LAME](https://lame.sourceforge.io) (LGPL), built by [wasm-media-encoders](https://github.com/arseneyr/wasm-media-encoders) (MIT). Notation: [VexFlow](https://github.com/vexflow/vexflow) (MIT). Music and text on the page: Leland and Edwin by MuseScore (SIL Open Font License; full notice in [`public/fonts/LICENSE.txt`](public/fonts/LICENSE.txt)).
 
 ## Accounts
 

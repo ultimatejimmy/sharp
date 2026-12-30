@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileMusic, PanelsTopLeft, Pause, Printer, Play, Plus, Redo2, Settings, Share, SkipBack, SkipForward, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
+import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileAudio, FileMusic, PanelsTopLeft, Pause, Printer, Play, Plus, Redo2, Settings, Share, SkipBack, SkipForward, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
 import { store } from '../store';
 import { type Point, ScoreView } from '../render';
 import { noteKey, onlyPart, partName, partsOf } from '../model';
@@ -75,6 +75,24 @@ export function Editor() {
     } catch { s.say('Sharp couldn’t make the PDF. You can use Print instead and choose “Save as PDF”.'); }
     setMaking(false);
   };
+  const [sound, setSound] = useState<number | null>(null), stopSound = useRef<AbortController | null>(null);
+  useEffect(() => () => stopSound.current?.abort(), []);
+  const audio = async () => {
+    if (stopSound.current) return stopSound.current.abort(); // a second tap stops it
+    const stop = stopSound.current = new AbortController(), name = part >= 0 ? partName(score, part) : '', piece = name ? onlyPart(score, part) : score;
+    const tell = (x: number) => { if (!stop.signal.aborted) setSound(Math.round(x * 100)); };
+    s.halt(); tell(0);
+    try {
+      const [{ toMp3 }, heard] = await Promise.all([import('../export/mp3'), s.piano.render(piece, (x) => tell(x * 0.7), stop.signal)]);
+      if (!heard) s.say('There are no notes to hear yet.');
+      else {
+        const file = await toMp3(heard, piece, (x) => tell(0.7 + x * 0.3), stop.signal);
+        download(safeName(score.title + (name && ` (${name})`)) + '.mp3', file, 'audio/mpeg');
+        s.say('Audio saved. Look in your downloads.');
+      }
+    } catch { if (!stop.signal.aborted) s.say('Sharp couldn’t make the audio. Check your internet, close other apps and try again.'); }
+    stopSound.current = null; setSound(null);
+  };
   useEffect(() => { const old = document.title; document.title = `${score.title} · Sharp`; return () => { document.title = old; }; }, [score.title]);
   const pct = Math.round(s.speed * 100);
   return (
@@ -110,6 +128,7 @@ export function Editor() {
         <div class="choicebtns">
           <button class="btn main" disabled={making} onClick={pdf}><FileMusic />{making ? 'Making the PDF…' : 'Save as PDF'}</button>
           <button class="btn" onClick={print}><Printer />Print</button>
+          <button class="btn" onClick={audio}><FileAudio />{sound === null ? <>Audio (MP3)<small>A recording that plays on phones, computers and most apps</small></> : <>Making the audio… {sound}%<small>Tap to stop</small></>}</button>
           <button class="btn" onClick={() => download(safeName(score.title) + '.musicxml', toMusicXML(score), 'application/vnd.recordare.musicxml+xml')}><FileMusic />MusicXML<small>Opens in MuseScore, flat.io and others</small></button>
           <button class="btn" onClick={() => download(safeName(score.title) + '.mid', toMidi(score) as BlobPart, 'audio/midi')}><FileMusic />MIDI<small>For music software and keyboards</small></button>
         </div>

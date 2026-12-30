@@ -16,6 +16,16 @@ interface Bank { gain: number; zones: Zone[]; buffers: AudioBuffer[] }
 const EVEN = new Set(['organ', 'drawbar', 'rock-organ', 'reed-organ', 'harpsichord', 'accordion', 'bagpipe']);
 
 const BOOST = 4, TRIM = 0.9;
+/** The recordings are quiet, so they are turned up a long way, and big chords are held just under the limit. */
+function mixer(ctx: BaseAudioContext): { into: GainNode; from: AudioNode } {
+  const into = ctx.createGain(), comp = ctx.createDynamicsCompressor(), cap = ctx.createDynamicsCompressor(), trim = ctx.createGain();
+  into.gain.value = BOOST;
+  comp.threshold.value = -10; comp.ratio.value = 2.5; comp.knee.value = 10; comp.attack.value = 0.005; comp.release.value = 0.2;
+  trim.gain.value = TRIM; // compressors here add their own gain back; this leaves room for the peaks
+  cap.threshold.value = -3; cap.ratio.value = 20; cap.knee.value = 0; cap.attack.value = 0.001; cap.release.value = 0.08;
+  into.connect(comp).connect(trim).connect(cap);
+  return { into, from: cap };
+}
 /** How loud a key press is. AKM320-style small keys rarely send high numbers, so gentle playing is still easy to hear. */
 const loudness = (vel: number) => Math.pow(vel / 127, 1.25) * 0.94 + 0.06;
 
@@ -32,6 +42,7 @@ export class Band {
   private pedalled = new Set<number>();
   private pedalDown = false;
   private volume = 0.8;
+  private loaded: Promise<void> = Promise.resolve();
   /** What the keyboard plays. */
   inst = 'piano';
   /** Called with the instrument when its sound cannot be fetched. */
@@ -41,15 +52,10 @@ export class Band {
   start(): void {
     if (this.ctx) { if (this.ctx.state !== 'running') void this.ctx.resume(); return; }
     this.ctx = new AudioContext({ latencyHint: 'interactive' });
-    // The recordings are quiet, so they are turned up a long way, and big chords are held just under the limit.
-    this.out = this.ctx.createGain(); this.out.gain.value = BOOST;
-    const comp = this.ctx.createDynamicsCompressor(), cap = this.ctx.createDynamicsCompressor(), trim = this.ctx.createGain();
-    comp.threshold.value = -10; comp.ratio.value = 2.5; comp.knee.value = 10; comp.attack.value = 0.005; comp.release.value = 0.2;
-    trim.gain.value = TRIM; // compressors here add their own gain back; this leaves room for the peaks
-    cap.threshold.value = -3; cap.ratio.value = 20; cap.knee.value = 0; cap.attack.value = 0.001; cap.release.value = 0.08;
+    const { into, from } = mixer(this.ctx); this.out = into;
     this.master = this.ctx.createGain(); this.master.gain.value = this.volume;
-    this.out.connect(comp).connect(trim).connect(cap).connect(this.master).connect(this.ctx.destination);
-    void this.load();
+    from.connect(this.master).connect(this.ctx.destination);
+    this.loaded = this.load();
     for (const id of this.wanted) void this.bank(id);
   }
   get ready() { return !!this.ctx && this.ctx.state === 'running'; }
@@ -213,15 +219,47 @@ export class Band {
     this.stopFn = () => { off = true; };
     void Promise.race([Promise.all(need.map((id) => this.bank(id))), new Promise((ok) => setTimeout(ok, 6000))]).then(() => { if (!off) this.run(s, from, speed, onTick, onEnd); });
   }
-  private run(s: Score, from: number, speed: number, onTick: (tick: number) => void, onEnd: () => void) {
-    const perf = perform(s), p0 = perf.performed(from), staves = layout(s);
-    const t0 = this.ctx.currentTime + 0.12, s0 = perf.toSec(p0);
+  /** Every note from here on, in seconds. */
+  private plan(s: Score, from: number, speed: number) {
+    const perf = perform(s), p0 = perf.performed(from), staves = layout(s), s0 = perf.toSec(p0);
     // The pedal holds whatever its instrument is sounding until it comes up.
     const rings = (pi: number, t: number, end: number) => perf.pedals.reduce((e, p) => (p.part === pi && t < p.b && e > p.a && e < p.b ? p.b : e), end);
     const list = perf.strikes.filter((x) => x.t + x.d > p0 && staves[x.staff].part.level !== 0).map((x) => ({
       a: Math.max(0, perf.toSec(x.t) - s0) / speed, b: (perf.toSec(rings(staves[x.staff].pi, x.t, x.t + x.d)) - s0) / speed, p: x.p, vel: x.vel, st: staves[x.staff],
     })).sort((x, y) => x.a - y.a);
-    const end = list.reduce((x, y) => Math.max(x, y.b), 0);
+    return { perf, s0, list, end: list.reduce((x, y) => Math.max(x, y.b), 0) };
+  }
+  /** Play the whole piece into memory, much faster than it sounds. Null when there is nothing to hear. */
+  async render(s: Score, tell: (done: number) => void, off: AbortSignal): Promise<AudioBuffer | null> {
+    this.start(); // recordings are decoded here first
+    await Promise.all([this.loaded, ...partsOf(s).map((p) => this.bank(p.inst))]); off.throwIfAborted();
+    const { list, end } = this.plan(s, 0, 1), lead = 0.1, rate = 44100;
+    if (!list.length) return null;
+    const total = end + lead + 2, ctx = new OfflineAudioContext(2, Math.ceil(total * rate), rate), { into, from } = mixer(ctx);
+    from.connect(ctx.destination);
+    // The same instruments, playing into the file instead of the speakers.
+    const band = Object.create(this) as Band; band.ctx = ctx as unknown as AudioContext; band.out = into;
+    let i = 0;
+    const fill = (until: number) => {
+      while (i < list.length && list[i].a + lead < until) {
+        const { a, b, p, vel, st } = list[i++], v = band.voice(st.inst.id, p, vel, a + lead, st.part.level);
+        band.release(v, lead + Math.max(a + 0.04, b - 0.02));
+        v.srcs[0].onended = () => v.gain.disconnect();
+      }
+    };
+    // Notes are handed over a second at a time: thousands waiting at once would make it crawl.
+    return new Promise((ok, no) => {
+      off.addEventListener('abort', () => no(off.reason));
+      const step = (t: number) => {
+        fill(t + 1.2); tell(t / total);
+        if (t + 1 < total && i < list.length) void ctx.suspend(t + 1).then(() => { if (off.aborted) return; step(t + 1); void ctx.resume(); });
+      };
+      if ('suspend' in ctx) step(0); else fill(Infinity);
+      (ctx as OfflineAudioContext).startRendering().then(ok, no);
+    });
+  }
+  private run(s: Score, from: number, speed: number, onTick: (tick: number) => void, onEnd: () => void) {
+    const { perf, s0, list, end } = this.plan(s, from, speed), t0 = this.ctx.currentTime + 0.12;
     const sounding = new Set<Sounding>();
     let i = 0, raf = 0, stopped = false;
     const pump = () => {
