@@ -182,6 +182,11 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
     const fonts = new Fonts(), file = new File(), root = file.id(), tree = file.id(), info = file.id(), res = file.id();
     const images: { id: number; data: ReturnType<typeof picture> }[] = [], pages: string[][] = [[]];
     let y = MARGIN;
+    /** Breaks between words. */
+    const broken = (t: string, size: number, bold: boolean, most: number) => {
+      const rows: string[] = []; for (const w of t.split(/\s+/)) { const last = rows[rows.length - 1]; if (last !== undefined && width(last + ' ' + w, size, bold) <= most) rows[rows.length - 1] = last + ' ' + w; else rows.push(w); }
+      return rows;
+    };
     const words = (t: string, size: number, bold: boolean, side = 'middle', most = side === 'middle' ? inner : inner * 0.48) => {
       const x = (w: number) => (side === 'left' ? MARGIN + EDGE : side === 'right' ? pw - MARGIN - EDGE - w : (pw - w) / 2);
       if (!t) return;
@@ -191,8 +196,7 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
         y += size * 1.35; return;
       }
       // Break long titles between words, then shrink a word that is still too long.
-      const rows: string[] = []; for (const w of t.split(/\s+/)) { const last = rows[rows.length - 1]; if (last !== undefined && width(last + ' ' + w, size, bold) <= most) rows[rows.length - 1] = last + ' ' + w; else rows.push(w); }
-      for (const r of rows) { const z = Math.min(size, (size * most) / width(r, size, bold)); pages[0].push('0 0 0 rg ' + write(fonts, r, x(width(r, z, bold)), y + size, z, { bold })); y += size * 1.25; }
+      for (const r of broken(t, size, bold, most)) { const z = Math.min(size, (size * most) / width(r, size, bold)); pages[0].push('0 0 0 rg ' + write(fonts, r, x(width(r, z, bold)), y + size, z, { bold })); y += size * 1.25; }
     };
     words(s.title, 23, false); y += 3; if (part) words(part, 13, true);
     // The names share a line with the subtitle when there is room beside it.
@@ -212,8 +216,11 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
     const least = rows.map((r, i) => { const p = rows[i - 1]; return p ? Math.max(4, (p.k === r.k ? (p.ink.under(r.ink) - p.ink.last + r.ink.first) * r.k : 0) + GAP) : 0; });
     // The header, the footer, and the copyright line, which stands above or in the middle of the first footer.
     const run = s.running ?? USUAL, said = infoOf(s, part), copyright = mentions(run, 'copyright') ? '' : s.head?.copyright ?? '';
+    // Its own line breaks are kept. A long one is set a little smaller.
+    const small = copyright.length > 300 ? 7 : 8.5, drawable = (t: string) => [...t].every((c) => faceOf(c, false, false)), chunks = (t: string) => t.match(/.{1,90}(?:\s+|$)|\S+/g) ?? [];
+    const rights = copyright.split('\n').map((t) => t.trim()).filter(Boolean).flatMap((t) => (drawable(t) ? broken(t, small, false, inner) : t.length > 90 ? chunks(t).map((c) => c.trim()) : [t])), more = Math.max(0, rights.length - 1) * small * 1.35;
     const below = (q: number) => rowOn(run, 'footer', q, 9, said), apart = !!copyright && !!below(0);
-    const foot = (q: number) => ph - MARGIN - ((below(q) || (!q && copyright) ? 12 : 0) + (!q && apart ? run.footer.size + 2 : 0));
+    const foot = (q: number) => ph - MARGIN - ((below(q) || (!q && copyright) ? 12 : 0) + (!q && apart ? run.footer.size + 2 : 0) + (q ? 0 : more));
     const top0 = y + 10, plan = paging(rows.map((r) => r.h), least, foot(0) - top0, foot(1) - TOP);
     plan.forEach(({ from, to }, q) => {
       if (q) pages.push([]);
@@ -228,7 +235,7 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
         at += h * fit;
       }
     });
-    if (copyright) { const at = y; y = ph - (apart ? 42 + run.footer.size : 38); words(copyright, 8.5, false); y = at; }
+    if (copyright) { const at = y; y = ph - (apart ? 42 + run.footer.size : 38) - more; for (const t of rights) { const y0 = y; words(t, small, false); y = y0 + small * 1.35; } y = at; }
     /** One line of up to three texts. Long ones shrink, and are cut short only when that is not enough. */
     const across = (page: string[], x: NonNullable<ReturnType<typeof rowOn>>, base: number, size: number, bold: boolean, italic: boolean) => {
       const from = MARGIN + EDGE, room = inner - EDGE * 2, gap = 14;

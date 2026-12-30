@@ -77,6 +77,8 @@ Clarinet, trumpet, saxophones, horn and English horn are written the way their p
 - **Title and credits:** title, subtitle, composer, arranger, words, notes for the player and copyright.
 - **Headers and footers** that repeat on every page and can be customized.
 
+- **Get ready to publish:** checks the title, names, copyright notice and empty measures, then makes the PDF to upload to ArrangeMe, which licenses and sells arrangements. You upload it there yourself; Sharp isn't connected to ArrangeMe.
+
 None of the exports cost anything.
 
 ## Organizing and saving

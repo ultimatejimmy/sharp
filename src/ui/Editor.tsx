@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileAudio, FileMusic, PanelsTopLeft, Pause, Printer, Play, Plus, Redo2, Settings, Share, SkipBack, SkipForward, TvMinimalPlay, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
+import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileAudio, FileMusic, PanelsTopLeft, Pause, Printer, Play, Plus, Redo2, Settings, Share, SkipBack, SkipForward, Store, TvMinimalPlay, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
 import { store } from '../store';
 import { type Point, ScoreView } from '../render';
 import { noteKey, onlyPart, partName, partsOf } from '../model';
@@ -13,10 +13,11 @@ import { Instruments } from './Instruments';
 import { Keys } from './Keys';
 import { RunningSheet } from './Running';
 import { SettingsSheet } from './SettingsSheet';
+import { PublishSheet } from './Publish';
 import { VideoPanel, videoKeys } from './Video';
 import { download, safeName } from './files';
 
-type Panel = 'share' | 'settings' | 'parts' | 'running' | null;
+type Panel = 'share' | 'publish' | 'settings' | 'parts' | 'running' | null;
 
 export function Editor() {
   const s = useStore(), score = s.score!;
@@ -127,6 +128,7 @@ export function Editor() {
       {panel === 'settings' && <SettingsSheet onClose={() => setPanel(null)} />}
       {panel === 'running' && <RunningSheet part={part >= 0 ? partName(score, part) : ''} onClose={() => setPanel(null)} />}
       {panel === 'parts' && <Instruments onClose={() => setPanel(null)} />}
+      {panel === 'publish' && <PublishSheet onClose={() => setPanel(null)} />}
       {panel === 'share' && <Sheet title="Print or export" onClose={() => setPanel(null)}>
         {partsOf(score).length > 1 && <label class="field">Include<select aria-label="Include" value={part} onChange={(e) => setOnly(+e.currentTarget.value)}><option value={-1}>All instruments</option>{partsOf(score).map((_, i) => <option key={i} value={i}>Only {partName(score, i)}</option>)}</select></label>}
         <button class="btn" onClick={() => setPanel('running')}><PanelsTopLeft />Header and footer…</button>
@@ -136,6 +138,7 @@ export function Editor() {
           <button class="btn" onClick={audio}><FileAudio />{sound === null ? <>Audio (MP3)<small>Plays on almost any device</small></> : <>Making the audio… {sound}%<small>Tap to stop</small></>}</button>
           <button class="btn" onClick={() => download(safeName(score.title) + '.musicxml', toMusicXML(score), 'application/vnd.recordare.musicxml+xml')}><FileMusic />MusicXML<small>For MuseScore, flat.io and others</small></button>
           <button class="btn" onClick={() => download(safeName(score.title) + '.mid', toMidi(score) as BlobPart, 'audio/midi')}><FileMusic />MIDI<small>For music software and keyboards</small></button>
+          <button class="btn" onClick={() => setPanel('publish')}><Store />Get ready to publish…<small>Check the page for selling on ArrangeMe</small></button>
         </div>
       </Sheet>}
     </div>

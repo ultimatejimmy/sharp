@@ -31,7 +31,7 @@ function HeadingSheet({ onClose, more }: { onClose: () => void; more: () => void
       {field('arranger', 'Arranged by', 'Your name')}
       {field('lyricist', 'Words by', '')}
       <label class="stack">Notes for the player<Typed area rows={3} maxLength={1000} value={h.notes ?? ''} save={(notes) => s.heading({ notes })} /></label>
-      {field('copyright', 'Copyright, at the foot of the page', '© 2026 …')}
+      <label class="stack">Copyright, at the foot of the page<Typed area rows={2} maxLength={2000} value={h.copyright ?? ''} save={(copyright) => s.heading({ copyright })} /></label>
       <button class="btn" onClick={(e) => { e.currentTarget.closest('dialog')!.close(); more(); }}><PanelsTopLeft />Header and footer on every page…</button>
     </Sheet>
   );

@@ -58,7 +58,7 @@ header{display:flex;align-items:center;gap:8px;min-height:60px;padding:max(6px,e
 .midi svg{color:var(--mu)}.midi.on svg{color:var(--ac)}.midi.off,.midi.none,.midi.denied{border-color:var(--mark)}
 .scroller{flex:1;overflow:auto;padding:12px 12px calc(12px + var(--cover,0px));min-height:0}
 .paper{background:var(--sf);border:1px solid var(--bd);border-radius:16px;padding:22px 12px 40px;max-width:1500px;margin:auto;min-height:calc(100% + var(--cover,0px))}
-.heading{text-align:center;margin-bottom:6px}.heading p{color:var(--mu)}.heading{cursor:pointer;position:relative}.heading .sub{font-size:19px}.heading .edit{margin:6px 0 2px;color:var(--mu);font-size:15px}.heading .edit svg{width:17px}.names{display:flex;justify-content:space-between;gap:20px;padding:4px 24px 0}.names p{display:flex;flex-direction:column}.names p+p{text-align:right}.heading .notes{text-align:left;white-space:pre-line;padding:4px 24px 0;overflow-wrap:anywhere}.rights{text-align:center;color:var(--mu);font-size:14px;padding:4px 0 10px}
+.heading{text-align:center;margin-bottom:6px}.heading p{color:var(--mu)}.heading{cursor:pointer;position:relative}.heading .sub{font-size:19px}.heading .edit{margin:6px 0 2px;color:var(--mu);font-size:15px}.heading .edit svg{width:17px}.names{display:flex;justify-content:space-between;gap:20px;padding:4px 24px 0}.names p{display:flex;flex-direction:column}.names p+p{text-align:right}.heading .notes{text-align:left;white-space:pre-line;padding:4px 24px 0;overflow-wrap:anywhere}.rights{white-space:pre-line;overflow-wrap:anywhere;text-align:center;color:var(--mu);font-size:14px;padding:4px 0 10px}
 .stack textarea{font:inherit;font-weight:400;color:inherit;background:var(--bg);border:1px solid var(--edge);border-radius:8px;padding:10px 12px;resize:vertical}
 /* The drawing library has blacks and greys of its own; everything must follow the theme instead. */
 .ink .vf-stem path:not([stroke^="#"]),.ink [stroke="#444"],.ink [stroke=black]{stroke:currentColor}.ink [fill=black]{fill:currentColor}.ink [fill="#7b7f86"]{fill:var(--mu)}
@@ -125,6 +125,9 @@ html{touch-action:pan-x pan-y;-webkit-tap-highlight-color:transparent}
 /* While words are typed, the tablet's own keyboard needs the room. Not tied to :focus: the bar coming back under a finger on Close would move the button away. */
 @media(max-width:700px),(pointer:coarse) and (max-height:520px){.editor:has(.chordbox,.words) .dock{display:none}}
 @media(max-width:700px){.words{flex-wrap:wrap}.words textarea{flex-basis:100%;order:1}.words .soft{order:2;flex-basis:100%}}
+/* Getting ready to publish */
+.step{display:flex;flex-direction:column;gap:10px}.whose button{white-space:normal;line-height:1.2;padding:6px 8px;min-height:52px}.step h3{font-size:18px}.step a.btn{text-decoration:none}
+.caution{display:flex;align-items:center;gap:10px;background:var(--tint);border-radius:8px;padding:10px 12px}.caution svg{width:22px;flex:none;color:var(--mark)}.caution span{flex:1}.caution.fine-now svg{color:var(--ac)}
 /* YouTube beside the music, never over it: YouTube wants its player at least 200 by 200 and with nothing on top. */
 .stage{flex:1;min-height:0;display:flex}.stage .main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
 .video{width:320px;flex-shrink:0;padding:10px;border-left:1px solid var(--bd);display:flex;flex-direction:column;gap:8px;overflow:auto;background:var(--sf)}

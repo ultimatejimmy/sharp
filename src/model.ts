@@ -81,8 +81,9 @@ export function whoIsWho(lines: string[]): { composer: string; arranger?: string
   return { composer: one(out.composer) ?? '', arranger: one(out.arranger), lyricist: one(out.lyricist) };
 }
 /** Only what has something in it, or nothing at all. */
+/** A copyright notice for a film song can be long, and must not be cut. */
 export function tidyHead(h?: Head): Head | undefined {
-  const out: Head = {}; for (const k of HEAD) { const v = h?.[k]; if (typeof v === 'string' && v.trim()) out[k] = v.trim().slice(0, k === 'notes' ? 1000 : 200); }
+  const out: Head = {}; for (const k of HEAD) { const v = h?.[k]; if (typeof v === 'string' && v.trim()) out[k] = v.trim().slice(0, k === 'copyright' ? 2000 : k === 'notes' ? 1000 : 200); }
   return Object.keys(out).length ? out : undefined;
 }
 

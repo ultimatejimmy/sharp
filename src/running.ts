@@ -29,7 +29,7 @@ export function tidyRunning(x: unknown): Running | undefined {
 type Info = Record<string, string>;
 export function infoOf(s: Score, part = ''): Info {
   const h = s.head ?? {}, parts = partsOf(s);
-  return { title: s.title, subtitle: h.subtitle ?? '', composer: s.composer, arranger: h.arranger ?? '', instrument: part || (parts.length === 1 ? partName(s, 0) : ''), date: new Date().toLocaleDateString(undefined, { dateStyle: 'long' }), copyright: h.copyright ?? '' };
+  return { title: s.title, subtitle: h.subtitle ?? '', composer: s.composer, arranger: h.arranger ?? '', instrument: part || (parts.length === 1 ? partName(s, 0) : ''), date: new Date().toLocaleDateString(undefined, { dateStyle: 'long' }), copyright: (h.copyright ?? '').replace(/\s+/g, ' ') };
 }
 const fill = (t: string, info: Info) => t.replace(/\[(\w+)\]/g, (all, k: string) => info[k.toLowerCase()] ?? all).trim();
 export const mentions = (r: Running, what: string) => [r.header, r.footer].some((x) => SIDES.some((k) => x[k].toLowerCase().includes(`[${what}]`)));

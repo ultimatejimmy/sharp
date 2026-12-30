@@ -558,6 +558,26 @@ function fakeMidi() {
       const b = await saved(page); assert.equal(b.title, 'Main theme'); assert.equal(b.composer, 'C. Major'); assert.equal(b.head.subtitle, 'From the movie'); assert.equal(b.head.arranger, 'A. Player');
       return errors;
     },
+    // What ArrangeMe asks for: names, the whole copyright notice on page 1, no empty measures.
+    async publish() {
+      const { page, ctx, errors } = await start({}, 'Harbor theme'), box = page.getByRole('dialog', { name: 'Get ready to publish' }), notice = 'HARBOR THEME\nWords and Music by C. Major\nCopyright © 1999 Made-Up Songs, Invented Music Co. and Several Other Publishers Nobody Has Heard Of, Whose Names Go On\nAll Rights Administered by Nobody Publishing\nInternational Copyright Secured   All Rights Reserved';
+      await page.evaluate(() => playPhrase([[72, 1], [74, 1], [76, 2]], 120)); await written(page); const measures = (await saved(page)).measures;
+      await page.getByRole('button', { name: 'Print or export' }).click(); await page.getByRole('button', { name: /^Get ready to publish/ }).click(); await box.waitFor();
+      assert.equal(await box.getByRole('link', { name: 'Search songs on ArrangeMe' }).getAttribute('href'), 'https://www.arrangeme.com/search');
+      await box.getByRole('button', { name: 'Save the PDF' }).click(); assert.equal(await box.getByRole('alert').innerText(), 'Add the composer, who arranged it and the copyright notice first.');
+      await box.getByLabel('Composer', { exact: true }).fill('C. Major'); await box.getByLabel('Arranged by', { exact: true }).fill('A. Player');
+      await box.getByLabel('Copyright notice', { exact: true }).fill('Made-Up Songs'); await box.getByLabel('Arranged by', { exact: true }).focus(); await box.getByText('doesn’t look like a full notice').waitFor();
+      await box.getByLabel('Copyright notice', { exact: true }).fill(notice); await box.getByLabel('Arranged by', { exact: true }).focus(); await box.getByText('doesn’t look like a full notice').waitFor({ state: 'detached' }); assert.equal(await box.getByRole('alert').count(), 0, 'it stops asking once it is filled in'); await shot(page, 'publish');
+      await box.getByRole('button', { name: 'Remove' }).click(); const s = await saved(page); assert.ok(s.measures < measures); assert.equal(s.head.copyright, notice);
+      const [d] = await Promise.all([page.waitForEvent('download'), box.getByRole('button', { name: 'Save the PDF' }).click()]); await box.getByRole('status').waitFor(); assert.equal(d.suggestedFilename(), 'Harbor theme.pdf'); await box.getByRole('status').scrollIntoViewIfNeeded(); await shot(page, 'publish-saved');
+      const raw = readFileSync(await d.path()); assert.ok(!raw.includes('/Encrypt')); if (shots) require('node:fs').writeFileSync(join(shots, 'publish.pdf'), raw);
+      await box.getByRole('radio', { name: 'My own or public domain' }).click(); assert.equal(await box.getByRole('link', { name: 'Search songs on ArrangeMe' }).count(), 0);
+      for (const [width, height] of [[360, 780], [1280, 800]]) { await page.setViewportSize({ width, height }); assert.ok(await box.evaluate((b) => [b, ...b.querySelectorAll('button,p,a')].every((q) => q.scrollWidth <= q.clientWidth + 1)), 'fits ' + width); if (width === 360) await shot(page, 'publish-360'); }
+      // The notice is not taken for music or names when the PDF is opened again.
+      await box.getByRole('button', { name: 'Close' }).click(); await page.getByRole('button', { name: 'All arrangements' }).click(); await page.setInputFiles('input[type=file]', { name: 'b.pdf', mimeType: 'application/pdf', buffer: raw }); await page.getByRole('button', { name: 'Show the score' }).click();
+      const b = await saved(page); assert.deepEqual([b.title, b.composer, b.head.arranger, b.measures, b.events.length], ['Harbor theme', 'C. Major', 'A. Player', s.measures, s.events.length]); assert.equal(b.head.notes, undefined);
+      await ctx.close(); return errors;
+    },
     // Every kind of bar line, in a PDF and back.
     async barlines() {
       const { page, errors } = await start(); await page.getByRole('button', { name: 'All arrangements' }).click();
