@@ -9,6 +9,13 @@ export function useStore() {
   useLayoutEffect(() => store.subscribe(() => bump(0)), []);
   return store;
 }
+/** A phone, upright or lying down. Not a tablet whose keyboard is up. */
+const PHONE = '(max-width:700px),(max-height:480px) and (max-width:950px)';
+export function useSmall() {
+  const [is, set] = useState(() => matchMedia(PHONE).matches);
+  useEffect(() => { const m = matchMedia(PHONE), f = () => set(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
+  return is;
+}
 export const Mark = () => (
   <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">
     <path d="M9 4v17M15 3v17" stroke-width="2" /><path d="M5 9.5l14-3M5 17.5l14-3" stroke-width="3" />

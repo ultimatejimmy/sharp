@@ -6,7 +6,7 @@ import { VERSES } from '../lyrics';
 import { DYNS, beatLen, partName, partsOf, staffInfo, type Dyn, type LineKind, type Mark, type SignKind } from '../model';
 import { DYN_GLYPH } from '../render';
 import { ofMeasure, type Tab } from '../store';
-import { keysFor, Pick, Switch, TempoField, timesFor, useStore } from './parts';
+import { keysFor, Pick, Switch, TempoField, timesFor, useSmall, useStore } from './parts';
 
 const MARK: [Mark, string, string][] = [
   ['staccato', '\uE4A2', 'Staccato'], ['staccatissimo', '\uE4A6', 'Staccatissimo'], ['tenuto', '\uE4A4', 'Tenuto'], ['portato', '\uE4B2', 'Portato'], ['accent', '\uE4A0', 'Accent'], ['marcato', '\uE4AC', 'Marcato'], ['fermata', '\uE4C0', 'Fermata'],
@@ -70,7 +70,7 @@ function Lyrics() {
 
 /** Everything that goes on the page besides notes. It lies over the bottom of the music. */
 export function Panel({ tab }: { tab: Tab }) {
-  const s = useStore(), h = s.here(), { m } = h, time = `${h.time.num}/${h.time.den}`;
+  const s = useStore(), small = useSmall(), h = s.here(), { m } = h, time = `${h.time.num}/${h.time.den}`;
   const t = s.targets, ids = new Set(t.map((e) => e.id)), [from, to] = s.signSpan, grace = s.graceFor;
   const lit = new Set((s.score!.lines ?? []).filter((l) => ids.has(l.a) || ids.has(l.b)).map((l) => l.kind));
   const line = (k: LineKind, name: string, icon: ComponentChildren, label?: string) => <Sym key={k} on={lit.has(k)} go={() => s.line(k)} name={name} label={label}>{icon}</Sym>;
@@ -84,8 +84,8 @@ export function Panel({ tab }: { tab: Tab }) {
   return (
     <div class="symbols">
       <div class="line tabs">
-        <Pick label="Key, time, tempo and measures" value={tab} set={(t) => s.openTab(t)} options={MEASURE} />
-        <Pick label="Kind of symbol" value={tab} set={(t) => s.openTab(t)} options={SYMBOLS} />
+        {(!small || ofMeasure(tab)) && <Pick label="Key, time, tempo and measures" value={tab} set={(t) => s.openTab(t)} options={MEASURE} />}
+        {(!small || !ofMeasure(tab)) && <Pick label="Kind of symbol" value={tab} set={(t) => s.openTab(t)} options={SYMBOLS} />}
         <span class="soft">{tab === 'measure' ? 'Tap the music to choose another measure.' : ofMeasure(tab) ? (m ? `From measure ${m + 1} on. Tap the music to choose another.` : 'From the start. Tap the music to choose another measure.') : tab === 'clefs' ? clefHint : tab === 'chords' ? `At measure ${s.here(s.chordSpot).m + 1}, beat ${beatName(s)}. Tap the music to choose another place.` : tab === 'lyrics' ? (s.sel.size ? 'From the selected note on.' : 'For the whole line of music. Tap a note to start from there.') : tab === 'repeats' ? `Goes on ${from === to ? `measure ${from + 1}` : `measures ${from + 1} to ${to + 1}`}. Tap the music to choose another.` : s.sel.size ? 'Goes on the selected notes. Tap again to remove.' : 'Goes on the last note. Tap a note to choose another.'}</span>
         {!ofMeasure(tab) && !['clefs', 'chords', 'lyrics'].includes(tab) && <button class="btn" onClick={() => s.clearSymbols()}>Clear symbols</button>}
         <button class="icon plain shut" aria-label="Close" onClick={() => s.openTab(null)}><X /></button>

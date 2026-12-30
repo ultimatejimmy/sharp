@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileAudio, FileMusic, PanelsTopLeft, Pause, Printer, Play, Plus, Redo2, Settings, Share, SkipBack, SkipForward, Store, TvMinimalPlay, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
+import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileAudio, FileMusic, PanelsTopLeft, Pause, Printer, Play, Plus, Redo2, Settings, Share, SkipBack, SkipForward, EllipsisVertical, Store, TvMinimalPlay, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
 import { store } from '../store';
 import { type Point, ScoreView } from '../render';
 import { noteKey, onlyPart, partName, partsOf } from '../model';
 import { infoOf, mentions, printCss, USUAL } from '../running';
 import { toMidi } from '../export/midi';
 import { toMusicXML } from '../export/musicxml';
-import { Sheet, Switch, Typed, useStore } from './parts';
+import { Sheet, Switch, Typed, useSmall, useStore } from './parts';
 import { Dock, Keyboard, Tray } from './Dock';
 import { Heading } from './Heading';
 import { Instruments } from './Instruments';
@@ -14,10 +14,11 @@ import { Keys } from './Keys';
 import { RunningSheet } from './Running';
 import { SettingsSheet } from './SettingsSheet';
 import { PublishSheet } from './Publish';
+import { More, SPEEDS } from './More';
 import { VideoPanel, videoKeys } from './Video';
 import { download, safeName } from './files';
 
-type Panel = 'share' | 'publish' | 'settings' | 'parts' | 'running' | null;
+type Panel = 'share' | 'publish' | 'settings' | 'parts' | 'running' | 'more' | null;
 
 export function Editor() {
   const s = useStore(), score = s.score!;
@@ -97,18 +98,23 @@ export function Editor() {
     stopSound.current = null; setSound(null);
   };
   useEffect(() => { const old = document.title; document.title = `${score.title} · Sharp`; return () => { document.title = old; }; }, [score.title]);
-  const pct = Math.round(s.speed * 100);
+  const pct = Math.round(s.speed * 100), small = useSmall();
   return (
-    <div class="editor">
+    <div class={small ? 'editor small' : 'editor'}>
       <header>
         <button class="icon plain" aria-label="All arrangements" onClick={() => history.back()}><ArrowLeft /></button>
         <Typed class="title" aria-label="Title" value={score.title} save={(x) => s.retitle({ title: x.trim() || 'Untitled' })} />
+        {small ? <>
+          <button class="icon plain" aria-label="Undo" disabled={!s.canUndo} onClick={() => s.undo()}><Undo2 /></button>
+          <button class="icon plain" aria-label={s.playing ? 'Stop' : 'Play'} onClick={() => s.togglePlay()}>{s.playing ? <Pause /> : <Play />}</button>
+          <button class="icon plain" aria-label="More" onClick={() => setPanel('more')}><EllipsisVertical /></button>
+        </> : <>
         <button class="btn undo" aria-label="Undo" disabled={!s.canUndo} onClick={() => s.undo()}><Undo2 /><span>Undo</span></button>
         <button class="icon" aria-label="Redo" disabled={!s.canRedo} onClick={() => s.redo()}><Redo2 /></button>
         <button class="icon" aria-label="Copy" title="Copy the selected notes" onClick={() => s.copy()}><Copy /></button>
         <button class="icon" aria-label="Paste" title="Paste at the marker" onClick={() => s.paste()}><ClipboardPaste /></button>
         <button class="btn play" onClick={() => s.togglePlay()}>{s.playing ? <Pause /> : <Play />}<span>{s.playing ? 'Stop' : 'Play'}</span></button>
-        <select class="speed" aria-label="Playback speed" value={pct} onChange={(e) => { s.speed = +e.currentTarget.value / 100; if (s.playing) s.halt(); s.emit(); }}>{[50, 60, 75, 90, 100, 125].map((x) => <option key={x} value={x}>Speed {x}%</option>)}</select>
+        <select class="speed" aria-label="Playback speed" value={pct} onChange={(e) => s.setSpeed(+e.currentTarget.value / 100)}>{SPEEDS.map((x) => <option key={x} value={x}>Speed {x}%</option>)}</select>
         <button class="icon" aria-label="YouTube video" title="Listen to a YouTube video while you write" aria-pressed={s.set.watching} onClick={() => s.watchVideo(!s.set.watching)}><TvMinimalPlay /></button>
         <Keyboard />
         <button class="icon" aria-label="Print or export" onClick={() => setPanel('share')}><Share /></button>
@@ -118,6 +124,7 @@ export function Editor() {
           <button class="icon" aria-label="Smaller music" title="Smaller music" disabled={s.set.zoom <= 0.6} onClick={() => s.setZoom(s.set.zoom - 0.15)}><ZoomOut /></button>
           <button class="icon" aria-label="Bigger music" title="Bigger music" disabled={s.set.zoom >= 2.2} onClick={() => s.setZoom(s.set.zoom + 0.15)}><ZoomIn /></button>
         </div>
+        </>}
       </header>
       <div class="stage">
         <div class="main"><Page printing={printing} only={part} more={() => setPanel('running')} /><Tray /></div>
@@ -128,6 +135,7 @@ export function Editor() {
       {panel === 'settings' && <SettingsSheet onClose={() => setPanel(null)} />}
       {panel === 'running' && <RunningSheet part={part >= 0 ? partName(score, part) : ''} onClose={() => setPanel(null)} />}
       {panel === 'parts' && <Instruments onClose={() => setPanel(null)} />}
+      {panel === 'more' && <More onClose={() => setPanel(null)} open={setPanel} />}
       {panel === 'publish' && <PublishSheet onClose={() => setPanel(null)} />}
       {panel === 'share' && <Sheet title="Print or export" onClose={() => setPanel(null)}>
         {partsOf(score).length > 1 && <label class="field">Include<select aria-label="Include" value={part} onChange={(e) => setOnly(+e.currentTarget.value)}><option value={-1}>All instruments</option>{partsOf(score).map((_, i) => <option key={i} value={i}>Only {partName(score, i)}</option>)}</select></label>}

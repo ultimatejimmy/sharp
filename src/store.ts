@@ -77,6 +77,8 @@ class Store implements Host {
   set: Settings;
   readonly piano = new Band();
   readonly watch = new Watcher();
+  /** The video is paused and out of the way. */
+  folded = false;
   /** Where the video that is about to open should start. */
   startAt: number | undefined;
   /** A video sent here from another app. */
@@ -100,7 +102,7 @@ class Store implements Host {
     // Changing any setting used to save the old, quieter usual volume too.
     try { if (this.set.volume === 0.8 && !localStorage.getItem('sharp-louder')) this.set.volume = 1; localStorage.setItem('sharp-louder', '1'); } catch { /* private mode */ }
     this.piano.setVolume(this.set.volume);
-    this.watch.onPlay = () => { if (this.playing) this.halt(); };
+    this.watch.onPlay = () => { if (this.playing) this.halt(); if (this.folded) { this.folded = false; this.emit(); } };
     this.piano.onMissing = (id) => this.say(`Couldn’t load the ${instrument(id).name.toLowerCase()} sound, so the piano fills in. Connect to the internet once and it stays on this device.`);
   }
   subscribe(f: () => void) { this.listeners.add(f); return () => { this.listeners.delete(f); }; }
@@ -354,7 +356,8 @@ class Store implements Host {
     if (was === v.id) { this.watch.mark(v); if (from !== undefined) this.watch.seek(from); } else this.startAt = from;
     clearTimeout(this.saveTimer); this.saveTimer = window.setTimeout(() => this.save(), 400); this.emit();
   }
-  watchVideo(on: boolean) { this.change({ watching: on }); }
+  watchVideo(on: boolean) { this.folded = false; this.change({ watching: on }); }
+  setSpeed(x: number) { this.speed = x; if (this.playing) this.halt(); this.emit(); }
   /** Open a score, or a new one, with the video that was shared. */
   useShared(s: Score | null) {
     const x = this.shared; if (!x) return; this.shared = null;

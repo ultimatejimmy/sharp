@@ -1,7 +1,7 @@
 // Accounts, syncing and older versions for Sharp Composer. The app itself is served as plain files.
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse, type AuthenticationResponseJSON, type RegistrationResponseJSON } from '@simplewebauthn/server';
 
-interface Env { DB: D1Database; ASSETS: Fetcher; MAIL_FROM: string; BREVO_API_KEY?: string; INVITED?: string; DEV_MODE?: string }
+interface Env { DB: D1Database; ASSETS: Fetcher; MAIL_FROM: string; BREVO_API_KEY?: string; INVITED?: string; DEV_MODE?: string; YOUTUBE_API_KEY?: string; YOUTUBE_API?: string }
 interface User { id: string; email: string }
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
@@ -20,6 +20,7 @@ const TABLES = [
   'CREATE INDEX IF NOT EXISTS item_rev ON items(user, rev)',
   'CREATE TABLE IF NOT EXISTS versions(user TEXT NOT NULL, id TEXT NOT NULL, rev INTEGER NOT NULL, data TEXT NOT NULL, title TEXT NOT NULL, at INTEGER NOT NULL, kept INTEGER NOT NULL, PRIMARY KEY(user, id, rev))',
   'CREATE INDEX IF NOT EXISTS version_kept ON versions(kept)',
+  'CREATE TABLE IF NOT EXISTS searches(key TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS limits(key TEXT PRIMARY KEY, n INTEGER NOT NULL, ends INTEGER NOT NULL)',
 ];
 let ready: Promise<unknown> | null = null;
@@ -144,7 +145,38 @@ async function useKey(env: Env, req: Request, b: { ticket?: unknown; response: A
 }
 async function me(env: Env, user: User, headers = {}) {
   const [keys, sessions] = await env.DB.batch([env.DB.prepare('SELECT id, name, created FROM passkeys WHERE user = ? ORDER BY created').bind(user.id), env.DB.prepare('SELECT COUNT(*) n FROM sessions WHERE user = ? AND seen > ?').bind(user.id, Date.now() - SESSION)]);
-  return json({ email: user.email, passkeys: keys.results, devices: (sessions.results[0] as { n: number }).n }, headers);
+  return json({ email: user.email, passkeys: keys.results, devices: (sessions.results[0] as { n: number }).n, videos: !!env.YOUTUBE_API_KEY }, headers);
+}
+
+// --------------------------------------------------------------- YouTube ---
+interface Found { id: string; title: string; channel: string; seconds: number }
+const HELD = 29 * DAY; // YouTube allows 30
+/** Looks for music on YouTube. Young people use this, so: YouTube's strict filter, music only, nothing with an age limit, and only what may be played outside YouTube. */
+async function videos(env: Env, req: Request, user: User, asked: string) {
+  const q = asked.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 120); if (q.length < 2) throw new Refusal(400, 'Type what to look for.');
+  if (!env.YOUTUBE_API_KEY) throw new Refusal(503, 'Searching YouTube is not set up yet. You can paste a link instead.');
+  const from = String(req.cf?.country ?? ''), region = /^[A-Z]{2}$/.test(from) && from !== 'XX' ? from : '', key = await hash(`${region} ${q}`), now = Date.now();
+  const kept = await env.DB.prepare('SELECT data FROM searches WHERE key = ? AND at > ?').bind(key, now - HELD).first<{ data: string }>();
+  if (kept) return json({ items: JSON.parse(kept.data) });
+  // Google gives about a hundred new searches a day, for everyone together.
+  await limit(env, 'videos ' + user.id, 40, DAY, 'That was a lot of searching for one day. Try again tomorrow, or paste a link.');
+  await limit(env, 'videos', 100, DAY, 'Today’s YouTube searches are used up. Try again tomorrow, or paste a link.');
+  const ask = async (what: string, p: Record<string, string>) => {
+    const r = await fetch(`${env.YOUTUBE_API ?? 'https://www.googleapis.com/youtube/v3/'}${what}?${new URLSearchParams(p)}`, { headers: { 'x-goog-api-key': env.YOUTUBE_API_KEY! } });
+    if (r.ok) return r.json();
+    const why = (await r.text()).slice(0, 400); console.log(`YouTube ${what} failed: ${r.status} ${why}`);
+    throw /quota|rateLimit/i.test(why) ? new Refusal(429, 'Today’s YouTube searches are used up. Try again tomorrow, or paste a link.') : new Refusal(502, 'YouTube didn’t answer the search. Try again later, or paste a link.');
+  };
+  const hits = await ask('search', { part: 'id', q, type: 'video', maxResults: '20', safeSearch: 'strict', videoCategoryId: '10', videoEmbeddable: 'true', videoSyndicated: 'true', ...(region ? { regionCode: region } : {}) }) as { items?: { id?: { videoId?: string } }[] };
+  const ids = (hits.items ?? []).map((x) => x.id?.videoId).filter((x): x is string => !!x && /^[\w-]{11}$/.test(x));
+  type Detail = { id: string; snippet: { title: string; channelTitle: string; liveBroadcastContent?: string }; contentDetails: { duration?: string; contentRating?: { ytRating?: string } }; status: { embeddable?: boolean } };
+  const more = ids.length ? await ask('videos', { part: 'snippet,contentDetails,status', id: ids.join(',') }) as { items?: Detail[] } : {};
+  const items: Found[] = (more.items ?? []).filter((x) => x.status.embeddable !== false && x.contentDetails.contentRating?.ytRating !== 'ytAgeRestricted' && (x.snippet.liveBroadcastContent ?? 'none') === 'none').map((x) => {
+    const t = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(x.contentDetails.duration ?? '') ?? [];
+    return { id: x.id, title: x.snippet.title.slice(0, 200), channel: x.snippet.channelTitle.replace(/ - Topic$/, '').slice(0, 100), seconds: +(t[1] ?? 0) * 86400 + +(t[2] ?? 0) * 3600 + +(t[3] ?? 0) * 60 + +(t[4] ?? 0) };
+  }).sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+  await env.DB.prepare('INSERT OR REPLACE INTO searches(key, data, at) VALUES(?, ?, ?)').bind(key, JSON.stringify(items), now).run();
+  return json({ items });
 }
 
 // --------------------------------------------------------------- syncing ---
@@ -196,7 +228,7 @@ async function version(env: Env, { user }: Who, id: string, rev: number) {
 // --------------------------------------------------------------- routing ---
 async function api(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url), path = url.pathname.slice(5), get = req.method === 'GET';
-  if (path === 'health') return json({ ok: true, email: !!env.BREVO_API_KEY, invited: guests(env).length || 'anyone' });
+  if (path === 'health') return json({ ok: true, email: !!env.BREVO_API_KEY, videos: !!env.YOUTUBE_API_KEY, invited: guests(env).length || 'anyone' });
   await tables(env);
   // Nothing may be changed on behalf of another website.
   if (!get) {
@@ -219,6 +251,7 @@ async function api(req: Request, env: Env): Promise<Response> {
   if (get) switch (path) {
     case 'me': return me(env, user, w.renew);
     case 'sync': return pull(env, w, Math.max(0, Math.floor(+(url.searchParams.get('since') ?? 0)) || 0));
+    case 'videos': return videos(env, req, user, url.searchParams.get('q') ?? '');
     case 'past': return past(env, w, url.searchParams.get('id'));
     case 'version': return version(env, w, url.searchParams.get('id') ?? '', +(url.searchParams.get('rev') ?? 0) || 0);
   } else switch (path) {
@@ -246,7 +279,7 @@ export default {
   async scheduled(_, env) {
     await tables(env); const now = Date.now(), q = (s: string, ...v: unknown[]) => env.DB.prepare(s).bind(...v);
     await env.DB.batch([
-      q('DELETE FROM limits WHERE ends < ?', now), q('DELETE FROM tickets WHERE ends < ?', now), q('DELETE FROM sessions WHERE seen < ?', now - SESSION),
+      q('DELETE FROM limits WHERE ends < ?', now), q('DELETE FROM searches WHERE at < ?', now - HELD), q('DELETE FROM tickets WHERE ends < ?', now), q('DELETE FROM sessions WHERE seen < ?', now - SESSION),
       q('DELETE FROM versions WHERE kept < ?', now - KEEP),
       // After the first day, one version a day is enough.
       q('DELETE FROM versions WHERE kept < ?1 AND EXISTS(SELECT 1 FROM versions v WHERE v.user = versions.user AND v.id = versions.id AND v.kept / ?2 = versions.kept / ?2 AND v.kept > versions.kept)', now - DAY, DAY),

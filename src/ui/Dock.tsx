@@ -4,7 +4,7 @@ import { ofMeasure, store, type Mode, type Tab } from '../store';
 import { fingering, FRETS } from '../tab';
 import { layerOf, layout, noteKey, partName, partsOf, staffInfo, staffOf, stringsOf, type Staff, type VoiceId } from '../model';
 import { inOrder, pieceOf } from '../drums';
-import { keysFor, Menu, Pick, Switch, useStore } from './parts';
+import { keysFor, Menu, Pick, Switch, useSmall, useStore } from './parts';
 import { Panel } from './Symbols';
 
 const GLYPH: [number, string, string][] = [[1920, '\uE1D2', 'Whole note'], [960, '\uE1D3', 'Half note'], [480, '\uE1D5', 'Quarter note'], [240, '\uE1D7', 'Eighth note'], [120, '\uE1D9', '16th note'], [60, '\uE1DB', '32nd note'], [30, '\uE1DD', '64th note']];
@@ -25,7 +25,7 @@ export function Tray() {
     : s.playing ? ['', null]
     : s.sel.size ? ['selected', <Selected colors={colors} setColors={setColors} />]
     : s.review ? ['fix', <Review />]
-    : s.mode === 'step' ? ['step', <div class="line"><Lengths /><button class="btn" onClick={() => s.skip()}><SkipForward />Leave a gap</button>{s.chord && <button class="btn main" disabled={!s.chord.length} onClick={() => s.writeChord()}>Write chord</button>}</div>]
+    : s.mode === 'step' ? ['step', <div class="line"><Lengths /><button class="btn gap" aria-label="Leave a gap" title="Leave a gap" onClick={() => s.skip()}><SkipForward /><span>Leave a gap</span></button>{s.chord && <button class="btn main" disabled={!s.chord.length} onClick={() => s.writeChord()}>Write chord</button>}</div>]
     : !s.score!.events.length ? ['start', <Start />] : ['', null];
   if (kind !== was.current) { was.current = kind; since.current = performance.now(); }
   // The page scrolls that much further, and keeps the current line out from under it.
@@ -62,6 +62,18 @@ export function Dock({ openParts }: { openParts: () => void }) {
   const chip = (tab: Tab, name: string, text: string) => <button class="btn fact" aria-label={`${name}: ${text}`} aria-pressed={s.panel === tab} onClick={() => s.openTab(s.panel === tab ? null : tab)}><small>{name}</small><b>{text}</b></button>;
   const click = s.mode === 'play' && s.set.click, tight = low && (innerWidth < 1250 || many > 1 || click), slim = low && innerWidth < 1100 && s.set.piano;
   const Icon = { play: Mic, step: ListPlus, listen: Ear }[s.mode];
+  const chordTap = () => { s.build(!s.chord); if (s.chord) s.say(s.kit ? 'Tap the drums that sound together, then Write chord.' : 'Tap the notes of a chord, then Write chord.'); };
+  if (useSmall()) return (
+    <div class="line tools">
+      <Menu label="Which hand" value={hand} set={setHand} options={voices.map(([v, , name]) => [v, name])}><span>{voices.find(([v]) => v === hand)?.[1]}</span></Menu>
+      <Menu label="Input" value={s.mode} set={(m: Mode) => s.setMode(m)} options={MODES}
+        extra={s.mode === 'play' && <Switch on={s.set.click} set={(v) => s.change({ click: v })}>Metronome</Switch>}><Icon />{!s.set.piano && !click && MODES.find(([k]) => k === s.mode)![1]}</Menu>
+      {click && <button class="icon record" aria-label="Record" disabled={s.recording} onClick={() => s.startClick()}><i /></button>}
+      <button class="icon push" aria-label="Backspace" onClick={() => s.backspace()}><Delete /></button>
+      {s.set.piano && <button class="icon" aria-label="Build chord" aria-pressed={!!s.chord} onClick={chordTap}><Layers /></button>}
+      <button class="icon" aria-label={s.kit ? 'On-screen drums' : 'On-screen piano'} aria-pressed={s.set.piano} onClick={() => s.change({ piano: !s.set.piano })}>{s.kit ? <Drum /> : <Piano />}</button>
+    </div>
+  );
   return (
     <div class="line tools">
       <button class="btn who" title="Instruments: choose, add or change" onClick={openParts}><span>{partName(s.score!, here.pi)}</span>{many > 1 && <span class="soft">{here.pi + 1} of {many}</span>}<ChevronsUpDown /></button>
@@ -78,7 +90,7 @@ export function Dock({ openParts }: { openParts: () => void }) {
       </span>
       <button class={(tight ? 'icon' : 'btn') + ' push'} aria-label="Backspace" title="Delete the last note, or whatever is selected" onClick={() => s.backspace()}><Delete />{!tight && 'Backspace'}</button>
       <button class={slim ? 'icon' : 'btn'} aria-label="Symbols" aria-pressed={!!s.panel && !ofMeasure(s.panel)} title="Articulation, dynamics, slurs, pedal, repeats and more" onClick={() => s.openSymbols()}><Music4 />{!slim && 'Symbols'}</button>
-      {s.set.piano && <button class="icon" aria-label="Build chord" title={s.kit ? 'Build chord: tap drums that sound together one at a time' : 'Build chord: tap its notes one at a time'} aria-pressed={!!s.chord} onClick={() => { s.build(!s.chord); if (s.chord) s.say(s.kit ? 'Tap the drums that sound together, then Write chord.' : 'Tap the notes of a chord, then Write chord.'); }}><Layers /></button>}
+      {s.set.piano && <button class="icon" aria-label="Build chord" title={s.kit ? 'Build chord: tap drums that sound together one at a time' : 'Build chord: tap its notes one at a time'} aria-pressed={!!s.chord} onClick={chordTap}><Layers /></button>}
       <button class="icon" aria-label={s.kit ? 'On-screen drums' : 'On-screen piano'} aria-pressed={s.set.piano} onClick={() => s.change({ piano: !s.set.piano })}>{s.kit ? <Drum /> : <Piano />}</button>
     </div>
   );
@@ -115,13 +127,15 @@ function Review() {
   return (
     <div class="line review">
       <button class="btn undo" title="Take this phrase off the page and play it again" onClick={() => s.undo()}><Undo2 />Undo</button>
-      <span class="hint"><strong>{n} {n === 1 ? 'note' : 'notes'} written.</strong> Keep playing, or fix:</span>
+      <span class="hint"><strong>{n} {n === 1 ? 'note' : 'notes'} written.</strong> <span class="wide-only">Keep playing, or fix:</span></span>
+      <div class="slide">
       {own.length > 1 && <Pick label="Which hand was it" value={r.hands ? 'both' : staffOf(r.voice)} options={[...own.map((x): [number | 'both', string] => [x.i, x.label]), ['both', /hand/.test(own[0].label) ? 'Both hands' : 'Both']]} set={(hand: number | 'both') => s.again({ hand })} />}
       <button class="btn" onClick={() => s.again({ factor: 0.5 })} title="Every note half as long"><Glyph g={'\uE1D5'} />→<Glyph g={'\uE1D7'} />Shorter</button>
       <button class="btn" onClick={() => s.again({ factor: 2 })} title="Every note twice as long"><Glyph g={'\uE1D7'} />→<Glyph g={'\uE1D5'} />Longer</button>
       <span class="titled">It was<Pick label="How many measures was it" value={r.length ? Math.round(r.length / barLen()) : null} options={[[1, '1'], [2, '2'], [4, '4']]} set={(b) => s.again({ bars: b })} />measures</span>
       <Switch on={s.set.triplets} set={(v) => s.again({ set: { triplets: v } })}>Triplets</Switch>
       {!staffInfo(r.base, staffOf(r.voice)).inst.kit && <Switch on={s.set.splitHeld} set={(v) => s.again({ set: { splitHeld: v } })}>Split held notes</Switch>}
+      </div>
       <button class="icon plain push" aria-label="Close" title="The phrase is right" onClick={() => s.accept()}><X /></button>
     </div>
   );
@@ -142,6 +156,7 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
   return (
     <div class="line wrapline">
       <Lengths />
+      <div class="slide">
       <span class="group">
         <button class="btn" title="Halve the whole passage" onClick={() => s.scale(0.5)}>½ length</button>
         <button class="btn" title="Double the whole passage" onClick={() => s.scale(2)}>2× length</button>
@@ -164,6 +179,7 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
       <label class="titled mv"><Hand />Voice<select aria-label="Move to voice" value={ev ? String(ev.v) : ''} onChange={(e) => s.toVoice(+e.currentTarget.value as VoiceId)}>{partsOf(s.score!).map((_, pi) => { const list = all.filter((x) => x.pi === pi).flatMap((x) => [0, 1].map((l) => <option key={x.i * 2 + l} value={x.i * 2 + l}>{brief(x)} {l + 1}</option>)); return partsOf(s.score!).length > 1 ? <optgroup key={pi} label={partName(s.score!, pi)}>{list}</optgroup> : list; })}</select></label>
       {single && kit && <label class="titled mv"><Drum />Drum<select aria-label="Drum" value={String(pieceOf(kit, single.p).p)} onChange={(e) => s.setDrum(+e.currentTarget.value)}>{inOrder(kit).map((x) => <option key={x.p} value={x.p}>{x.name}</option>)}</select></label>}
       {single && strings && <label class="titled mv">String<select aria-label="String" value={String(fingering(s.score!).get(noteKey(ev!.id, single.p))?.string ?? '')} onChange={(e) => s.setString(noteKey(ev!.id, single.p), +e.currentTarget.value)}>{strings.map((open, k) => (single.p >= open && single.p - open <= FRETS ? <option key={k} value={k}>{k + 1}, fret {single.p - open}</option> : null))}</select></label>}
+      </div>
       <button class="btn push" onClick={() => s.select(new Set())}>Done</button>
       {colors && <div class="colors" role="group" aria-label="Note color">
         <button aria-label="No color" aria-pressed={!cur} style={{ background: 'var(--ink)' }} onClick={() => s.color()} />
@@ -173,10 +189,10 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
   );
 }
 
-const MIDI_TEXT = { on: 'Connected', none: 'Plug in keyboard', off: 'Connect keyboard', denied: 'Keyboard blocked', unsupported: 'No keyboard support' };
+export const MIDI_TEXT = { on: 'Connected', none: 'Plug in keyboard', off: 'Connect keyboard', denied: 'Keyboard blocked', unsupported: 'No keyboard support' };
+export const connectKeyboard = () => { const s = store; if (s.midi === 'on') s.say(`${s.midiName || 'Keyboard'} is connected.`); else { void s.connect().then(() => { if (s.midi === 'denied') s.say('Keyboard access is blocked. Allow MIDI in this site’s settings in Chrome.'); if (s.midi === 'unsupported') s.say('This browser cannot read keyboards. Use Chrome or Edge.'); }); } };
 /** The keyboard's plug: an icon in the top bar, spelled out while nothing is connected. */
 export function Keyboard() {
   const s = useStore(), words = s.midi !== 'on' && s.midi !== 'unsupported';
-  const tap = () => { if (s.midi === 'on') s.say(`${s.midiName || 'Keyboard'} is connected.`); else { void s.connect().then(() => { if (s.midi === 'denied') s.say('Keyboard access is blocked. Allow MIDI in this site’s settings in Chrome.'); if (s.midi === 'unsupported') s.say('This browser cannot read keyboards. Use Chrome or Edge.'); }); } };
-  return <button class={(words ? 'btn midi ' : 'icon midi ') + s.midi} aria-label={MIDI_TEXT[s.midi]} title={MIDI_TEXT[s.midi]} onClick={tap}><Cable />{words && <span>{MIDI_TEXT[s.midi]}</span>}</button>;
+  return <button class={(words ? 'btn midi ' : 'icon midi ') + s.midi} aria-label={MIDI_TEXT[s.midi]} title={MIDI_TEXT[s.midi]} onClick={connectKeyboard}><Cable />{words && <span>{MIDI_TEXT[s.midi]}</span>}</button>;
 }

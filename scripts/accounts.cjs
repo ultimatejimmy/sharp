@@ -7,11 +7,18 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const assert = require('node:assert/strict');
 const shots = process.argv[2]; if (shots) mkdirSync(shots, { recursive: true });
-const PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@example.com', OTHER = 'other@example.com', THIRD = 'third@example.com';
+const FAKE = 8795, PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@example.com', OTHER = 'other@example.com', THIRD = 'third@example.com';
 
 (async () => {
   const state = mkdtempSync(join(tmpdir(), 'sharp-server-')); let log = '';
-  const dev = spawn(join(__dirname, '../server/node_modules/.bin/wrangler'), ['dev', '--local', '--test-scheduled', '--port', String(PORT), '--persist-to', state, '--host', `localhost:${PORT}`, '--var', 'DEV_MODE:true', '--var', `INVITED:${ME}, ${OTHER} ,${THIRD}`], { cwd: join(__dirname, '../server'), detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+  // Stands in for Google's search, and remembers what it was asked.
+  const asked = [], google = require('node:http').createServer((q, r) => {
+    const u = new URL(q.url, 'http://x'); asked.push({ path: u.pathname, key: q.headers['x-goog-api-key'], ...Object.fromEntries(u.searchParams) }); r.setHeader('content-type', 'application/json');
+    if (u.searchParams.get('q') === 'broken') { r.statusCode = 403; return r.end('{"error":{"errors":[{"reason":"quotaExceeded"}]}}'); }
+    const ids = ['HarborSong1', 'GrownUpsVid', 'NoEmbedding', 'HarborSong2'];
+    r.end(JSON.stringify({ items: u.pathname === '/search' ? ids.map((videoId) => ({ id: { videoId } })) : ids.toReversed().map((id) => ({ id, snippet: { title: `${id} & "more"`, channelTitle: 'C. Major - Topic' }, contentDetails: { duration: 'PT1H2M3S', contentRating: id === 'GrownUpsVid' ? { ytRating: 'ytAgeRestricted' } : {} }, status: { embeddable: id !== 'NoEmbedding' } })) }));
+  }).listen(FAKE);
+  const dev = spawn(join(__dirname, '../server/node_modules/.bin/wrangler'), ['dev', '--local', '--test-scheduled', '--port', String(PORT), '--persist-to', state, '--host', `localhost:${PORT}`, '--var', 'DEV_MODE:true', '--var', `INVITED:${ME}, ${OTHER} ,${THIRD}`, '--var', 'YOUTUBE_API_KEY:made-up', '--var', `YOUTUBE_API:http://localhost:${FAKE}/`], { cwd: join(__dirname, '../server'), detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
   dev.stdout.on('data', (d) => { log += d; }); dev.stderr.on('data', (d) => { log += d; });
   // A second one without a list of who may come in.
   const state2 = mkdtempSync(join(tmpdir(), 'sharp-server-')), PORT2 = PORT + 1; let log2 = '';
@@ -31,7 +38,7 @@ const PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@example.com',
     const server = async () => {
       const a = client(), b = client(), stranger = client();
       assert.equal((await a('me')).email, null);
-      for (const p of ['sync', 'past', 'version?id=x&rev=1']) assert.equal((await stranger(p)).status, 401, p);
+      for (const p of ['videos?q=harbor', 'sync', 'past', 'version?id=x&rev=1']) assert.equal((await stranger(p)).status, 401, p);
       assert.equal((await a('code', { email: OTHER }, { origin: 'https://evil.example' })).status, 403);
       assert.equal((await a('code', { email: OTHER }, { 'content-type': 'text/plain' })).status, 403);
       assert.equal((await a('code', { email: 'nope' })).status, 400);
@@ -60,6 +67,10 @@ const PORT = 8790, url = `http://localhost:${PORT}/`, ME = 'player@example.com',
       assert.deepEqual((await a('past?id=x')).versions.map((v) => v.rev), [one.rev]); assert.equal((await a(`version?id=x&rev=${one.rev}`)).data, 'secret');
       const now = (await a('sync?since=0')).items[0]; await put(a, 'x', now.rev, null); const gone = (await a('past')).versions; assert.deepEqual(gone.map((v) => v.rev), [now.rev]); assert.equal((await a(`version?id=x&rev=${now.rev}`)).data, now.data);
       assert.equal((await put(a, 'big', 0, 'z'.repeat(1_600_000))).no, 'too big'); assert.equal((await a('sync', { items: [{ id: 5 }] })).status, 400); assert.equal((await a('sync', { items: [] })).status, 400);
+      // Searching YouTube: filtered, in order, and the same search is only made once.
+      assert.equal((await a('me')).videos, true); const found = await a('videos?q=' + encodeURIComponent('  Harbor   Theme ')); assert.deepEqual(found.items.map((x) => x.id), ['HarborSong1', 'HarborSong2']); assert.deepEqual(found.items[0], { id: 'HarborSong1', title: 'HarborSong1 & "more"', channel: 'C. Major', seconds: 3723 });
+      assert.deepEqual([asked[0].q, asked[0].safeSearch, asked[0].videoCategoryId, asked[0].videoEmbeddable, asked[0].videoSyndicated, asked[0].key], ['harbor theme', 'strict', '10', 'true', 'true', 'made-up']);
+      const n = asked.length; assert.equal((await b('videos?q=harbor%20theme')).items.length, 2); assert.equal(asked.length, n); assert.equal((await a('videos?q=%20')).status, 400); assert.match((await a('videos?q=broken')).error, /used up/);
       // More than one page.
       for (let i = 0; i < 3; i++) await a('sync', { items: [...Array(8)].map((_, k) => ({ id: `p${i}-${k}`, base: 0, data: 'd', title: '', at: 1 })) });
       const p1 = await a('sync?since=0'); assert.equal(p1.more, true); assert.equal(p1.items.length, 10);

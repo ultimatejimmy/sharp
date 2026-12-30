@@ -15,7 +15,8 @@ There is nothing to buy, there are no ads, and you don't need an account. It run
 
 ## Listening while you write
 
-- **YouTube next to the score:** paste a link, or share a video from the YouTube app to Sharp when it is installed on an Android device. The video stays in sight beside the music.
+- **YouTube next to the score:** paste a link, or share a video from the YouTube app to Sharp when it is installed on an Android device. The video is small, sits beside the music, and folds away to a slim bar while it is paused.
+- **Search YouTube from inside Sharp** when signed in. The piece's own title is looked up first. Only music shows up, with YouTube's strict filter on.
 - **Big buttons** to play, pause and go back a few seconds (2, 3, 5 or 10). On a computer keyboard these are K, J and L.
 - **Repeat a part:** mark where it starts and ends, and it plays over and over.
 - **Slow it down** to 75%, 50% or 25% without changing the pitch.
