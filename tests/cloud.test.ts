@@ -45,6 +45,22 @@ describe('syncing', () => {
     const { a, b } = await pair(); a.set('x', '0'); await a.cloud.sync(); await b.cloud.sync(); a.set('x', 'A'); b.set('x', 'B'); await a.cloud.sync(); await b.cloud.sync(); await a.cloud.sync();
     expect(a.texts()).toEqual({ x: 'A', 'x+b0': 'B' }); expect(b.texts()).toEqual(a.texts());
   });
+  it('loses nothing when the app closes before what came in is saved', async () => {
+    const { s, a, b } = await pair(); a.set('x', '0'); a.set('y', '0'); await a.cloud.sync(); await b.cloud.sync(); a.set('x', 'A'); a.set('y', 'new'); b.set('x', 'B'); await a.cloud.sync();
+    const disk = new Map(b.docs); (b as Host).saved = () => new Promise(() => {}); void b.cloud.sync(); await new Promise((r) => setTimeout(r, 50)); expect(b.docs.size).toBe(3); // both are in memory, nothing on the disk yet
+    const again = new Device('c', s); again.docs = disk; again.mem = new Map(b.mem); await again.cloud.start(); await a.cloud.sync();
+    expect(Object.values(again.texts()).sort()).toEqual(['A', 'B', 'new']); expect(a.texts()).toEqual(again.texts());
+  });
+  it('an answer that comes late does not undo what happened since', async () => {
+    const s = new Server(), slow: ((x: unknown) => void)[] = [], c = new Cloud(new Device('d', s), async (p, b) => (p === 'me' ? new Promise((ok) => slow.push(ok)) : s.api(p, b)), () => {}, { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+    const key = { id: 'k', name: 'Android', created: 1 }, before = { email: 'a@b.c', passkeys: [key], devices: 1 }; await c.welcome(before);
+    const late = c.refresh(); c.me = { ...before, passkeys: [] }; slow[0](before); await late; expect(c.me.passkeys).toEqual([]);
+    const next = c.refresh(); slow[1]({ ...before, devices: 2 }); await next; expect(c.me.devices).toBe(2);
+  });
+  it('sends a change made while something was being saved', async () => {
+    const { a, b } = await pair(); a.set('x', '0'); await a.cloud.sync(); await b.cloud.sync(); a.set('x', 'A'); await a.cloud.sync();
+    let once = true; (b as Host).saved = async () => { if (once) { once = false; b.set('x', 'A and more'); } }; await b.cloud.sync(); await b.cloud.sync(); await a.cloud.sync(); expect(a.texts()).toEqual({ x: 'A and more' }); expect(b.texts()).toEqual(a.texts());
+  });
   it('joins changes that only touch tags', async () => {
     const { a, b } = await pair(); a.set('x', '0'); await a.cloud.sync(); await b.cloud.sync(); a.set('x', '0', ['p']); b.set('x', '0', ['q']); await a.cloud.sync(); await b.cloud.sync(); await a.cloud.sync();
     expect(a.docs.get('x')!.tags!.sort()).toEqual(['p', 'q']); expect(a.ids()).toEqual(['x']); expect(b.docs.get('x')!.tags!.sort()).toEqual(['p', 'q']);

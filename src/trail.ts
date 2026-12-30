@@ -15,4 +15,6 @@ export function watch() {
   addEventListener('error', (e) => keep(faults, `${clean(String(e.message)).slice(0, 200)} ${(e.error?.stack ?? '').split('\n').slice(1, 4).join(' ').replace(/https?:\/\/[^/]+/g, '').slice(0, 300)}`, 8));
   addEventListener('unhandledrejection', (e) => keep(faults, String(e.reason?.stack ?? e.reason).replace(/\S+@\S+\.\S+/g, '(email)').replace(/https?:\/\/[^/]+/g, '').slice(0, 400), 8));
 }
+/** Something that failed and was dealt with, but whose reason could help. */
+export const fault = (t: string) => keep(faults, t.replace(/\S+@\S+\.\S+/g, '(email)').replace(/https?:\/\/\S+/g, '(address)').slice(0, 300), 8);
 export const trail = () => ({ taps: [...taps], faults: [...faults] });

@@ -11,6 +11,8 @@ export interface Host {
   join(id: string, theirs: unknown): unknown | null;
   /** Move this device's version to a new name, so both can stay. */
   fork(id: string): void;
+  /** Done once everything given to it so far is safely on the device. */
+  saved?(): Promise<unknown>;
 }
 export interface Remote { id: string; rev: number; data: string | null; title: string; at: number }
 export interface Account { email: string; passkeys: { id: string; name: string; created: number }[]; devices: number; videos?: boolean; reports?: boolean }
@@ -79,7 +81,8 @@ export class Cloud {
     }
     this.changed(); if (this.me) await this.sync();
   }
-  async refresh() { if (this.me) { const a = await this.api('me') as Account; this.me = a.email ? a : null; this.reports = !!a.reports; this.changed(); } }
+  /** An answer that was overtaken by something newer, like a passkey being removed, is dropped. */
+  async refresh() { const had = this.me; if (had) { const a = await this.api('me') as Account; if (this.me !== had) return; this.me = a.email ? a : null; this.reports = !!a.reports; this.changed(); } }
   async leave(forget: boolean) { clearTimeout(this.timer); await this.api('leave', {}); this.me = null; if (forget) this.store.removeItem(KEY); this.changed(); }
   forget() { this.me = null; clearTimeout(this.timer); this.store.removeItem(KEY); this.changed(); }
 
@@ -111,28 +114,32 @@ export class Cloud {
       const to = Math.min(at, hold); this.edit((s) => { s.seq = Math.max(s.seq, to); });
     }
   }
-  private settle(x: Remote, dirty: boolean) { this.edit((s) => { if (x.data === null) delete s.revs[x.id]; else s.revs[x.id] = x.rev; if (!dirty) delete s.dirty[x.id]; }); }
+  /** This device and the account agree on x. Noted only once what came in is really saved: if the app closed in between, it would believe it had something it lost. */
+  private async settle(x: Remote, dirty: boolean) {
+    const was = this.read()!.dirty[x.id]; await this.host.saved?.();
+    this.edit((s) => { if (x.data === null) delete s.revs[x.id]; else s.revs[x.id] = x.rev; if (!dirty && s.dirty[x.id] === was) delete s.dirty[x.id]; }); // changed again while saving: still to be sent
+  }
   /** One thing as it is in the account now. False: ask again later. */
   private async take(x: Remote): Promise<boolean> {
     if (this.read()!.revs[x.id] === x.rev) return true;
     let theirs: unknown = null;
     if (x.data !== null) try { theirs = await unpack(x.data); } catch { return true; }
-    const s = this.read()!; // no waiting from here on, so nothing changes in between
+    const s = this.read()!; // no waiting until it is settled, so nothing changes in between
     const mine = this.host.get(x.id);
     if (!s.dirty[x.id]) {
       const done = theirs === null ? !mine || this.host.drop(x.id) : this.host.put(x.id, theirs);
       if (done === 'later') return false;
-      if (done) this.settle(x, false);
+      if (done) await this.settle(x, false);
       return true;
     }
     if (theirs === null) { // deleted there: what was changed here is worth more
       this.edit((q) => { if (mine) q.revs[x.id] = x.rev; else { delete q.revs[x.id]; delete q.dirty[x.id]; } }); return true;
     }
-    if (!mine) { if (this.host.put(x.id, theirs)) this.settle(x, false); return true; } // deleted here, changed there: likewise
-    if (plain(mine.data) === plain(theirs)) { this.settle(x, false); return true; }
+    if (!mine) { if (this.host.put(x.id, theirs)) await this.settle(x, false); return true; } // deleted here, changed there: likewise
+    if (plain(mine.data) === plain(theirs)) { await this.settle(x, false); return true; }
     const both = this.host.join(x.id, theirs);
-    if (both !== null) { this.host.put(x.id, both, true); this.settle(x, true); return true; }
-    this.host.fork(x.id); this.host.put(x.id, theirs, true); this.settle(x, false);
+    if (both !== null) { this.host.put(x.id, both, true); await this.settle(x, true); return true; }
+    this.host.fork(x.id); this.host.put(x.id, theirs, true); await this.settle(x, false);
     return true;
   }
   private async push() {

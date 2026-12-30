@@ -3,6 +3,7 @@ import { Cloud, CloudAlert, CloudCheck, CloudOff, Fingerprint, LogOut, RefreshCw
 import { type Account, call, type OldVersion, Said } from '../cloud';
 import type { Score } from '../model';
 import { store } from '../store';
+import { fault } from '../trail';
 import { aside, Sheet, useStore } from './parts';
 
 const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} minute${m === 1 ? '' : 's'} ago` : new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
@@ -23,11 +24,13 @@ export function AccountButton({ open }: { open: () => void }) {
 /** Runs something that talks to the server, and shows what went wrong. */
 function useAsk() {
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const run = async (f: () => Promise<void>, refused = 'The passkey was not used.') => {
-    if (busy) return; setBusy(true); setError('');
+  /** have: the account has a passkey already. Android says no more than “unknown error” when asked for a second one. */
+  const run = async (f: () => Promise<void>, refused = 'The passkey was not used.', have = false) => {
+    if (busy) return; setBusy(true); setError(''); const began = performance.now();
     try { await f(); } catch (e) {
-      const name = (e as Error).name;
-      setError(e instanceof Said ? e.message : name === 'NotAllowedError' || name === 'AbortError' ? refused : name === 'InvalidStateError' ? 'This device already has a passkey for your account.' : 'That didn’t work. Try again in a moment.');
+      const name = (e as Error).name, twice = name === 'InvalidStateError' || (have && name === 'UnknownError');
+      if (!(e instanceof Said)) fault(`Passkey: ${name}: ${(e as Error).message} (after ${((performance.now() - began) / 1000).toFixed(1)} s, ${have ? 'has one' : 'has none'})`);
+      setError(e instanceof Said ? e.message : name === 'NotAllowedError' || name === 'AbortError' ? refused : twice ? 'You already have a passkey for this account, so you don’t need another. It works on every device your password manager is on. To use it, sign out and choose “Sign in with a passkey”.' : `That didn’t work (${name}). Try again in a moment.`);
     }
     setBusy(false);
   };
@@ -83,7 +86,7 @@ function Mine({ onClose }: { onClose: () => void }) {
   const addKey = () => run(async () => {
     const { startRegistration } = await import('@simplewebauthn/browser'), q = await call('key/new', {}) as { ticket: string; options: never };
     c.me = await call('key/add', { ticket: q.ticket, name: device(), response: await aside(() => startRegistration({ optionsJSON: q.options })) }) as Account; know(true); s.say('Next time you can sign in with this passkey.');
-  }, 'No passkey was added. If you were asked for a USB key, this browser found no other place to keep one. Emailed codes still work.');
+  }, 'No passkey was added. If you were asked for a USB key, this browser found no other place to keep one. Emailed codes still work.', me.passkeys.length > 0);
   const back = <button class="btn" onClick={() => setPage('main')}>Back</button>;
   if (page === 'deleted') return <Sheet key="deleted" title="Recently deleted" onClose={onClose} actions={back}><p class="soft">Deleted scores can be brought back for 30 days.</p><Versions empty="Nothing has been deleted in the last 30 days." revive={(_, data) => { s.revive(data); onClose(); }} /></Sheet>;
   if (page === 'leave') return (

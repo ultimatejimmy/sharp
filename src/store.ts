@@ -177,7 +177,7 @@ class Store implements Host {
   drop(id: string): boolean | 'later' {
     if (id.startsWith(LIST)) { this.setLists(this.lists.filter((l) => LIST + l.id !== id)); return true; }
     if (this.score?.id === id) return 'later';
-    this.scores = this.scores.filter((s) => s.id !== id); removeScore(id).catch(() => { /* it comes back next time */ }); this.emit(); return true;
+    this.scores = this.scores.filter((s) => s.id !== id); this.store(removeScore(id)).catch(() => { /* it comes back next time */ }); this.emit(); return true;
   }
   join(id: string, theirs: unknown): unknown | null {
     const mine = this.get(id)!.data as Score & Playlist, t = theirs as Score & Playlist;
@@ -311,7 +311,10 @@ class Store implements Host {
     this.say(`Brought in ${list.length} score${list.length === 1 ? '' : 's'}${copies ? `, ${copies} as a copy` : ''}.`);
   }
   private write(s: Score) { this.keep(s); this.cloud.touch(s.id); }
-  private keep(s: Score) { saveScore(s).catch(() => this.say('Could not save. The device may be out of space.')); }
+  private storing = new Set<Promise<unknown>>();
+  private store<T>(p: Promise<T>): Promise<T> { const q: Promise<unknown> = p.then(() => {}, () => {}).then(() => { this.storing.delete(q); }); this.storing.add(q); return p; }
+  saved() { return Promise.all(this.storing); }
+  private keep(s: Score) { this.store(saveScore(s)).catch(() => this.say('Could not save. The device may be out of space.')); }
   save() {
     if (!this.saveTimer || !this.score) return;
     clearTimeout(this.saveTimer); this.saveTimer = 0;
