@@ -350,7 +350,10 @@ function fakeMidi() {
       const cur = await page.getByRole('button', { name: /^Measure: / }).textContent();
       await page.getByRole('button', { name: 'Paste', exact: true }).click();
       let s = await saved(page); assert.equal(s.events.length, 12, cur);
-      await page.getByRole('button', { name: /^Tempo: / }).click(); await page.locator('#tempo').fill('63'); await page.locator('#tempo').press('Tab');
+      await page.getByRole('button', { name: /^Tempo: / }).click(); await page.locator('#tempo').fill('63');
+      // The screen redrawing meanwhile must not throw away what is being typed.
+      const redraw = async () => { await page.getByRole('button', { name: 'On-screen piano' }).evaluate((e) => e.click()); await page.waitForTimeout(150); };
+      await redraw(); assert.equal(await page.locator('#tempo').inputValue(), '63'); await redraw(); await page.locator('#tempo').press('Tab');
       s = await saved(page); assert.ok(s.tempos.some((t) => t.bpm === 63));
       await shot(page, 'bar-sheet');
       await page.getByRole('button', { name: 'Close' }).click();
@@ -446,6 +449,9 @@ function fakeMidi() {
         const power = (p, from, n) => { const w = 2 * Math.PI * 440 * 2 ** ((p - 69) / 12) / 44100; let re = 0, im = 0; for (let i = 0; i < n; i++) { const h = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / n); re += h * x[from + i] * Math.cos(w * i); im += h * x[from + i] * Math.sin(w * i); } return Math.hypot(re, im) / n; };
         return { seconds: a.duration, tune: notes.map((_, i) => { const s = notes.map((p) => power(p, Math.round((0.1 + i * 0.5 + 0.1) * 44100), 14000)); return notes[s.indexOf(Math.max(...s))]; }), low: power(61, 60000, 30000), peak: x.reduce((m, v) => Math.max(m, Math.abs(v)), 0) };
       }, [data.toString('base64'), tune]);
+      // On a phone, no window is wider than the screen.
+      await page.setViewportSize({ width: 360, height: 780 }); const spill = () => page.evaluate(() => { const d = document.querySelector('dialog[open]'); return d.scrollWidth - d.clientWidth + Math.max(0, ...[...d.querySelectorAll('.btn')].map((b) => b.scrollWidth - b.clientWidth)); });
+      await page.locator('dialog[open]').waitFor(); assert.equal(await spill(), 0); await shot(page, 'export-phone'); await page.setViewportSize({ width: 1280, height: 800 });
       const all = await save(), got = await hear(all.data);
       assert.equal(all.name, 'Tune.mp3'); assert.equal(all.data.toString('latin1', 0, 3), 'ID3'); assert.ok(all.data.includes(Buffer.from('Zoë', 'utf16le')));
       assert.deepEqual(got.tune, tune); assert.ok(got.seconds > 4 && got.seconds < 6.6, String(got.seconds)); assert.ok(got.peak > 0.7 && got.peak <= 1.01, String(got.peak));

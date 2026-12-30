@@ -6,7 +6,7 @@ import { noteKey, onlyPart, partName, partsOf } from '../model';
 import { infoOf, mentions, printCss, USUAL } from '../running';
 import { toMidi } from '../export/midi';
 import { toMusicXML } from '../export/musicxml';
-import { Sheet, Switch, useStore } from './parts';
+import { Sheet, Switch, Typed, useStore } from './parts';
 import { Dock, Keyboard, Tray } from './Dock';
 import { Heading } from './Heading';
 import { Instruments } from './Instruments';
@@ -99,7 +99,7 @@ export function Editor() {
     <div class="editor">
       <header>
         <button class="icon plain" aria-label="All arrangements" onClick={() => history.back()}><ArrowLeft /></button>
-        <input class="title" aria-label="Title" value={score.title} onChange={(e) => s.retitle({ title: e.currentTarget.value.trim() || 'Untitled' })} />
+        <Typed class="title" aria-label="Title" value={score.title} save={(x) => s.retitle({ title: x.trim() || 'Untitled' })} />
         <button class="btn undo" aria-label="Undo" disabled={!s.canUndo} onClick={() => s.undo()}><Undo2 /><span>Undo</span></button>
         <button class="icon" aria-label="Redo" disabled={!s.canRedo} onClick={() => s.redo()}><Redo2 /></button>
         <button class="icon" aria-label="Copy" title="Copy the selected notes" onClick={() => s.copy()}><Copy /></button>
@@ -128,8 +128,8 @@ export function Editor() {
         <div class="choicebtns">
           <button class="btn main" disabled={making} onClick={pdf}><FileMusic />{making ? 'Making the PDF…' : 'Save as PDF'}</button>
           <button class="btn" onClick={print}><Printer />Print</button>
-          <button class="btn" onClick={audio}><FileAudio />{sound === null ? <>Audio (MP3)<small>A recording that plays on phones, computers and most apps</small></> : <>Making the audio… {sound}%<small>Tap to stop</small></>}</button>
-          <button class="btn" onClick={() => download(safeName(score.title) + '.musicxml', toMusicXML(score), 'application/vnd.recordare.musicxml+xml')}><FileMusic />MusicXML<small>Opens in MuseScore, flat.io and others</small></button>
+          <button class="btn" onClick={audio}><FileAudio />{sound === null ? <>Audio (MP3)<small>Plays on almost any device</small></> : <>Making the audio… {sound}%<small>Tap to stop</small></>}</button>
+          <button class="btn" onClick={() => download(safeName(score.title) + '.musicxml', toMusicXML(score), 'application/vnd.recordare.musicxml+xml')}><FileMusic />MusicXML<small>For MuseScore, flat.io and others</small></button>
           <button class="btn" onClick={() => download(safeName(score.title) + '.mid', toMidi(score) as BlobPart, 'audio/midi')}><FileMusic />MIDI<small>For music software and keyboards</small></button>
         </div>
       </Sheet>}

@@ -4,7 +4,7 @@ import type { Score } from '../model';
 import { finds, minutes, moved, type Playlist, seconds, sorted } from '../library';
 import { about, SearchBox } from './Library';
 import { NameBox } from './ScoreSheet';
-import { Sheet, Switch, useStore } from './parts';
+import { Sheet, Switch, useStore, Typed } from './parts';
 
 const size = (all: Score[]) => [`${all.length} score${all.length === 1 ? '' : 's'}`, all.some((x) => x.events.length) && `about ${minutes(all.reduce((a, x) => a + seconds(x), 0))}`].filter(Boolean).join(' · ');
 
@@ -47,7 +47,7 @@ function One({ list }: { list: Playlist }) {
   return (
     <>
       <div class="listhead"><button class="icon plain" aria-label="All playlists" onClick={() => history.back()}><ArrowLeft /></button>
-        <input class="title" aria-label="Name of the playlist" maxLength={80} value={list.name} onChange={(e) => s.editList(list.id, { name: e.currentTarget.value })} /></div>
+        <Typed class="title" aria-label="Name of the playlist" maxLength={80} value={list.name} save={(name) => s.editList(list.id, { name })} /></div>
       <p class="soft lead">{size(all)}</p>
       <div class="links"><button class="btn main" disabled={!first} onClick={() => s.openFrom(list.id, first!, true)}><Play />Play all</button><button class="btn" onClick={() => setAdding(true)}><Plus />Add scores</button></div>
       {all.length ? <ol class="card scores order" ref={ol}>{all.map((x, i) => <li key={x.id} style={slide(i)} class={drag?.from === i ? 'held' : ''}>

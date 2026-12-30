@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import { PanelsTopLeft, Pencil } from 'lucide-preact';
 import { bylines, type Head } from '../model';
-import { Sheet, useStore } from './parts';
+import { Sheet, useStore, Typed } from './parts';
 
 /** Title, names and notes, laid out the way printed music does it. Tap to change them. */
 export function Heading({ part, more }: { part: string; more: () => void }) {
@@ -22,15 +22,15 @@ export function Heading({ part, more }: { part: string; more: () => void }) {
 }
 function HeadingSheet({ onClose, more }: { onClose: () => void; more: () => void }) {
   const s = useStore(), x = s.score!, h = x.head ?? {};
-  const field = (k: keyof Head, label: string, hint: string) => <label class="stack">{label}<input value={h[k] ?? ''} maxLength={200} placeholder={hint} onChange={(e) => s.heading({ [k]: e.currentTarget.value })} /></label>;
+  const field = (k: keyof Head, label: string, hint: string) => <label class="stack">{label}<Typed value={h[k] ?? ''} maxLength={200} placeholder={hint} save={(x) => s.heading({ [k]: x })} /></label>;
   return (
     <Sheet title="Top of the page" onClose={onClose} actions={<button class="btn main" onClick={(e) => e.currentTarget.closest('dialog')!.close()}>Done</button>}>
-      <label class="stack">Title<input value={x.title} maxLength={200} onChange={(e) => s.retitle({ title: e.currentTarget.value.trim() || 'Untitled' })} /></label>
+      <label class="stack">Title<Typed value={x.title} maxLength={200} save={(t) => s.retitle({ title: t.trim() || 'Untitled' })} /></label>
       {field('subtitle', 'Subtitle', 'From the movie…')}
-      <label class="stack">Composer<input value={x.composer} maxLength={200} onChange={(e) => s.retitle({ composer: e.currentTarget.value.trim() })} /></label>
+      <label class="stack">Composer<Typed value={x.composer} maxLength={200} save={(t) => s.retitle({ composer: t.trim() })} /></label>
       {field('arranger', 'Arranged by', 'Your name')}
       {field('lyricist', 'Words by', '')}
-      <label class="stack">Notes for the player<textarea rows={3} maxLength={1000} value={h.notes ?? ''} onChange={(e) => s.heading({ notes: e.currentTarget.value })} /></label>
+      <label class="stack">Notes for the player<Typed area rows={3} maxLength={1000} value={h.notes ?? ''} save={(notes) => s.heading({ notes })} /></label>
       {field('copyright', 'Copyright, at the foot of the page', '© 2026 …')}
       <button class="btn" onClick={(e) => { e.currentTarget.closest('dialog')!.close(); more(); }}><PanelsTopLeft />Header and footer on every page…</button>
     </Sheet>

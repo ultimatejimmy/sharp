@@ -100,7 +100,20 @@ export function TempoField({ value, set }: { value: number; set: (n: number) => 
   return (
     <div class="field"><label for="tempo">Tempo (♩ per minute)</label><span class="titled">
       <button type="button" class="btn" onClick={tap}>Tap the beat</button>
-      <input id="tempo" type="number" inputMode="numeric" min="20" max="300" value={value} onChange={(e) => { const n = Math.round(+e.currentTarget.value); if (n >= 20 && n <= 300) set(n); else e.currentTarget.value = String(value); }} />
+      <Typed id="tempo" type="number" inputMode="numeric" min="20" max="300" value={String(value)} save={(x) => { const n = Math.round(+x); if (n >= 20 && n <= 300) set(n); }} />
     </span></div>
   );
+}
+
+/** A box that saves when you leave it. The screen may redraw while you type, so what you've typed so far is kept here. */
+export function Typed({ value, save, area, ...rest }: {
+  value: string; save: (text: string) => void; area?: boolean; id?: string; class?: string; type?: 'number' | 'text'; inputMode?: 'numeric';
+  min?: string; max?: string; rows?: number; maxLength?: number; placeholder?: string; 'aria-label'?: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null), text = draft ?? value, end = () => setDraft(null);
+  type E = { currentTarget: { value: string } };
+  const type = (e: E) => setDraft(e.currentTarget.value), keep = (e: E) => { save(e.currentTarget.value); end(); };
+  if (area) { const { rows, maxLength } = rest; return <textarea rows={rows} maxLength={maxLength} value={text} onInput={type} onChange={keep} onBlur={end} />; }
+  const { type: kind = 'text', rows: _, ...own } = rest;
+  return kind === 'number' ? <input {...own} type="number" value={text} onInput={type} onChange={keep} onBlur={end} /> : <input {...own} type="text" value={text} onInput={type} onChange={keep} onBlur={end} />;
 }

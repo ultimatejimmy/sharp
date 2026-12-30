@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import { ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-preact';
 import { FAMILIES, INSTRUMENTS, TUNINGS, instrument } from '../instruments';
 import { layout, outOfRange, partName, partsOf } from '../model';
-import { Pick, Sheet, Switch, useStore } from './parts';
+import { Pick, Sheet, Switch, useStore, Typed } from './parts';
 
 export const InstrumentOptions = () => <>{FAMILIES.map((f) => <optgroup key={f} label={f}>{INSTRUMENTS.filter((x) => x.family === f).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</optgroup>)}</>;
 
@@ -26,7 +26,7 @@ export function Instruments({ onClose }: { onClose: () => void }) {
             </div>
             {on && <>
               <label class="field">Instrument<select aria-label="Instrument" value={p.inst} onChange={(e) => s.swapPart(i, e.currentTarget.value)}><InstrumentOptions /></select></label>
-              {parts.length > 1 && <label class="field">Name<input value={p.name ?? ''} maxLength={40} placeholder={partName(score, i)} onChange={(e) => s.tunePart(i, { name: e.currentTarget.value.trim() })} /></label>}
+              {parts.length > 1 && <label class="field">Name<Typed value={p.name ?? ''} maxLength={40} placeholder={partName(score, i)} save={(x) => s.tunePart(i, { name: x.trim() })} /></label>}
               <label class="field">Volume<input type="range" min="0" max="1" step="0.05" value={p.level ?? 1} onInput={(e) => s.tunePart(i, { level: +e.currentTarget.value })} /></label>
               {inst.strings?.length === 6 && <label class="field">Tuning<select value={p.tuning ?? ''} onChange={(e) => s.tunePart(i, { tuning: e.currentTarget.value || undefined })}><option value="">Standard</option>{Object.entries(TUNINGS).map(([k, t]) => <option key={k} value={k}>{t.name}</option>)}</select></label>}
               {inst.strings && <Switch on={!!p.tab} set={(tab) => s.tunePart(i, { tab: tab || undefined })}>Show tab under the notes</Switch>}
