@@ -170,7 +170,7 @@ function build(view: MeasureView, beat: number, len: number, fifths: number, oct
           (n as StaveNote).setFlagStyle({ fillStyle: hs[0].color, strokeStyle: hs[0].color });
         }
       }
-      if (it.dots && it.kind !== 'hidden') Dot.buildAndAttach([n], { all: true });
+      if (it.kind !== 'hidden') for (let k = 0; k < it.dots; k++) Dot.buildAndAttach([n], { all: true });
       notes[v].push(n as StaveNote);
     });
     // Triplets first: they change the time the notes take up.

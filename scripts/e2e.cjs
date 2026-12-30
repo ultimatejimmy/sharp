@@ -309,6 +309,17 @@ function fakeMidi() {
       // When the tablet takes the touch away, nothing keeps sounding, and Sharp says why.
       await send('touchStart', at.slice(0, 3)); await send('touchCancel', []); assert.equal(await lit(), 0);
       await page.getByText('Your device took over that touch').waitFor();
+      // Without enough fingers, a chord can be put together one tap at a time.
+      await page.getByRole('button', { name: 'Build chord' }).click();
+      const tap = (p) => page.locator(`.white[data-p="${p}"]`).tap({ position: { x: 12, y: 110 } }), write = page.getByRole('button', { name: 'Write chord' });
+      assert.equal(await write.isDisabled(), true);
+      for (const p of [48, 50, 52, 55, 60]) await tap(p);
+      assert.equal(await lit(), 5); await tap(50); assert.equal(await lit(), 4);
+      await write.click(); await page.waitForTimeout(500); assert.equal(await lit(), 0);
+      await tap(53); await write.click();
+      const next = (await saved(page)).events.slice(-2); assert.deepEqual(next.map((e) => e.notes.map((n) => n.p)), [[48, 52, 55, 60], [53]]); assert.equal(next[1].start - next[0].start, 480);
+      await tap(48); await page.getByRole('button', { name: 'Backspace' }).click(); assert.equal(await lit(), 0); assert.equal((await saved(page)).events.length, s.events.length + 3);
+      await page.getByRole('button', { name: 'Build chord' }).click(); assert.equal(await write.count(), 0);
       return errors;
     },
     async editing() {

@@ -63,6 +63,8 @@ export function writable(d: number): { type: number; dots: number } | null {
   return null;
 }
 
+const doubled = (d: number) => { const type = TYPES.find((t) => d === t * 1.75); return type ? { type, dots: 2 } : null; };
+
 interface Meter { len: number; beat: number; compound: boolean; mid: number }
 
 /** How strong is this position? Higher is stronger. */
@@ -172,6 +174,8 @@ export function layoutVoice(evs: Ev[], from: number, meter: Meter, others: Ev[],
       pieces.push({ kind: 'note', start: a, ticks: d, ...w, tuplet, ratio, ev: sp.ev, heads: [] });
     };
     let a = sp.a;
+    const one = sp.ev?.one && sp.ev.one === sp.b - sp.a && sp.ev.one === sp.ev.dur && !regions.some((r) => r.a < sp.b && r.b > sp.a) && (writable(sp.ev.one) ?? doubled(sp.ev.one));
+    if (one) { pieces.push({ kind: 'note', start: a, ticks: sp.b - a, ...one, tuplet: 0, ev: sp.ev, heads: [] }); a = sp.b; }
     while (a < sp.b) {
       const ri = regions.findIndex((r) => a >= r.a && a < r.b);
       if (ri >= 0) {

@@ -59,6 +59,14 @@ export function settle(s: Score): { score: Score; odd: number[] } {
   return { score: { ...s, events }, odd: [...odd].sort((a, b) => a - b) };
 }
 
+/** What the page shows as one note stays one note, even where Sharp itself would write two tied ones. */
+export function keepWhole(s: Score): Score {
+  const st = measureStarts(s), byM = perMeasure(s.events, st), ctx = context(s), split = new Set<string>();
+  for (let m = 0; m < s.measures; m++) for (const v of notateMeasure(s, m, st[m], byM[m], ctx).voices) for (const it of v)
+    if (it.ev && !it.first && !it.tuplet && it.ev.start >= st[m] && endOf(it.ev) <= st[m + 1]) split.add(it.ev.id);
+  return split.size ? { ...s, events: s.events.map((e) => (split.has(e.id) ? { ...e, one: e.dur } : e)) } : s;
+}
+
 /** Join tied notes into one long note wherever the page looks the same either way. */
 export function joinTies(s: Score): Score {
   const st = measureStarts(s), byM = perMeasure(s.events, st), live = new Map(s.events.map((e) => [e.id, e]));

@@ -172,6 +172,12 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
     };
     const cache = new Map<object, number>(), sysOf = (o: object, x: number, y: number) => { let v = cache.get(o); if (v === undefined) cache.set(o, (v = whichSys(x, y))); return v; };
     // A curve belongs to the notes its ends point at, however far below the staff they are.
+    // An accent between two lines of music belongs to the note it is centered on, even when a note of the other line is nearer.
+    for (const g of glyphs) if (SYMBOL.has(g.name) && sys.length > 1) {
+      const x = (g.x0 + g.x1) / 2, i = whichSys(x, g.cy), near = (k: number) => homes.filter((h) => h.sys === k).map((h) => ({ dx: Math.abs((h.g.x0 + h.g.x1) / 2 - x), dy: Math.abs(h.g.y - g.cy) })).filter((q) => q.dx < sp * 1.6 && q.dy < sp * 7).map((q) => ({ ...q, d: q.dy + q.dx * 3 })).sort((a, b) => a.d - b.d)[0];
+      const here = near(i), other = [i - 1, i + 1].filter((k) => sys[k]).map((k) => ({ k, q: near(k) })).filter((z) => z.q && z.q.dx < sp * 0.3).sort((a, b) => a.q.d - b.q.d)[0];
+      if (other && here && here.dx > sp * 0.4 && other.q.d < here.d) cache.set(g, other.k);
+    }
     const arcSys = (a: Arc) => {
       let v = cache.get(a); if (v !== undefined) return v;
       let least = sp * 3; v = -1;
@@ -238,7 +244,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
           c.up = up; c.x = up ? v.x - width * mineH[0].g.s : v.x; c.top = Math.min(a, v.y0); c.bottom = Math.max(b, v.y1);
           const tip = up ? v.y0 : v.y1;
           c.beams = beams.filter((q) => { if (q.x0 - sp * 0.2 > v.x || q.x1 + sp * 0.2 < v.x) return false; const y = q.ya + ((q.yb - q.ya) * (v.x - q.x0)) / Math.max(0.01, q.x1 - q.x0); return y > v.y0 - sp * 0.45 && y < v.y1 + sp * 0.45 && Math.abs(y - tip) < sp * 4 && (up ? y < a + sp * 0.2 : y > b - sp * 0.2); });
-          const flag = gs.filter((g) => g.name.startsWith('flag') && Math.abs(g.x0 - v.x) < sp * 0.35 && Math.abs(g.y - tip) < sp * 1.5).reduce((n, g) => Math.max(n, +g.name[4]), 0);
+          const flag = gs.filter((g) => g.name.startsWith('flag') && Math.abs(g.x0 - v.x) < sp * 0.35 && Math.abs(g.y - tip) < sp * (1.5 + Math.max(0, +g.name[4] - 2) * 0.75)).reduce((n, g) => Math.max(n, +g.name[4]), 0);
           c.dur = mineH[0].g.name === 'headHalf' ? 960 : 480 / 2 ** Math.max(c.beams.length, flag);
           if (small(mineH[0])) graces.push({ c, slash: gs.some((g) => g.name === 'graceSlash' && Math.abs(g.x0 - v.x) < sp * 2) || slants.some((q) => q.x1 - q.x0 < sp * 3 && q.x0 < v.x && q.x1 > v.x && Math.min(q.y0, q.y1) > v.y0 - sp && Math.max(q.y0, q.y1) < v.y1 + sp) }); else chords.push(c);
         }
@@ -275,7 +281,8 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
           const rowsY = c.rest ? [c.y] : c.heads.map((h) => h.g.y), dy = Math.min(...rowsY.map((y) => Math.abs(y - g.cy)));
           const edge = c.rest ? c.x1 : Math.max(...c.heads.filter((h) => Math.abs(h.g.y - g.cy) < sp * 1.1).map((h) => h.g.x1), c.x0), dx = g.x0 - edge;
           if (dy > (c.rest ? sp * 1.4 : sp * 0.75) || dx < -sp * 0.1) continue;
-          if (over && dx > sp * 0.8) continue;
+          // A dot over or under another note may be its staccato, unless that note is a long way off and this one is right here.
+          if (over && dx > sp * 0.8 && !(dx < sp * 1.6 && dy < sp * 0.6 && Math.min(...over.heads.map((h) => Math.abs(h.g.y - g.cy))) > sp * 3.5)) continue;
           const low = c.rest || c.heads.some((h) => Math.abs(h.g.y - g.cy) === dy && g.cy < h.g.y + sp * 0.25) ? 0 : sp * 0.3;
           if (dx + low + dy * 0.5 < least) { least = dx + low + dy * 0.5; best = c; }
         }
@@ -358,9 +365,17 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
 
         const sigStart = gs.filter((g) => /^time/.test(g.name) && inside(g.x0) && g.x0 < start), before = Math.min(start, ...sigStart.map((g) => g.x0));
         // Which accidentals belong to a note, and which are the key signature?
+        // Every line repeats the signature, so the one already in force is looked for first: it can end right beside the first note.
+        const same = new Set<Glyph>();
+        if (ei === 0 && fifths) staves.forEach((s, i) => {
+          const c0 = clefGlyphs.filter((g) => inside(g.x0) && nearStaff(g.y) === i && g.x0 < before).at(-1); if (!c0) return;
+          const run = accs.filter((a) => a.x0 > c0.x0 && a.x0 < before && Math.abs(a.y - s.top - 2 * sp) < sp * 3.2 && nearStaff(a.y) === i).sort((a, b) => a.x0 - b.x0).slice(0, Math.abs(fifths));
+          if (run.length === Math.abs(fifths) && run.every((a, n) => ALTER[a.name] === Math.sign(fifths) && a.x0 - (n ? run[n - 1] : c0).x1 < sp * (n ? 1 : 3.5) && (fifths > 0 ? SHARPS : FLATS)[n] === mod7(CLEF[c0.name] - Math.round(((a.y - c0.y) / sp) * 2)))) for (const a of run) same.add(a);
+        });
         const mineTo = new Map<Glyph, Head>();
         const here = accs.filter((a) => inside(a.x0)).sort((a, b) => b.x0 - a.x0);
         for (const a of here) {
+          if (same.has(a)) continue;
           const cand = headsHere.filter((h) => Math.abs(h.g.y - a.y) < sp * 0.25 && h.g.x0 > a.x1 - sp * 0.3 && h.acc === null).sort((p, q) => p.g.x0 - q.g.x0)[0];
           if (!cand) continue;
           // Right beside the note, or beside another accidental of the same chord.
@@ -428,8 +443,11 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
       for (const g of gs) {
         if (!SYMBOL.has(g.name) || taken.has(g) || dots.includes(g)) continue;
         const gx = (g.x0 + g.x1) / 2, far = (c: Chord) => Math.max(0, c.top - g.cy, g.cy - c.bottom);
-        const best = chords.filter((c) => !c.rest && (Math.abs(gx - cx(c)) < sp * 1.0 || (c.up !== null && Math.abs(gx - (c.up ? c.x + width : c.x)) < sp * 0.5)) && far(c) < sp * 7).sort((a, b) => far(a) + Math.abs(gx - cx(a)) - far(b) - Math.abs(gx - cx(b)))[0];
-        if (best) for (const k of g.name.split('+')) best.marks.add(k);
+        // Marks usually sit by the head, not at the end of the stem, and nobody writes the same one twice.
+        const cost = (c: Chord) => far(c) + Math.abs(gx - cx(c)) + (c.up === null || (c.up ? g.cy > c.top : g.cy < c.bottom) ? 0 : sp * 2.5), ks = g.name.split('+');
+        const near = chords.filter((c) => !c.rest && (Math.abs(gx - cx(c)) < sp * 1.0 || (c.up !== null && Math.abs(gx - (c.up ? c.x + width : c.x)) < sp * 0.5)) && far(c) < sp * 7).sort((a, b) => cost(a) - cost(b));
+        const best = near.find((c) => !ks.every((k) => c.marks.has(k))) ?? near[0];
+        if (best) for (const k of ks) best.marks.add(k);
       }
       const spot = (x: number): { me: Sys['measures'][0]; t: number } => {
         const me = S.measures.findLast((q) => q.x0 - sp * 1.5 <= x) ?? S.measures[0], near = [...me.map].sort((a, b) => Math.abs(a[0] - x) - Math.abs(b[0] - x))[0];
@@ -475,7 +493,8 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
         const dash = [...hs, ...slants.map((q) => ({ y: q.y0, x0: q.x0, x1: q.x1 }))].filter((h) => Math.abs(h.y - o.y) < sp * 1.4 && h.x0 > o.x0).sort((a, b) => a.x0 - b.x0);
         let end = o.x1; for (const h of dash) if (h.x0 - end < sp * 2.5) end = Math.max(end, h.x1);
         if (end - o.x1 < sp * 0.5 && /^\d+$/.test(o.s)) continue;
-        const s = nearStaff(o.y), over = o.y < staves[s].top + 2 * sp, two = o.s.startsWith('15'), kind: LineKind = /b/.test(o.s) || (!/a/.test(o.s) && !over) ? (two ? '15mb' : '8vb') : two ? '15ma' : '8va';
+        // "va" is always written above its staff and "vb" below, however close another staff comes.
+        const below = staves.findIndex((q) => o.y < q.top + 2 * sp), s = /a/.test(o.s) && below >= 0 ? below : /b/.test(o.s) && o.y > staves[0].top + 2 * sp ? above(o.y) : nearStaff(o.y), over = o.y < staves[s].top + 2 * sp, two = o.s.startsWith('15'), kind: LineKind = /b/.test(o.s) || (!/a/.test(o.s) && !over) ? (two ? '15mb' : '8vb') : two ? '15ma' : '8va';
         for (const c of chords) if (c.staff === s && cx(c) > o.x0 - sp && cx(c) < end + sp * 0.8) c.shift = (kind.endsWith('a') ? 1 : -1) * (two ? 24 : 12);
         const prev = open.get('oct' + s); open.delete('oct' + s);
         if (prev && prev.kind === kind) { prev.end = after(end); if (end > x1 - sp * 2) open.set('oct' + s, prev); }

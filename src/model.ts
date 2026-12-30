@@ -31,6 +31,7 @@ export interface Ev {
   dur: number;
   notes: Note[]; // sorted low to high
   duplet?: boolean; // two in the time of three (6/8 and friends)
+  one?: number; // as long as the note has this length, write it as a single note
   marks?: Mark[];
   dyn?: Dyn;
   grace?: { notes: number[]; slash: boolean };

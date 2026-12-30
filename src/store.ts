@@ -65,6 +65,8 @@ class Store implements Host {
   midi: MidiStatus = 'off';
   midiName = '';
   down = new Set<number>();
+  /** A chord being put together one tap at a time on the on-screen piano. Null when keys play as usual. */
+  chord: { p: number; str?: number }[] | null = null;
   /** What to tell the person about the file they just opened. No title means it did not open. */
   brought: { title: string; measures: number; notes: string[] } | null = null;
   toast = '';
@@ -514,6 +516,7 @@ class Store implements Host {
     if (!this.score) return;
     if (this.playing) this.halt();
     if (this.take) this.finishTake();
+    const last = this.chord?.at(-1); if (last) return this.gather(last.p, last.str);
     if (this.graceFor) { // take back the last grace note
       const g = this.score.events.find((e) => e.id === this.graceFor!.id)?.grace;
       if (g?.notes.length) this.commit(M.patchEvent(this.score, this.graceFor.id, { grace: g.notes.length > 1 ? { ...g, notes: g.notes.slice(0, -1) } : undefined }));
@@ -726,8 +729,32 @@ class Store implements Host {
       },
     });
   }
-  setMode(m: Mode) { this.graceFor = null; this.stopClick(); this.finishTake(); this.mode = m; this.stepChord = null; this.sel = new Set(); this.emit(); }
+  setMode(m: Mode) { this.build(m === 'step' && !!this.chord); this.graceFor = null; this.stopClick(); this.finishTake(); this.mode = m; this.stepChord = null; this.sel = new Set(); this.emit(); }
 
+  /** Start or stop collecting a chord key by key, for screens that can't feel every finger. */
+  build(on: boolean) {
+    for (const n of this.chord ?? []) this.release(n.p);
+    if (on && this.mode !== 'step') this.setMode('step'); // a chord put together this way has no rhythm of its own
+    this.chord = on ? [] : null; this.emit();
+  }
+  /** Add a key to the chord, or take it out again. */
+  gather(p: number, str?: number) {
+    const has = this.chord!.find((n) => n.p === p && n.str === str), gone = this.chord!.filter((n) => n === has || n.p === p || (str !== undefined && n.str === str)); // a string plays one note at a time
+    this.chord = this.chord!.filter((n) => !gone.includes(n));
+    for (const n of gone) this.release(n.p);
+    if (!has) { if (this.playing) this.halt(); this.chord.push(str === undefined ? { p } : { p, str }); this.down.add(p); this.piano.start(); this.piano.noteOn(p, 84); }
+    this.emit();
+  }
+  writeChord() {
+    const l = this.chord ?? []; if (!l.length || !this.score) return;
+    for (const n of l) this.release(n.p);
+    this.chord = [];
+    if (this.graceFor) for (const n of l) this.addGrace(n.p);
+    else { for (const n of l) this.stepOn(n.p, n.str); const c = this.stepChord!; this.cursor = c.start + c.dur; this.stepChord = null; }
+    for (const n of l) this.blip(n.p);
+    this.emit();
+  }
+  private release(p: number) { this.piano.noteOff(p); this.down.delete(p); }
   /** str: the string it was played on, from the on-screen fretboard. */
   noteOn(p: number, vel: number, time: number, str?: number) {
     this.piano.noteOn(p, vel);

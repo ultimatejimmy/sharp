@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ChevronLeft, ChevronRight, Guitar, Piano } from 'lucide-preact';
+import { ChevronLeft, ChevronRight, Guitar, Layers, Piano } from 'lucide-preact';
 import { stringsOf } from '../model';
 import { store } from '../store';
 import { useStore } from './parts';
@@ -21,20 +21,25 @@ function useFingers() {
   };
   const up = (e: PointerEvent) => set(e.pointerId, null, e.timeStamp);
   return {
-    onPointerDown: (e: PointerEvent) => { e.preventDefault(); (e.target as HTMLElement).releasePointerCapture?.(e.pointerId); set(e.pointerId, at(e), e.timeStamp);
-      if (e.pointerType === 'touch' && held.current.size === 2 && navigator.maxTouchPoints === 2) tell('This screen can only feel two fingers at a time. For bigger chords, plug in a keyboard.');
+    onPointerDown: (e: PointerEvent) => { e.preventDefault(); if (store.chord) { const n = at(e); if (n) store.gather(n.p, n.str); return; } (e.target as HTMLElement).releasePointerCapture?.(e.pointerId); set(e.pointerId, at(e), e.timeStamp);
+      if (e.pointerType === 'touch' && held.current.size === 2 && navigator.maxTouchPoints === 2) tell('This screen can only feel two fingers at a time. For bigger chords, tap Build chord beside the keys.');
     },
     onPointerMove: (e: PointerEvent) => { if (held.current.has(e.pointerId)) { const n = at(e); if (n) set(e.pointerId, n, e.timeStamp); } },
     onPointerUp: up, onPointerLeave: up,
-    onPointerCancel: (e: PointerEvent) => { if (held.current.size > 1) tell('Your device took over that touch. To play bigger chords, turn off its three-finger gestures, such as the one for screenshots.'); up(e); },
+    onPointerCancel: (e: PointerEvent) => { if (held.current.size > 1) tell('Your device took over that touch. Turn off its three-finger gestures, or tap Build chord beside the keys.'); up(e); },
     onContextMenu: (e: Event) => e.preventDefault(), // a long hold is a long note
   };
 }
 
 export function Keys() {
   const s = useStore(), strings = stringsOf(s.staff.part);
+  useEffect(() => () => { if (store.chord) store.build(false); }, []);
+  const more = <div class="building">
+    <button class="btn" aria-pressed={!!s.chord} title="Tap the notes of a chord one at a time" onClick={() => s.build(!s.chord)}><Layers />Build chord</button>
+    {s.chord && <button class="btn main" disabled={!s.chord.length} onClick={() => s.writeChord()}>Write chord</button>}
+  </div>;
   const turn = strings && <button class="btn turn" onClick={() => s.change({ frets: !s.set.frets })}>{s.set.frets ? <Piano /> : <Guitar />}{s.set.frets ? 'Keys' : 'Frets'}</button>;
-  return strings && s.set.frets ? <Frets strings={strings} turn={turn} /> : <Board turn={turn} />;
+  return strings && s.set.frets ? <Frets strings={strings} turn={<>{more}{turn}</>} /> : <Board turn={<>{more}{turn}</>} />;
 }
 
 function Board({ turn }: { turn: preact.ComponentChildren }) {

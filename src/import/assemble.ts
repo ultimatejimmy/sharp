@@ -1,7 +1,7 @@
 // The last step for every importer: put notes in voices, hang symbols on them.
-import { layout, newScore, staffOf, tidyClefs, tidyHead, uid, type ClefChange, type Dyn, type Ev, type Head, type KeySig, type Line, type LineKind, type Note, type Part, type Score, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
+import { layout, measureAt, measureStarts, newScore, staffOf, tidyClefs, tidyHead, uid, type ClefChange, type Dyn, type Ev, type Head, type KeySig, type Line, type LineKind, type Note, type Part, type Score, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
 import { spell } from '../notate';
-import { joinTies, seat, settle, type Loose } from './tidy';
+import { joinTies, keepWhole, seat, settle, type Loose } from './tidy';
 
 export interface Imported { score: Score; notes: string[] }
 /** Something at a moment on a staff. any: fall back to the other staff's notes. */
@@ -28,7 +28,13 @@ export function assemble(x: Parts): { score: Score; lost: number; odd: number[] 
   const from = (q: Mark0, end = Infinity) => { const f = (l: Ev[]) => l.find((e) => e.start >= q.t && e.start < end); return f(onStaff[q.staff]) ?? (q.any ? f(events) : undefined); };
   const lines: Line[] = [];
   const line = (kind: LineKind, a: string, b: string) => { if (!lines.some((l) => l.kind === kind && l.a === a && l.b === b)) lines.push({ id: uid(), kind, a, b }); };
-  for (const d of x.dyns) { const e = from(d) ?? onStaff[d.staff].findLast((q) => q.start < d.t); if (e) e.dyn ??= d.dyn; }
+  // Loudness printed at a note goes there. In a measure where that hand is silent, it's meant for the other one.
+  const st = measureStarts(score), home = layout(score), near = (d: Mark0) => from({ t: d.t, staff: d.staff }, st[measureAt(st, d.t) + 1]);
+  const far = x.dyns.filter((d) => { const e = near(d); if (e) e.dyn ??= d.dyn; return !e; });
+  for (const d of far) {
+    const mate = home.filter((s) => s.pi === home[d.staff].pi && s.i !== d.staff).map((s) => near({ ...d, staff: s.i })).find((q) => q && !q.dyn);
+    const e = mate ?? from(d) ?? onStaff[d.staff].findLast((q) => q.start < d.t); if (e) e.dyn ??= d.dyn;
+  }
   for (const q of x.aTempos) { const e = from({ ...q, any: true }); if (e) e.aTempo = true; }
   for (const s of x.spans) {
     const a = from(s, s.end); if (!a) continue;
@@ -40,7 +46,7 @@ export function assemble(x: Parts): { score: Score; lost: number; odd: number[] 
   for (const s of x.slurs) { const a = by.get(as.get(s.a) ?? s.a), b = by.get(as.get(s.b) ?? s.b); if (a && b && a !== b) line('slur', a.id, b.id); }
   if (lines.length) score.lines = lines;
   const flat = settle(score);
-  return { score: joinTies(flat.score), lost, odd: flat.odd };
+  return { score: joinTies(keepWhole(flat.score)), lost, odd: flat.odd };
 }
 
 /** A note that keeps the spelling it was written with. */

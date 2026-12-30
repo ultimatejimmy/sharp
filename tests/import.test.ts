@@ -5,11 +5,12 @@ import { readPdf } from '../src/import/pdf';
 import { solve, type Slot } from '../src/import/timing';
 import type { Imported } from '../src/import/assemble';
 import type { Score } from '../src/model';
+import { notateMeasure } from '../src/notate';
 
 // Draws made-up music as a tiny PDF, the way notation apps do: strokes for lines and
 // stems, filled shapes for beams and ties, characters of a music font for the rest.
-const SP = 5, FONT = [0xe050, 0xe062, 0xe084, 0xe0a4, 0xe0a3, 0xe0a2, 0xe262, 0xe261, 0xe1e7, 0xe883, 0xe4e3, 0xe260, 0xe52f, 0xe4a0, 0xe4e5];
-const [G, F, FOUR, BLACK, HALF, WHOLE, SHARP, , DOT, THREE, REST, , FF, ACCENT, REST4] = FONT;
+const SP = 5, FONT = [0xe050, 0xe062, 0xe084, 0xe0a4, 0xe0a3, 0xe0a2, 0xe262, 0xe261, 0xe1e7, 0xe883, 0xe4e3, 0xe260, 0xe52f, 0xe4a0, 0xe4e5, 0xe246, 0xf410, 0xe243, 0xe512, 0xe52c, 0xe52d];
+const [G, F, FOUR, BLACK, HALF, WHOLE, SHARP, , DOT, THREE, REST, , FF, ACCENT, REST4, FLAG64, SHORT8, FLAG16DOWN, OCTAVE, MP, MF] = FONT;
 class Sheet {
   ops: string[] = [];
   top = [700, 640]; // y of the top line of each staff, upwards as PDFs have it
@@ -66,6 +67,44 @@ describe('reading a PDF', () => {
     expect(score.events[3].marks).toEqual(['accent']);
     expect(score.events[0].dyn).toBe('ff');
     expect(notes.join()).not.toMatch(/check/i);
+  });
+  it('knows the key signature from the sharp of a first note right beside it', async () => {
+    const s = new Sheet([200, 330]);
+    for (const k of [0, 1]) s.glyph(SHARP, 65, k, k); // G major, before the time signature
+    s.note(90, 0, 2, false, WHOLE); s.note(90, 1, 2, false, WHOLE); s.note(215, 0, 2, false, WHOLE); s.note(215, 1, 2, false, WHOLE);
+    // A second line, where F sharp comes straight after the signature.
+    s.top = [500, 440]; for (const t of s.top) for (let i = 0; i < 5; i++) s.line(50, t - i * SP, 330, t - i * SP, 0.6);
+    for (const x of [50, 330]) s.line(x, 500, x, 420, 0.8);
+    s.glyph(G, 54, 0, 3); s.glyph(F, 54, 1, 1); s.glyph(SHARP, 70, 0, 0); s.glyph(SHARP, 70, 1, 1);
+    s.note(78, 0, 0, false, HALF); s.note(200, 0, 0, false, HALF); s.note(78, 1, 1, false, WHOLE);
+    const { score } = await read(s);
+    expect(score.keys).toEqual([{ m: 0, fifths: 1 }]);
+    expect(brief(score, 0).slice(-2)).toEqual(['3840:78/960', '4800:78/960']); expect(brief(score, 2).at(-1)).toBe('3840:54/1920');
+  });
+  it('reads short flags, 64ths and double dots, and keeps each as one note', async () => {
+    const s = new Sheet([300, 500]);
+    s.note(90, 0, 2.5, true, BLACK, 6); s.glyph(FLAG64, 90 + 5.9, 0, 2.5 - 6 + 1.9); // a 64th
+    s.note(110, 0, 2, false, HALF); s.glyph(DOT, 118, 0, 1.5); s.glyph(DOT, 122, 0, 1.5);
+    s.note(200, 0, 2, false); s.glyph(FLAG16DOWN, 200, 0, 5.5); s.glyph(DOT, 210, 0, 1.5); s.glyph(DOT, 214, 0, 1.5);
+    s.note(320, 0, 2.5, true); s.glyph(DOT, 328, 0, 2.5); s.note(370, 0, 2.5, true); s.glyph(DOT, 378, 0, 2.5); s.note(440, 0, 2.5, true); s.glyph(SHORT8, 440 + 5.9, 0, -1); s.note(470, 0, 2.5, true); s.glyph(SHORT8, 470 + 5.9, 0, -1);
+    s.glyph(REST, 180, 1, 1); s.glyph(REST, 400, 1, 1);
+    const { score, notes } = await read(s);
+    expect(notes.join()).not.toMatch(/check/i);
+    expect(brief(score, 0)).toEqual(['0:69/30', '30:71/1680', '1710:71/210', '1920:69/720', '2640:69/720', '3360:69/240', '3600:69/240']);
+    const shown = [0, 1].map((m) => notateMeasure(score, m, m * 1920).voices[0].map((i) => [i.type, i.dots]));
+    expect(shown).toEqual([[[30, 0], [960, 2], [120, 2]], [[480, 1], [480, 1], [240, 0], [240, 0]]]);
+  });
+  it('puts marks between the hands where they belong', async () => {
+    const s = new Sheet([300, 500]);
+    // The right hand rests first: "mp" is for the left hand, and "mf" stays with the note it stands under.
+    s.glyph(REST, 180, 0, 1); s.glyph(MP, 88, 0, 6.5); for (const x of [90, 190]) s.note(x, 1, 1, false, HALF);
+    s.glyph(MF, 318, 0, 6.5); s.note(320, 0, 2, true, HALF); s.note(410, 0, 2, true, HALF);
+    // 8va over the left hand, right under the staff of the right hand.
+    s.glyph(OCTAVE, 320, 0, 6.6); s.line(334, s.y(0, 6.4), 420, s.y(0, 6.4), 0.6); s.note(320, 1, 1, false, HALF); s.note(410, 1, 1, false, HALF);
+    const { score } = await read(s);
+    expect(score.events.filter((e) => e.dyn).map((e) => [e.v, e.start, e.dyn])).toEqual([[2, 0, 'mp'], [0, 1920, 'mf']]);
+    expect(brief(score, 0)).toEqual(['1920:71/960', '2880:71/960']);
+    expect(brief(score, 2)).toEqual(['0:53/960', '960:53/960', '1920:65/960', '2880:65/960']);
   });
   it('keeps two voices on one staff apart', async () => {
     const s = new Sheet([300]);
