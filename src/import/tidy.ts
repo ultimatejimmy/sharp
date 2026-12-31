@@ -77,7 +77,7 @@ export function joinTies(s: Score): Score {
     for (;;) {
       const a = live.get(id); if (!a) break;
       const b = live.get(next.get(a.v + '/' + endOf(a)) ?? '');
-      if (!b || b === a || b.marks || b.dyn || b.grace || b.aTempo || b.lyrics || !a.duplet !== !b.duplet || a.notes.length !== b.notes.length || !a.notes.every((n, i) => n.tie && n.p === b.notes[i].p)) break;
+      if (!b || b === a || b.marks || b.dyn || b.grace || b.aTempo || b.lyrics || b.text || !a.duplet !== !b.duplet || a.notes.length !== b.notes.length || !a.notes.every((n, i) => n.tie && n.p === b.notes[i].p)) break;
       const one: Ev = { ...a, dur: a.dur + b.dur, notes: a.notes.map(({ tie: _, ...n }, i) => (b.notes[i].tie ? { ...n, tie: true } : n)) };
       const from = measureAt(st, a.start), to = measureAt(st, endOf(b) - 1), old = byM.slice(from, to + 1);
       const ms = old.map((_, i) => from + i), before = ms.map(looks);

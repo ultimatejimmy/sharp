@@ -1,6 +1,6 @@
 // Turns the note timeline into written notation for one measure.
 import { pieceOf, type Shape } from './drums';
-import { PPQ, SMALLEST, at, clefAt, findTies, noteKey, placedLines, beatLen, endOf, isCompound, layerOf, measureLen, keyShift, staffOf, type Ev, type Clef, type Note, type Score, type Ties, layout, voicesOf } from './model';
+import { PPQ, SMALLEST, at, clefAt, findTies, noteKey, shakeMate, placedLines, beatLen, endOf, isCompound, layerOf, measureLen, keyShift, staffOf, type Ev, type Clef, type Note, type Score, type Ties, layout, voicesOf } from './model';
 
 export interface Spelled { step: string; alter: number; octave: number }
 export interface Head extends Spelled {
@@ -25,6 +25,7 @@ export interface Item {
   ev?: Ev;
   heads: Head[];
   wholeMeasure?: boolean;
+  shake?: 0 | 1; // first or second note of a two-note tremolo: each is written as long as both together
   clef?: Clef; // the clef it is written in
   turn?: boolean; // that clef is new here and is printed before it
   grace?: { step: string; octave: number; accidental: string | null; shape?: Shape }[];
@@ -141,7 +142,7 @@ function tupletRegions(raw: Span[], m: Meter): Region[] {
   return out;
 }
 
-export function layoutVoice(evs: Ev[], from: number, meter: Meter, others: Ev[], secondary: boolean, showAll: boolean, ties: Ties, shift: (e: Ev) => number): Item[] {
+export function layoutVoice(evs: Ev[], from: number, meter: Meter, others: Ev[], secondary: boolean, showAll: boolean, { ties, shift, shake }: Context): Item[] {
   const to = from + meter.len;
   const mine = evs.filter((e) => e.start < to && endOf(e) > from).sort((x, y) => x.start - y.start);
   if (!mine.length) {
@@ -176,7 +177,9 @@ export function layoutVoice(evs: Ev[], from: number, meter: Meter, others: Ev[],
       pieces.push({ kind: 'note', start: a, ticks: d, ...w, tuplet, ratio, ev: sp.ev, heads: [] });
     };
     let a = sp.a;
-    const one = sp.ev?.one && sp.ev.one === sp.b - sp.a && sp.ev.one === sp.ev.dur && !regions.some((r) => r.a < sp.b && r.b > sp.a) && (writable(sp.ev.one) ?? doubled(sp.ev.one));
+    const half = sp.ev && sp.b - sp.a === sp.ev.dur ? shake.get(sp.ev.id) : undefined;
+    if (half !== undefined) { pieces.push({ kind: 'note', start: a, ticks: sp.b - a, ...writable(sp.ev!.dur * 2)!, tuplet: 0, ev: sp.ev, heads: [], shake: half }); a = sp.b; }
+    const one = half === undefined && sp.ev?.one && sp.ev.one === sp.b - sp.a && sp.ev.one === sp.ev.dur && !regions.some((r) => r.a < sp.b && r.b > sp.a) && (writable(sp.ev.one) ?? doubled(sp.ev.one));
     if (one) { pieces.push({ kind: 'note', start: a, ticks: sp.b - a, ...one, tuplet: 0, ev: sp.ev, heads: [] }); a = sp.b; }
     while (a < sp.b) {
       const ri = regions.findIndex((r) => a >= r.a && a < r.b);
@@ -238,12 +241,14 @@ export interface MeasureView {
 }
 
 /** What a measure needs to know about the rest of the piece. */
-export interface Context { ties: Ties; shift: (e: Ev) => number }
+export interface Context { ties: Ties; shift: (e: Ev) => number; shake: Map<string, 0 | 1> }
 export const OCTAVES: Record<string, number> = { '8va': 1, '15ma': 2, '8vb': -1, '15mb': -2 };
 export function context(s: Score): Context {
   const oct = placedLines(s).filter((l) => OCTAVES[l.kind]), home = layout(s).map((x) => (x.inst.kit ? null : x.octave));
+  const shake = new Map<string, 0 | 1>();
+  for (const e of s.events) if (e.marks?.includes('shake')) { const to = shakeMate(s, s.events, e); if (to) shake.set(e.id, 0).set(to.id, 1); }
   return {
-    ties: findTies(s.events),
+    shake, ties: findTies(s.events),
     // Guitars, basses and piccolos are written an octave away from where they sound.
     shift: (e) => { const k = staffOf(e.v), l = home[k] === null ? undefined : oct.find((x) => x.staff === k && e.start >= x.start && e.start < x.end); return (home[k] ?? 0) + (l ? OCTAVES[l.kind] : 0); },
   };
@@ -258,7 +263,7 @@ export function notateMeasure(s: Score, m: number, start: number, evs = s.events
   const here = evs.filter((e) => e.start < start + len && endOf(e) > start);
   const home = layout(s), staves = home.map((x) => x.i);
   const voices = voicesOf(s).map((v) =>
-    layoutVoice(here.filter((e) => e.v === v), start, meter, here.filter((e) => e.v === (v ^ 1)), layerOf(v) === 1, !!s.showAllRests, ctx.ties, ctx.shift));
+    layoutVoice(here.filter((e) => e.v === v), start, meter, here.filter((e) => e.v === (v ^ 1)), layerOf(v) === 1, !!s.showAllRests, ctx));
 
   // Spelling and accidentals, per staff, in reading order.
   for (const staff of staves) {

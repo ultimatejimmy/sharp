@@ -1,5 +1,6 @@
 // Everything the app knows, and everything it can do.
-import { Watcher, type Video } from './video';
+import { Watcher, matched, pin, type Video } from './video';
+import { halfSteps, toKey } from './transpose';
 import { fromKey, nextPiece, pieceOf } from './drums';
 import { type Running, tidyRunning } from './running';
 import * as M from './model';
@@ -32,9 +33,9 @@ const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true,
 interface Take { notes: Played[]; open: Map<number, Played>; t0: number | null }
 export interface Review { base: Score; played: Played[]; guess: Guess; at: number; voice: VoiceId; hands: boolean; click: boolean; bpm: number; sure: number; length?: number; ids: Set<string> }
 
-/** The panel's tabs. The first four are about measures, the others go on notes. */
-export type Tab = 'key' | 'time' | 'tempo' | 'measure' | 'marks' | 'dynamics' | 'lines' | 'repeats' | 'clefs' | 'chords' | 'lyrics';
-export const ofMeasure = (t: Tab | null) => t === 'key' || t === 'time' || t === 'tempo' || t === 'measure';
+/** The panel's tabs. The first five are about measures, the others go on notes. */
+export type Tab = 'key' | 'time' | 'tempo' | 'measure' | 'section' | 'marks' | 'technique' | 'dynamics' | 'directions' | 'lines' | 'repeats' | 'clefs' | 'chords' | 'lyrics';
+export const ofMeasure = (t: Tab | null) => t === 'key' || t === 'time' || t === 'tempo' || t === 'measure' || t === 'section';
 class Store implements Host {
   cloud = new Cloud(this, undefined, () => this.emit());
   scores: Score[] = [];
@@ -382,7 +383,9 @@ class Store implements Host {
     this.review = null; this.stepChord = null; this.typing = '';
     const ids = new Map(s.events.map((e) => [e.id, e]));
     this.sel = new Set([...this.sel].filter((k) => { const i = k.lastIndexOf(':'); return ids.get(k.slice(0, i))?.notes.some((n) => n.p === +k.slice(i + 1)); }));
-    const { head: _, running: _2, video: _3, ...rest } = s, { title, composer, head, running, video } = this.score;
+    const { head: _, running: _2, video: was, ...rest } = s, { title, composer, head, running } = this.score;
+    // Pins go by measure, so they have to fit the measures that come back.
+    let { video } = this.score; if (video && s.measures !== this.score.measures) { const { pins: _4, ...bare } = video; video = was?.id === video.id && was.pins ? { ...bare, pins: was.pins } : bare; }
     this.show({ ...rest, title, composer, ...(head ? { head } : {}), ...(running ? { running } : {}), ...(video ? { video } : {}) });
     this.steady();
     this.cursor = Math.min(this.cursor, M.measureStarts(s)[s.measures]);
@@ -397,8 +400,18 @@ class Store implements Host {
   /** The line (8va, pedal, slur…) picked up in the music, to drag or delete. */
   held = ''; private toldLines = false;
   get heldLine() { return this.held ? this.score?.lines?.find((l) => l.id === this.held) : undefined; }
+  /** A dynamic or a direction picked up in the music, and the note it hangs on. */
+  get heldTag(): { kind: M.Tag; ev: Ev } | undefined {
+    const [kind, id] = this.held.split(':') as [M.Tag, string?], ev = id ? this.score?.events.find((e) => e.id === id) : undefined;
+    return ev?.[kind] ? { kind, ev } : undefined;
+  }
+  get holding() { return !!this.heldLine || !!this.heldTag; }
+  /** Put the dynamic or direction on another note. It stays picked up. */
+  dropTag(to: string) { const t = this.heldTag; if (!t || t.ev.id === to) return this.emit(); this.touch(M.moveTag(this.score!, t.kind, t.ev.id, to)); this.held = `${t.kind}:${to}`; this.emit(); }
+  private toldTags = false;
   holdLine(id: string) {
     this.select(new Set()); this.held = id; this.emit();
+    if (this.heldTag) { if (!this.toldTags) { this.toldTags = true; this.say('Drag it to another note. Backspace removes it.'); } return; }
     if (!this.toldLines) { this.toldLines = true; this.say('Drag it to another spot, or drag a ring to make it longer or shorter. Backspace removes it.'); }
   }
   /** Put the line somewhere else, as one step to undo. It stays picked up. */
@@ -572,6 +585,7 @@ class Store implements Host {
     if (this.take) this.finishTake();
     const last = this.chord?.at(-1); if (last) return this.gather(last.p, last.str);
     const held = this.heldLine; if (held) return this.touch({ ...this.score, lines: this.score.lines!.filter((l) => l !== held) });
+    const tag = this.heldTag; if (tag) return this.touch(M.patchEvent(this.score, tag.ev.id, { [tag.kind]: undefined }));
     if (this.graceFor) { // take back the last grace note
       const g = this.score.events.find((e) => e.id === this.graceFor!.id)?.grace;
       if (g?.notes.length) this.commit(M.patchEvent(this.score, this.graceFor.id, { grace: g.notes.length > 1 ? { ...g, notes: g.notes.slice(0, -1) } : undefined }));
@@ -695,6 +709,7 @@ class Store implements Host {
   /** What a symbol goes on: the selection, or else the note just before the marker. */
   get targets(): Ev[] {
     const s = this.score; if (!s) return [];
+    const tag = this.heldTag; if (tag) return [tag.ev];
     if (this.sel.size) { const ids = this.selIds; return s.events.filter((e) => ids.has(e.id)); }
     const mine = s.events.filter((e) => this.inReach(e.v) && e.start < this.cursor);
     const last = Math.max(...mine.map((e) => e.start));
@@ -707,8 +722,38 @@ class Store implements Host {
   }
   /** Change the score but keep the selection and marker where they are. */
   private touch(s: Score) { const { cursor } = this; this.commit(s); this.cursor = cursor; this.emit(); }
+  /** Change something on the note a symbol goes on. One that was picked up in the music stays picked up. */
+  private patch(p: Partial<Ev>) { const t = this.need(); if (!t) return; const { held } = this; this.touch(M.patchEvent(this.score!, t[0].id, p)); if (held.includes(':')) { this.held = held; this.emit(); } }
+  /** Words over the music, like "gently". */
+  direct(text: string) { this.patch({ text: text.trim().slice(0, M.WORDS) || undefined }); }
+  /** The note the next finger goes on: the lowest of the first notes selected. */
+  get fingerSpot(): { ev: Ev; n: M.Note } | null {
+    const t = this.targets.filter((e) => !M.kitOf(this.score!, e.v)); if (!t.length) return null;
+    const first = t.reduce((a, b) => (b.start < a.start || (b.start === a.start && b.v < a.v) ? b : a));
+    return { ev: first, n: first.notes.find((n) => this.sel.has(M.noteKey(first.id, n.p))) ?? first.notes[0] };
+  }
+  /** Write a finger and go on to the next note, so that a run is one tap for each. The same finger again takes it away. */
+  finger(f: number) {
+    const at = this.fingerSpot; if (!at) { this.need(); return; }
+    const off = at.n.finger === f, { score } = M.mapNotes(this.score!, new Set([M.noteKey(at.ev.id, at.n.p)]), ({ finger: _, ...n }) => (off ? n : { ...n, finger: f }));
+    this.touch(score);
+    const lane = this.score!.events.filter((e) => e.v === at.ev.v), up = at.ev.notes.find((n) => n.p > at.n.p), next = up ? at.ev : lane.find((e) => e.start > at.ev.start);
+    this.select(new Set([off || !next ? M.noteKey(at.ev.id, at.n.p) : M.noteKey(next.id, (up ?? next.notes[0]).p)]));
+  }
+  shake() {
+    const t = this.need(); if (!t) return;
+    const r = M.toggleShake(this.score!, new Set(t.map((e) => e.id)));
+    if (!r) return this.say('Select one chord, or two notes of the same length that follow each other in one measure.');
+    this.touch(r); if (this.sel.size) this.select(new Set(r.events.filter((e) => t.some((x) => x.v === e.v && e.start >= x.start && e.start < M.endOf(x))).flatMap((e) => e.notes.map((n) => M.noteKey(e.id, n.p)))));
+  }
+  gliss() {
+    const t = this.need(); if (!t) return; const a = t[0], b = this.score!.events.find((e) => e.v === a.v && e.start > a.start);
+    if (M.kitOf(this.score!, a.v)) return this.say('Drums have no notes to slide between.');
+    if (!b) return this.say('A glissando slides into the next note, so write that one first.');
+    this.touch(M.toggleLine(this.score!, a, b, 'gliss'));
+  }
   mark(k: M.Mark) { const t = this.need(); if (t) this.touch(M.toggleMark(this.score!, new Set(t.map((e) => e.id)), k)); }
-  dynamic(d: M.Dyn) { const t = this.need(); if (t) this.touch(M.patchEvent(this.score!, t[0].id, { dyn: t[0].dyn === d ? undefined : d })); }
+  dynamic(d: M.Dyn) { this.patch({ dyn: this.targets[0]?.dyn === d ? undefined : d }); }
   aTempo() { const t = this.need(); if (t) this.touch(M.patchEvent(this.score!, t[0].id, { aTempo: t[0].aTempo ? undefined : true })); }
   line(kind: M.LineKind) {
     const t = this.need(); if (!t) return;
@@ -1049,6 +1094,30 @@ class Store implements Host {
   }
   tempo(m: number, bpm: number) { if (this.score) { this.commit(M.setTempo(this.score, m, bpm)); this.learned = null; } }
   key(m: number, f: number) { if (this.score) this.commit(M.setKey(this.score, m, f)); }
+  /** Move the whole piece so that this measure ends up in key f. */
+  moveKey(m: number, f: number, up: boolean) {
+    const s = this.score; if (!s) return;
+    const from = M.at(s.keys, m).fifths, next = toKey(s, from, f, up), by = Math.abs(halfSteps(from, f, up)); if (next === s) return;
+    if (!next) return this.say(`Some notes would go off the end of the keyboard. Try moving ${up ? 'down' : 'up'} instead.`);
+    this.sel = new Set(); this.touch(next); this.say(by ? `The whole piece moved ${up ? 'up' : 'down'} ${by} half step${by === 1 ? '' : 's'}.` : 'Same notes, written in the other key.');
+  }
+  section(m: number, name: string) { if (this.score && (M.sections(this.score).find((x) => x.m === m)?.name ?? '') !== name.trim()) this.touch(M.setSection(this.score, m, name)); }
+  /** Put the marker at the start of a measure. */
+  goTo(m: number) { this.sel = new Set(); this.moveCursor(M.measureStarts(this.score!)[m]); }
+
+  // ------------------------------------------------- matching the video ---
+  /** Where the marker or the selection is. */
+  get spot(): number { return this.sel.size ? Math.min(...this.targets.map((e) => e.start)) : this.cursor; }
+  /** Remember that this measure starts where the video is now. */
+  pinHere() { const v = this.score?.video; if (v) { const { m } = this.here(this.spot); this.setVideo(pin(v, m, this.watch.time)); this.say(`Matched. Measure ${m + 1} is where the video is now.`); } }
+  /** The moment in the video that belongs to the marker, once something is matched. */
+  get videoSpot(): number | null { const s = this.score!, st = M.measureStarts(s); return matched((s.video?.pins ?? []).filter((p) => p.m < s.measures), M.tickToSec(s, this.spot), (m) => M.tickToSec(s, st[m])); }
+  /** Hear the same moment in the video or in the score. */
+  hear(video: boolean) {
+    if (!video) { if (!this.playing) this.togglePlay(); return; }
+    const t = this.videoSpot; if (t === null) return;
+    if (this.playing) this.halt(); this.watch.seek(t); this.watch.play();
+  }
   time(m: number, num: number, den: number) {
     if (!this.score) return;
     const s = M.setTime(this.score, m, num, den);

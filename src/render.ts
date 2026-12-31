@@ -1,10 +1,10 @@
 // Draws the score. Each line of music is its own SVG, cached by content, so an
 // edit only redraws the line it is on - that keeps a tablet responsive.
-import { VexFlow, Accidental, Articulation, Barline, Beam, ClefNote, Dot, Formatter, GhostNote, GraceNote, GraceNoteGroup, Modifier, NoteSubGroup, Ornament, Renderer, type RenderContext, Stave, StaveConnector, StaveNote, StaveTie, Tuplet, Voice, type StemmableNote } from 'vexflow/core';
+import { VexFlow, Accidental, Articulation, Barline, Beam, ClefNote, Dot, Formatter, GhostNote, GraceNote, GraceNoteGroup, Modifier, NoteSubGroup, Ornament, Renderer, type RenderContext, Stave, StaveConnector, StaveNote, StaveTie, Stroke, Tuplet, Voice, type StemmableNote } from 'vexflow/core';
 import { moveChord, showChord } from './chords';
 import { sung, verses, type Sung } from './lyrics';
 import { fingering, type Place } from './tab';
-import { at, beatLen, clefAt, endOf, keyShift, layerOf, layout, measureAt, measureStarts, noteKey, partName, partsOf, placedLines, staffOf, stringsOf, type Staff, type Clef, type Dyn, type Ev, type LineKind, type Mark, type Placed, type Score, type VoiceId } from './model';
+import { at, beatLen, clefAt, endOf, keyShift, layerOf, layout, measureAt, measureStarts, noteKey, partName, partsOf, placedLines, staffOf, type Tag, stringsOf, type Staff, type Clef, type Dyn, type Ev, type LineKind, type Mark, type Placed, type Score, type VoiceId } from './model';
 import { JUMPS } from './export/musicxml';
 import { OCTAVES, context, notateMeasure, type Head, type Item, type MeasureView } from './notate';
 
@@ -43,7 +43,7 @@ interface Prepared { view: MeasureView; key: string; min: number }
 interface Cue { row: string; t: number; l: number; r: number }
 interface Remembered { evs: Ev[]; start: number; num: number; den: number; fifths: number; rests: boolean; sig: string; out: Prepared }
 
-const WORDS = 12.5, CHORD = 15; // sizes of the lyrics and the chord symbols
+const WORDS = 12.5, CHORD = 15, SAY = 13, FINGER = 10.5, FINGER_GAP = 12; // sizes of the lyrics, the chord symbols, written directions and fingering
 const pens = new Map<string, number>(); let pen: CanvasRenderingContext2D | null = null;
 /** How wide a text comes out, before anything is drawn. The drawing library counts in points, so this does too. */
 function textWidth(t: string, size: number): number {
@@ -111,7 +111,7 @@ function evenLines(count: number, need: (m: number, first: boolean) => number, r
   for (let to = count; to > 0; to = prev[to]) out.unshift({ from: prev[to], to });
   return out;
 }
-const itemKey = (i: Item) => `${i.kind[0]}${i.start},${i.type},${i.dots},${i.tuplet}${i.ratio?.[0] ?? ''}${i.first ? 'f' : ''}${i.first && (i.ev!.marks || i.ev!.dyn || i.ev!.grace || i.ev!.aTempo || i.ev!.lyrics) ? JSON.stringify([i.ev!.marks, i.ev!.dyn, i.ev!.grace, i.grace, i.ev!.aTempo, i.ev!.lyrics]) : ''}${i.wholeMeasure ? 'W' : ''}${i.clef![0]}${i.turn ? '!' : ''}${i.ev?.id ?? ''}` +
+const itemKey = (i: Item) => `${i.kind[0]}${i.start},${i.type},${i.dots},${i.tuplet}${i.ratio?.[0] ?? ''}${i.first ? 'f' : ''}${i.shake ?? ''}${i.first && (i.ev!.marks || i.ev!.dyn || i.ev!.grace || i.ev!.aTempo || i.ev!.lyrics || i.ev!.text || i.ev!.notes.some((n) => n.finger)) ? JSON.stringify([i.ev!.text, i.ev!.notes.map((n) => n.finger), i.ev!.marks, i.ev!.dyn, i.ev!.grace, i.grace, i.ev!.aTempo, i.ev!.lyrics]) : ''}${i.wholeMeasure ? 'W' : ''}${i.clef![0]}${i.turn ? '!' : ''}${i.ev?.id ?? ''}` +
   i.heads.map((h) => `${h.shape ?? ''}${h.step}${h.alter}${h.octave}${h.accidental ?? ''}${h.color ?? ''}${h.tieFrom ? '<' : ''}${h.tieTo ? '>' : ''}`).join('/');
 
 /** The staves a line covers, with those of one instrument that are braced together. */
@@ -179,6 +179,16 @@ class MidClef extends NoteSubGroup {
   }
 }
 
+/** Keeps the space to the left of a rolled chord free. The wavy line itself is drawn later, since it can run across both staves. */
+class RollRoom extends Stroke {
+  at = 0;
+  draw() { this.setRendered(); this.at = this.checkAttachedNote().getModifierStartXY(this.position, this.checkIndex()).x + this.xShift - 5; }
+}
+const rolled = (e: Ev) => e.marks?.find((m) => m === 'roll' || m === 'rollDown');
+const fingers = (e: Ev) => e.notes.filter((n) => n.finger).length;
+/** Fingering goes over the right hand and under the left. Where two voices share a staff, it goes to its own voice's side. */
+const fingersUnder = (staff: Staff, v: VoiceId, split: boolean) => (split ? layerOf(v) === 1 : staff.k === 1);
+
 interface Built { voices: Voice[]; notes: (StemmableNote | StaveNote)[][]; beams: Beam[]; tuplets: Tuplet[]; formatter: Formatter; heads: Head[][][]; starts: number[][] }
 
 function build(view: MeasureView, beat: number, len: number, staves: Staff[]): Built {
@@ -218,7 +228,15 @@ function build(view: MeasureView, beat: number, len: number, staves: Staff[]): B
         }
       }
       if (it.kind !== 'hidden') for (let k = 0; k < it.dots; k++) Dot.buildAndAttach([n], { all: true });
+      if (it.shake !== undefined) n.applyTickMultiplier(1, 2);
+      if (it.first && it.kind === 'note' && rolled(it.ev!)) n.addModifier(new RollRoom(Stroke.Type.ARPEGGIO_DIRECTIONLESS, { allVoices: false }), 0);
       notes[v].push(n as StaveNote);
+    });
+    // The two notes of a tremolo point the same way, so the strokes between them have room.
+    if (!fixed) items.forEach((it, i) => {
+      const to = items[i + 1]; if (it.shake !== 0 || to?.shake !== 1) return;
+      const mid = MIDDLE[it.clef!], ds = [...it.heads, ...to.heads].map(diatonic), up = Math.max(...ds) - mid < mid - Math.min(...ds) ? 1 : -1;
+      for (const n of [notes[v][i], notes[v][i + 1]] as StaveNote[]) n.setStemDirection(up);
     });
     // Triplets first: they change the time the notes take up.
     const groups = new Map<number, number[]>();
@@ -247,7 +265,7 @@ function build(view: MeasureView, beat: number, len: number, staves: Staff[]): B
     };
     items.forEach((it, i) => {
       const u = unit(it.start);
-      if (it.kind !== 'note' || it.type > 240) { flush(); cur = ''; return; }
+      if (it.kind !== 'note' || it.type > 240 || it.shake !== undefined) { flush(); cur = ''; return; }
       if (u !== cur) flush();
       if (run.length && it.clef !== items[i - 1].clef) turned = true;
       cur = u; run.push(notes[v][i]);
@@ -293,11 +311,11 @@ function build(view: MeasureView, beat: number, len: number, staves: Staff[]): B
   return { voices, notes, beams, tuplets, formatter, heads, starts: view.voices.map((x) => x.map((i) => i.start)) };
 }
 
-interface Spot { x: number; top: number; bottom: number; headTop: number; headBottom: number; up: boolean; roomAbove: number; roomBelow: number; v: number; ev: Ev }
+interface Spot { m: number; stem: boolean; beamed: boolean; item: Item; next?: Spot; rollX?: number; fingerY: number; under: boolean; x: number; top: number; bottom: number; headTop: number; headBottom: number; up: boolean; roomAbove: number; roomBelow: number; v: number; ev: Ev }
 /** One line as drawn in one system, so it can be found again under a finger. */
-interface Trace { id: string; kind: LineKind; staff: number; el: Element; opens: boolean; closes: boolean; pts: [number, number][] }
+interface Trace { id: string; kind: LineKind | Tag; staff: number; el: Element; opens: boolean; closes: boolean; pts: [number, number][] }
 interface Layout {
-  traces: Trace[];
+  traces: Trace[]; staves: Staff[]; say: Map<string, number>;
   lines: Placed[]; sung: Sung[]; chords: { t: number; name: string }[]; signs: NonNullable<Score['signs']>; boxes: MeasureBox[]; spots: Map<string, Spot>;
   up: (staff: number, row: string) => number; down: (staff: number, row: string) => number; low: (staff: number) => number;
   t0: number; t1: number; from: number; to: number; xAt: (tick: number) => number;
@@ -318,7 +336,10 @@ function drawSymbols(ctx: RenderContext, o: Layout) {
 
   const dynAt = new Map<string, number>(), words: number[] = [];
   for (const p of o.spots.values()) {
-    if (p.ev.dyn) { const y = o.down(staffOf(p.v), 'dyn'); glyph(DYN_GLYPH[p.ev.dyn], p.x - 8, y); dynAt.set(p.ev.id, 8 + p.ev.dyn.length * 9); }
+    /** Something that can be picked up and carried to another note. */
+    const tag = (kind: Tag, x: number, y: number, draw: () => number) => { const el = ctx.openGroup('line'), w = draw(); ctx.closeGroup(); o.traces.push({ id: `${kind}:${p.ev.id}`, kind, staff: staffOf(p.v), el, opens: false, closes: false, pts: [[x, y - 5], [x + w, y - 5]] }); };
+    if (p.ev.dyn) { const y = o.down(staffOf(p.v), 'dyn'), w = 8 + p.ev.dyn.length * 9, x = p.rollX === undefined ? p.x - 8 : Math.max(p.x - 8, p.rollX + 9); tag('dyn', x, y, () => { glyph(DYN_GLYPH[p.ev.dyn!], x, y); return w; }); dynAt.set(p.ev.id, w); }
+    if (p.ev.text) { font('Edwin, serif', SAY, true); const w = ctx.measureText(p.ev.text).width, x = Math.max(left - 14, Math.min(p.x - 6, right - w)), y = o.up(staffOf(p.v), 'say' + (o.say.get(p.ev.id) ?? 0)); tag('text', x, y, () => say(p.ev.text!, x, y, SAY)); }
     if (p.ev.aTempo) { font('Edwin, serif', 12, true); const x = Math.min(p.x - 6, right - ctx.measureText('a tempo').width); words.push(x); say('a tempo', x, o.up(0, 'words'), 12); }
   }
 
@@ -326,6 +347,14 @@ function drawSymbols(ctx: RenderContext, o: Layout) {
     const opens = l.start >= o.t0, closes = l.end <= o.t1;
     const a = o.spots.get(l.from.id), b = o.spots.get(l.to.id);
     const x1 = opens && a ? a.x - 6 : left, el: Element = ctx.openGroup('line'), trace = (...pts: [number, number][]) => { ctx.closeGroup(); if (pts.length) o.traces.push({ id: l.id, kind: l.kind, staff: l.staff, el, opens, closes, pts }); };
+    if (l.kind === 'gliss') {
+      const from = opens ? a : undefined, to = b && l.to.start < o.t1 ? b : undefined; if (!from && !to) { trace(); continue; }
+      const x1 = from ? from.x + 9 : left, x2 = to ? Math.max(x1 + 6, (to.rollX ?? to.x) - 10 - (to.item.heads.some((h) => h.accidental) ? 9 : 0)) : right, y1 = from ? from.headTop : to!.headTop, y2 = to ? to.headTop : from!.headTop, dx = x2 - x1, dy = y2 - y1;
+      stroke([[x1, y1], [x2, y2]]); trace([x1, y1], [x2, y2]);
+      // The word goes along the line when there is room for it to lie flat enough.
+      font('Edwin, serif', 10, true); const w = ctx.measureText('gliss.').width; if (dx > w + 16 && Math.abs(dy) < dx * 0.22) say('gliss.', x1 + (dx - w) / 2, (y1 + y2) / 2 - Math.abs(dy / dx) * w / 2 - 4, 10);
+      continue;
+    }
     if (l.kind === 'slur') { trace(...slur(ctx, o, l, opens ? a : undefined, b && l.to.start < o.t1 ? b : undefined, left, right)); continue; }
     // Up to where the last note stops sounding, but not into the next note.
     let x2 = Math.max(x1 + 16, closes ? Math.max((b?.x ?? left) + 8, Math.min(right, o.xAt(l.end) - 12)) : right);
@@ -359,6 +388,34 @@ function drawSymbols(ctx: RenderContext, o: Layout) {
     }
   }
 
+  const bar = (x1: number, y1: number, x2: number, y2: number, thick = 4) => { ctx.beginPath(); ctx.moveTo(x1, y1 - thick / 2); ctx.lineTo(x2, y2 - thick / 2); ctx.lineTo(x2, y2 + thick / 2); ctx.lineTo(x1, y1 + thick / 2); ctx.closePath(); ctx.fill(); };
+  const rolls = new Map<string, Spot[]>();
+  for (const p of o.spots.values()) {
+    // Strokes through the stem, or over a note that has none.
+    const times = p.ev.marks?.includes('trem1') ? 1 : p.ev.marks?.includes('trem2') ? 2 : p.ev.marks?.includes('trem3') ? 3 : 0;
+    if (times) {
+      const over = p.up || !p.stem, near = over ? p.headTop - 6 : p.headBottom + 6, tip = p.stem ? (over ? p.top : p.bottom) : near - 24, x = p.stem ? p.x + (p.up ? 5.2 : -5.6) : p.x, clear = p.beamed ? 7 : 0;
+      const mid = (near + tip + (over ? clear : -clear)) / 2; for (let i = 0; i < times; i++) { const y = mid + (i - (times - 1) / 2) * 7; bar(x - 6, y + 2, x + 6, y - 2, 3.6); }
+    }
+    if (p.item.shake === 0 && p.next) {
+      const q = p.next, stem = p.stem && q.stem, y = (s: Spot) => (!stem ? (s.headTop + s.headBottom) / 2 - 7 : s.up ? s.top + 4 : s.bottom - 18), x1 = p.x + (stem ? (p.up ? 9 : 0) : 12), x2 = q.x - (stem ? (p.up ? 0 : 9) : 12) - (q.item.heads.some((h) => h.accidental) ? 8 : 0);
+      const most = (x2 - x1) * 0.13, dy = Math.max(-most, Math.min(most, y(q) - y(p))), mid = (y(p) + y(q)) / 2;
+      for (let i = 0; i < 3; i++) bar(x1, mid - dy / 2 + i * 7, x2, mid + dy / 2 + i * 7);
+    }
+    if (p.rollX !== undefined) { const k = `${o.staves[staffOf(p.v)].pi}/${p.ev.start}`; rolls.set(k, [...(rolls.get(k) ?? []), p]); }
+    // Fingers, stacked the way the hand lies on the keys.
+    const own = p.ev.notes.filter((n) => n.finger); font('Edwin, serif', FINGER);
+    own.forEach((n, i) => { const t = String(n.finger); ctx.fillText(t, p.x - ctx.measureText(t).width / 2, p.fingerY + (p.under ? own.length - 1 - i : -i) * FINGER_GAP); });
+  }
+  // One wavy line for all the chords that are rolled together, even across both hands.
+  for (const ps of rolls.values()) {
+    const x = Math.min(...ps.map((p) => p.rollX!)), y1 = Math.min(...ps.map((p) => p.headTop)) - 6, y2 = Math.max(...ps.map((p) => p.headBottom)) + 6, n = Math.max(2, Math.round((y2 - y1) / 9)), h = (y2 - y1) / n, down = ps[0].ev.marks!.includes('rollDown');
+    ctx.setLineWidth(1.7); ctx.beginPath(); ctx.moveTo(x, y1);
+    for (let i = 0; i < n; i++) { const y = y1 + i * h; ctx.bezierCurveTo(x + 4, y + h * 0.25, x + 4, y + h * 0.3, x, y + h / 2); ctx.bezierCurveTo(x - 4, y + h * 0.7, x - 4, y + h * 0.75, x, y + h); }
+    ctx.stroke();
+    if (down) { ctx.beginPath(); ctx.moveTo(x - 4.5, y2 - 1); ctx.lineTo(x + 4.5, y2 - 1); ctx.lineTo(x, y2 + 8); ctx.closePath(); ctx.fill(); }
+  }
+
   // Chord symbols start where their note does.
   o.chords.forEach((c) => { font('Edwin, serif', CHORD); ctx.fillText(showChord(c.name), o.xAt(c.t) - 6, o.up(0, 'chord')); });
   // Words stand centred under their notes, joined by hyphens inside a word and by a line where the last syllable is held.
@@ -376,7 +433,12 @@ function drawSymbols(ctx: RenderContext, o: Layout) {
 
   for (const g of o.signs) {
     const box = o.boxes.find((x) => x.m === g.m);
-    if (g.kind === 'ending') {
+    if (g.kind === 'section') {
+      if (!box || !g.name) continue;
+      const y = o.up(0, 'section'), x = box.x0 + (box.m === o.from ? 0 : 2); font('Edwin, serif', 14, false, true); const w = ctx.measureText(g.name).width;
+      ctx.setLineWidth(1.3); ctx.beginPath(); for (const [i, [a, b]] of ([[x, y - 15], [x + w + 12, y - 15], [x + w + 12, y + 5], [x, y + 5]] as const).entries()) if (i) ctx.lineTo(a, b); else ctx.moveTo(a, b); ctx.closePath(); ctx.stroke();
+      ctx.fillText(g.name, x + 6, y);
+    } else if (g.kind === 'ending') {
       const a = o.boxes.find((x) => x.m === Math.max(g.m, o.from))!, b = o.boxes.find((x) => x.m === Math.min(g.to!, o.to - 1))!;
       const y = o.up(0, 'ending') - 12, starts = g.m >= o.from, stops = g.to! < o.to;
       stroke([...(starts ? [[a.x0 + 3, y + 16]] : []), [a.x0 + 3, y], [b.x1 - 3, y], ...(stops ? [[b.x1 - 3, y + 16]] : [])] as [number, number][]);
@@ -392,6 +454,7 @@ function drawSymbols(ctx: RenderContext, o: Layout) {
 function markRoom(e: Ev, below: boolean, low: boolean) {
   let roomAbove = 0, roomBelow = 0;
   for (const k of e.marks ?? []) {
+    if (/^(roll|trem|shake)/.test(k)) continue; // beside the note or on its stem
     if (ORN[k]) roomAbove += 20;
     else if (k === 'fermata' || k === 'marcato') { if (low) roomBelow += 17; else roomAbove += 17; }
     else if (below) roomBelow += k === 'portato' ? 16 : 9; else roomAbove += k === 'portato' ? 16 : 9;
@@ -595,11 +658,12 @@ export class ScoreView {
         return off < 0 ? n : -n;
       };
       for (const i of x) if (i.kind === 'note') {
-        const ds = i.heads.map(diatonic), marked = i.first && i.ev!.marks ? 3 * i.ev!.marks.length : 0;
+        const ds = i.heads.map(diatonic), marked = i.first && i.ev!.marks ? 3 * i.ev!.marks.filter((q) => !/^(roll|trem|shake)/.test(q)).length : 0;
         for (const q of (i.first && i.grace) || []) ds.push(diatonic(q) + 4);
         // With two voices the stems point outward and need headroom of their own.
-        const h = Math.max(Math.max(...ds) + marked + (split && !layerOf(v) ? 6 : 0) + (i.tuplet && !(split && layerOf(v)) ? 3 : 0) + Math.max(0, reach(i)), i.tuplet && !(split && layerOf(v)) ? Math.min(...ds) + 11 : -99), l = Math.min(...ds) - marked - (split && layerOf(v) ? 6 : 0) + Math.min(0, reach(i));
-        const mid = MIDDLE[i.clef!]; // the staff reaches four steps either side
+        let h = Math.max(Math.max(...ds) + marked + (split && !layerOf(v) ? 6 : 0) + (i.tuplet && !(split && layerOf(v)) ? 3 : 0) + Math.max(0, reach(i)), i.tuplet && !(split && layerOf(v)) ? Math.min(...ds) + 11 : -99), l = Math.min(...ds) - marked - (split && layerOf(v) ? 6 : 0) + Math.min(0, reach(i));
+        const mid = MIDDLE[i.clef!], hand = i.first ? fingers(i.ev!) : 0, low = hand > 0 && fingersUnder(staves[k], v, all[v ^ 1].some((q) => q.kind === 'note')); // the staff reaches four steps either side
+        if (hand) { if (low) l = Math.min(l, mid - 4) - 1 - hand * 2.4; else h = Math.max(h, mid + 4) + 1 + hand * 2.4; }
         hi[k] = Math.max(hi[k], h - mid - 4); lo[k] = Math.max(lo[k], mid - 4 - l);
         const a = (tall[m - from] ??= staves.map(() => 0)), b = (deep[m - from] ??= staves.map(() => 0));
         a[k] = Math.max(a[k], h - mid - 4); b[k] = Math.max(b[k], mid - 4 - l);
@@ -616,8 +680,15 @@ export class ScoreView {
       if (line(i, 'slur')) { hi[i] += 3; lo[i] += 3; }
       if (dyn[i] || pedals[i] || said.some(({ v }) => staffOf(v) === i)) lo[i] = Math.max(lo[i], 3);
     }
+    // Long directions that would run into each other take turns on up to three rows.
+    const says = new Map<string, number>(), saying = (i: number, row: number) => s.events.some((e) => says.get(e.id) === row && staffOf(e.v) === i), ends = new Map<string, number>();
+    const across = (t: number) => { const m = measureAt(starts, t); let x = 0; for (let q = from; q < m; q++) x += prep[q].min; return x + (prep[m].min * (t - starts[m])) / (starts[m + 1] - starts[m]); };
+    for (const e of s.events) if (e.text && e.start >= t0 && e.start < t1) {
+      const x = across(e.start), k = staffOf(e.v), end = (r: number) => ends.get(k + '/' + r) ?? -1, free = [0, 1, 2].findIndex((r) => x >= end(r)), row = free < 0 ? 2 : free;
+      says.set(e.id, row); ends.set(k + '/' + row, x + textWidth(e.text, SAY) + 18);
+    }
     const stack = (...rows: [string, boolean][]) => rows.filter((r) => r[1]).map((r) => r[0]);
-    const over = staves.map(({ i }) => stack(['oct', line(i, '8va', '15ma')], ...(i ? [] : [['chord', chords.length > 0], ['ending', signs.some((x) => x.kind === 'ending')], ['words', words || s.tempos.some((x) => x.m >= from && x.m < to)], ['nav', signs.some((x) => x.kind === 'segno' || x.kind === 'coda' || !!JUMPS[x.kind])]] as [string, boolean][])));
+    const over = staves.map(({ i }) => stack(['oct', line(i, '8va', '15ma')], ['say0', saying(i, 0)], ['say1', saying(i, 1)], ['say2', saying(i, 2)], ...(i ? [] : [['chord', chords.length > 0], ['ending', signs.some((x) => x.kind === 'ending')], ['words', words || s.tempos.some((x) => x.m >= from && x.m < to)], ['nav', signs.some((x) => x.kind === 'segno' || x.kind === 'coda' || !!JUMPS[x.kind])], ['section', signs.some((x) => x.kind === 'section' && x.m >= from)]] as [string, boolean][])));
     const under = staves.map(({ i }) => stack(['octLow', line(i, '8vb', '15mb')], ...said.filter(({ v }) => staffOf(v) === i).map(({ v, n }): [string, boolean] => [`${v}.${n}`, true]), ['dyn', dyn[i]], ['pedal', pedals[i]]));
     const ROW = page ? 21 : 23;
     // Dynamics and pedal marks share one height, clear of the notes in the measures that have any.
@@ -630,6 +701,8 @@ export class ScoreView {
     // On paper a tempo mark only has to clear the notes under it, not the highest one on the line.
     const plainTempo = page && over[0].join() === 'words' && !words && !line(0, 'slur'), under0 = plainTempo ? Math.max(0, ...s.tempos.filter((x) => x.m >= from && x.m < to).map((x) => tall[x.m - from]?.[0] ?? 0)) : hi[0];
     const clear = Math.max(12, under0 * 5 + (page ? 11 : 14) + (line(0, 'slur') ? 8 : 0));
+    // A section's box is taller than other rows, and stays clear of the measure number at the start of a line.
+    const sect = over[0].indexOf('section'), lift = sect > 0 ? 9 : sect === 0 && from > 0 && signs.some((x) => x.kind === 'section' && x.m === from) ? Math.max(0, 35 - clear) : 0;
     /** How far the staff above hangs down plus how far this one reaches up. */
     const between = (i: number) => {
       const tabbed = !!tabTop[i - 1], n = tabbed ? 0 : under[i - 1].length;
@@ -645,7 +718,7 @@ export class ScoreView {
     const tabTop = staves.map(() => 0), tabs = (x: Staff) => (x.part.tab && !x.k ? stringsOf(x.part)?.length ?? 0 : 0);
     for (const x of staves) {
       const { i } = x, was = rows[i - 1];
-      const y = !was ? Math.max(26, over[0].length ? clear + over[0].length * ROW + 10 : hi[0] * 5 + 34)
+      const y = !was ? Math.max(26, over[0].length ? clear + over[0].length * ROW + 10 + lift : hi[0] * 5 + 34)
         // Different instruments keep a little more distance than two hands do.
         : was.end + (page ? Math.max(x.k ? 62 : 74, between(i)) : Math.max((x.k ? 56 : 66) + ((tabTop[i - 1] ? 0 : under[i - 1].length) + over[i].length) * ROW, between(i)));
       if (tabs(x)) tabTop[i] = y + 40 + Math.max(31, lo[i] * 5 + 18) + under[i].length * ROW;
@@ -653,7 +726,7 @@ export class ScoreView {
     }
     const end = staves.length - 1, height = rows[end].end + (tabTop[end] ? 26 : Math.max(26, lo[end] * 5 + 34) + under[end].length * ROW);
     /** Baseline for a row of symbols; rows are numbered outward from the staff. */
-    const up = (i: number, n: string) => rows[i].y - (i ? Math.max(10, hi[i] * 5 + 12) : clear) - over[i].indexOf(n) * ROW;
+    const up = (i: number, n: string) => rows[i].y - (i ? Math.max(10, hi[i] * 5 + 12) : clear) - over[i].indexOf(n) * ROW - (n === 'section' ? lift : 0);
     const down = (i: number, n: string) => rows[i].y + 40 + lo[i] * 5 + (i === end && !tabTop[i] ? 22 : 20) + under[i].indexOf(n) * ROW;
     const indent = nameRoom(s, from === 0, page);
 
@@ -744,7 +817,12 @@ export class ScoreView {
         const ys = n.getYs(), hs = b.heads[v][k];
         if (it.first) {
           const stem = it.type < 1920 ? n.getStemExtents() : null, tips = stem ? [stem.topY, stem.baseY] : [];
-          spots.set(it.ev!.id, { x: nxAbs + 6, top: Math.min(...ys, ...tips), bottom: Math.max(...ys, ...tips), headTop: Math.min(...ys), headBottom: Math.max(...ys), up: !!stem && n.getStemDirection() === 1, ...markRoom(it.ev!, prep[m].view.voices[v ^ 1].some((q) => q.kind === 'note') ? layerOf(v) === 1 : n.getStemDirection() === 1, layerOf(v) === 1), v, ev: it.ev! });
+          const split = prep[m].view.voices[v ^ 1].some((q) => q.kind === 'note'), room = markRoom(it.ev!, split ? layerOf(v) === 1 : n.getStemDirection() === 1, layerOf(v) === 1), count = fingers(it.ev!), under = fingersUnder(staves[staffOf(v)], v, split), row = rows[staffOf(v)], loud = it.ev!.marks?.some((q) => /accent|marcato|portato|fermata/.test(q));
+          const top = Math.min(...ys, ...tips), bottom = Math.max(...ys, ...tips), high = Math.min(top - (tips.length && n.getStemDirection() === 1 ? 0 : 5) - room.roomAbove, row.y - (it.ev!.marks?.some((q) => ORN[q]) ? 22 : room.roomAbove && loud ? 14 : 0)) - 4, deep = Math.max(bottom + (tips.length && n.getStemDirection() !== 1 ? 0 : 5) + room.roomBelow, row.y + 40 + (room.roomBelow && loud ? 14 : 0)) + 4 + FINGER;
+          if (count) { if (under) room.roomBelow = deep + (count - 1) * FINGER_GAP - bottom; else room.roomAbove = top - (high - (count - 1) * FINGER_GAP - FINGER); }
+          const wave = n.getModifiers().find((q): q is RollRoom => q instanceof RollRoom), prev = it.shake === 1 ? spots.get(items[k - 1]?.ev?.id ?? '') : undefined;
+          spots.set(it.ev!.id, { m, stem: !!stem, beamed: !!(n as StaveNote).getBeam?.(), item: it, rollX: wave?.at, fingerY: under ? deep : high, under, x: nxAbs + 6, top: Math.min(...ys, ...tips), bottom: Math.max(...ys, ...tips), headTop: Math.min(...ys), headBottom: Math.max(...ys), up: !!stem && n.getStemDirection() === 1, ...room, v, ev: it.ev! });
+          if (prev) prev.next = spots.get(it.ev!.id);
         }
         const part = (id: unknown) => draw.querySelector(`[id="vf-${id}"]`) ?? undefined, chord = part(n.getAttribute('id'));
         hs.forEach((h, j) => heads.push({ key: noteKey(it.ev!.id, h.p), id: it.ev!.id, p: h.p, v: v as VoiceId, m, tick: it.start, x: nxAbs + 6, y: ys[j], el: part((n as StaveNote).noteHeads?.[j]?.getAttribute('id')), chord, of: hs.length }));
@@ -786,7 +864,7 @@ export class ScoreView {
       });
     }
 
-    drawSymbols(ctx, { traces: sys.traces, lines, sung: words0, chords: chords.map((c) => ({ ...c, t: c.t + t0 })), signs, boxes, spots, up, down, low, t0, t1, from, to, xAt: (tick) => {
+    drawSymbols(ctx, { staves, say: says, traces: sys.traces, lines, sung: words0, chords: chords.map((c) => ({ ...c, t: c.t + t0 })), signs, boxes, spots, up, down, low, t0, t1, from, to, xAt: (tick) => {
       const box = boxes[Math.min(boxes.length - 1, Math.max(0, measureAt(starts, tick) - from))];
       return this.tickX(this.curve(box), tick - starts[box.m]);
     } });
@@ -847,7 +925,7 @@ export class ScoreView {
     return null;
   }
   /** The line (8va, pedal, slur…) under the finger, unless a note is closer. */
-  lineAt(clientX: number, clientY: number): { id: string; kind: LineKind } | null {
+  lineAt(clientX: number, clientY: number): { id: string; kind: LineKind | Tag } | null {
     const h = this.hit(clientX, clientY), sys = h && this.systems.find((q) => q.boxes.some((b) => b.m === h.m)); if (!sys) return null;
     const r = sys.el.getBoundingClientRect(), z = this.zoom * sys.scale, x = (clientX - r.left) / z, y = (clientY - r.top) / z;
     let best = Math.min(15, h.far), out: Trace | null = null;

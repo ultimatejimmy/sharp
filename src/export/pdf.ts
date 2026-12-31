@@ -275,10 +275,11 @@ export async function toPdf(s: Score, part = '', locale = navigator.language): P
         await file.stream(id, `${adv} 0 ${b.join(' ')} d1 ${d.replace(/([mlch])([^mlch]*)/g, (_, op, q) => `${q} ${op} `)}${v.length ? 'f' : ''}`);
         all.push(`/g${k + 1} ${id} 0 R`);
       }
-      const uni = file.id(), id = file.id(), hex = (c: string) => [...Array(c.length).keys()].map((q) => c.charCodeAt(q).toString(16).padStart(4, '0')).join('');
+      const uni = file.id(), id = file.id(), about = file.id(), hex = (c: string) => [...Array(c.length).keys()].map((q) => c.charCodeAt(q).toString(16).padStart(4, '0')).join('');
       const maps: string[] = []; for (let q = 0; q < chars.length; q += 100) { const l = chars.slice(q, q + 100); maps.push(`${l.length} beginbfchar\n${l.map((c, r) => `<${(q + r + 1).toString(16).padStart(2, '0')}> <${hex(c)}>`).join('\n')}\nendbfchar`); }
       await file.stream(uni, `/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /U def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange\n${maps.join('\n')}\nendcmap end end`);
-      file.put(id, `<</Type/Font/Subtype/Type3/Name/F${i}/FontBBox[${box.join(' ')}]/FontMatrix[0.001 0 0 0.001 0 0]/FirstChar 1/LastChar ${chars.length}/Widths[${chars.map((c) => SHAPES[face][c][0]).join(' ')}]/Encoding<</Type/Encoding/Differences[1 ${chars.map((_, k) => '/g' + (k + 1)).join('')}]>>/CharProcs<<${all.join('')}>>/Resources<<>>/ToUnicode ${uni} 0 R>>`);
+      file.put(id, `<</Type/Font/Subtype/Type3/Name/F${i}/FontDescriptor ${about} 0 R/FontBBox[${box.join(' ')}]/FontMatrix[0.001 0 0 0.001 0 0]/FirstChar 1/LastChar ${chars.length}/Widths[${chars.map((c) => SHAPES[face][c][0]).join(' ')}]/Encoding<</Type/Encoding/Differences[1 ${chars.map((_, k) => '/g' + (k + 1)).join('')}]>>/CharProcs<<${all.join('')}>>/Resources<<>>/ToUnicode ${uni} 0 R>>`);
+      file.put(about, `<</Type/FontDescriptor/FontName/Sharp-${face}/Flags ${/ital/i.test(face) ? 96 : 32}/ItalicAngle ${/ital/i.test(face) ? -12 : 0}>>`);
       names.push(`/F${i} ${id} 0 R`);
     }
     for (const { id, data } of images) await file.stream(id, data.gray, `/Type/XObject/Subtype/Image/Width ${data.w}/Height ${data.h}/ColorSpace/DeviceGray/BitsPerComponent 8`);

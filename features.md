@@ -20,27 +20,33 @@ There is nothing to buy, there are no ads, and you don't need an account. It run
 - **Big buttons** to play, pause and go back a few seconds (2, 3, 5 or 10). On a computer keyboard these are K, J and L.
 - **Repeat a part:** mark where it starts and ends, and it plays over and over.
 - **Slow it down** to 75%, 50% or 25% without changing the pitch.
-- Each score remembers its video and the marked part.
+- **Compare with the soundtrack:** stop the video where a measure starts and tap Match. From then on, one button plays the video from the marker and another plays the score from the same place. Matching a few more measures keeps them together when the soundtrack speeds up or slows down.
+- **Tap the beat** along with the video to find its tempo, even while it plays slower.
+- Each score remembers its video, the marked part and the matches.
 - Some videos may only be played on YouTube itself. Amazon Music, Spotify and similar services can't be opened inside Sharp.
 
 ## Notation
 
 - **Rhythm:** whole notes down to 64ths, dots, ties, triplets, duplets, quintuplets and grace notes.
 - **Articulations and ornaments:** staccato, staccatissimo, tenuto, portato, accent, marcato, fermata, trill, mordent, lower mordent and turn.
-- **Lines:** slurs, crescendo and diminuendo hairpins, pedal, 8va, 8vb, 15ma and 15mb. Tap one to pick it up, then drag it to other notes or the other hand, or drag an end to make it longer or shorter.
+- **Piano technique:** finger numbers (after each one Sharp goes on to the next note), chords rolled up or down, also across both hands, repeated notes, tremolos on one note or between two, and glissandos.
+- **Directions:** any words over the music, such as "gently", "with feeling" or "L.H.".
+- **Lines:** slurs, crescendo and diminuendo hairpins, pedal, 8va, 8vb, 15ma and 15mb. Tap one to pick it up, then drag it to other notes or the other hand, or drag an end to make it longer or shorter. Dynamics and directions can be dragged to other notes too.
 - **Dynamics and tempo:** dynamics, tempo changes anywhere, ritardando, accelerando and a tempo.
 - **Chord symbols:** Sharp suggests a name from the notes that are played there, or you type one such as Am7, B♭ or D/F♯.
 - **Lyrics:** up to four verses. You type the words in one go and Sharp spreads them under the notes, with hyphens and held syllables.
+- **Sections:** name the parts of a piece ("A", "Theme", "Bridge") and jump between them.
 - **Form:** repeats, 1st, 2nd and 3rd endings, double and final bar lines, D.C., D.S., segno, coda and Fine.
 - **Changes along the way:** key signature, time signature and clef (treble, bass or alto).
 - **Note colors.**
 
-Playback follows the notation: it takes the repeats and endings, and plays the dynamics, ornaments, pedal and tempo changes.
+Playback follows the notation: it takes the repeats and endings, and plays the dynamics, ornaments, rolled chords, tremolos, glissandos, pedal and tempo changes.
 
 ## Editing
 
 - **Select** by dragging along the notes, over as many measures as you like, on one staff or several.
 - **Copy, cut, paste, undo and redo**, a backspace button, and buttons to move notes up or down.
+- **Change the key of the whole piece,** up or down: notes, key signatures and chord symbols move together. The key signature can also be changed by itself.
 - **Insert, add or delete measures**, and move a line to the other hand or the other voice.
 - **Playback** at 50% to 125% speed.
 
@@ -56,7 +62,7 @@ Clarinet, trumpet, saxophones, horn and English horn are written the way their p
 
 ## Importing
 
-- **PDF:** files exported from flat.io, MuseScore and similar apps become editable notation, with all their instruments, drums included. Sharp says which measures to double-check. Scans and photos of sheet music don't work.
+- **PDF:** files exported from flat.io, MuseScore and similar apps become editable notation, with all their instruments, drums included, and with chord symbols, lyrics, finger numbers and section names. Sharp says which measures to double-check. Scans and photos of sheet music don't work.
 - **MusicXML and MIDI** files open too.
 - Audio recordings can't be turned into notes.
 
@@ -91,5 +97,4 @@ None of the exports cost anything.
 ## Not there yet
 
 - Guitar bends and slides.
-- PDF files are imported without their chord symbols and lyrics. MusicXML files bring both.
 - Two people can't edit a score at the same time.

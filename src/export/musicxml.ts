@@ -34,10 +34,11 @@ function lyricsXml(s: Score): Map<string, string> {
 /** The directions that open or close each line, keyed by the note they hang on. */
 function lineDirections(lines: Placed[], staves: Staff[]) {
   const open = new Map<string, string[]>(), close = new Map<string, string[]>(), slurs = new Map<string, string[]>();
-  const add = (m: Map<string, string[]>, k: string, v: string) => m.set(k, [...(m.get(k) ?? []), v]);
+  const glides = new Map<string, string[]>(), add = (m: Map<string, string[]>, k: string, v: string) => m.set(k, [...(m.get(k) ?? []), v]);
   lines.forEach((l, i) => {
     const n = (i % 6) + 1, s = staves[l.staff].k, low = staves[l.staff].n - 1;
     if (l.kind === 'slur') { add(slurs, l.from.id, `<slur type="start" number="${n}"/>`); add(slurs, l.to.id, `<slur type="stop" number="${n}"/>`); }
+    else if (l.kind === 'gliss') { add(glides, l.from.id, `<glissando type="start" number="${n}" line-type="solid">gliss.</glissando>`); add(glides, l.to.id, `<glissando type="stop" number="${n}" line-type="solid"/>`); }
     else if (l.kind === 'cresc' || l.kind === 'dim') {
       add(open, l.from.id, dir(`<wedge type="${l.kind === 'cresc' ? 'crescendo' : 'diminuendo'}" number="${n}"/>`, s));
       add(close, l.to.id, dir(`<wedge type="stop" number="${n}"/>`, s));
@@ -51,7 +52,7 @@ function lineDirections(lines: Placed[], staves: Staff[]) {
       add(close, l.to.id, dir(`<octave-shift type="stop" size="${size}" number="${n}"/>`, s, place));
     }
   });
-  return { open, close, slurs };
+  return { open, close, slurs, glides };
 }
 
 export function toMusicXML(s: Score): string {
@@ -110,6 +111,8 @@ function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], 
     if (has('segno') && lead) out.push(dir('<segno/>', 0, 'above', '<sound segno="segno"/>'));
     if (has('coda') && lead) out.push(dir('<coda/>', 0, 'above', '<sound coda="coda"/>'));
 
+    const part = signs.find((x) => x.m === m && x.kind === 'section'); if (part && lead) out.push(dir(`<rehearsal>${esc(part.name!)}</rehearsal>`, 0, 'above'));
+
     let first = true;
     const chords = lead ? (s.chords ?? []).filter((c) => c.t >= st[m] && c.t < st[m] + len) : [];
     view.voices.forEach((items, v) => {
@@ -123,6 +126,7 @@ function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], 
         if (it.first) {
           out.push(...(dirs.open.get(it.ev!.id) ?? []));
           if (it.ev!.dyn) out.push(dir(`<dynamics><${it.ev!.dyn}/></dynamics>`, mine.k));
+          if (it.ev!.text) out.push(dir(`<words font-style="italic">${esc(it.ev!.text)}</words>`, mine.k, 'above'));
           if (it.ev!.aTempo) out.push(dir('<words font-style="italic">a tempo</words>', 0, 'above'));
           const g = it.ev!.grace;
           g?.notes.forEach((p) => {
@@ -132,7 +136,7 @@ function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], 
             out.push(`<note><grace${g.slash ? ' slash="yes"' : ''}/><pitch><step>${x.step}</step>${x.alter ? `<alter>${x.alter}</alter>` : ''}<octave>${x.octave}</octave></pitch><voice>${voice}</voice><type>${g.notes.length > 1 ? '16th' : 'eighth'}</type><staff>${mine.k + 1}</staff></note>`);
           });
         }
-        out.push(note(it, mine.k, voice, items[i - 1], items[i + 1], dirs.slurs, mine.part.tab ? tab : null, octave, words, mine.inst.kit && { kit: mine.inst.kit, id: `P${mine.pi + 1}` }));
+        out.push(note(it, mine.k, voice, items[i - 1], items[i + 1], dirs.slurs, dirs.glides, mine.part.tab ? tab : null, octave, words, mine.inst.kit && { kit: mine.inst.kit, id: `P${mine.pi + 1}` }));
         if (it.last) out.push(...(dirs.close.get(it.ev!.id) ?? []));
       });
     });
@@ -148,24 +152,25 @@ function partXml(s: Score, st: number[], views: MeasureView[], staves: Staff[], 
   return out.join('\n');
 }
 
-function note(it: Item, k: number, voice: number, prev: Item | undefined, next: Item | undefined, slurs: Map<string, string[]>, tab: Map<string, Place> | null, octave: number, words: Map<string, string>, drums?: { kit: Kit; id: string }): string {
+function note(it: Item, k: number, voice: number, prev: Item | undefined, next: Item | undefined, slurs: Map<string, string[]>, glides: Map<string, string[]>, tab: Map<string, Place> | null, octave: number, words: Map<string, string>, drums?: { kit: Kit; id: string }): string {
   const staff = k + 1;
   if (it.kind === 'hidden' && !it.tuplet) return `<forward><duration>${it.ticks}</duration><voice>${voice}</voice><staff>${staff}</staff></forward>`;
   const type = it.wholeMeasure ? '' : `<type>${TYPE[it.type]}</type>${'<dot/>'.repeat(it.dots)}`;
-  const mod = it.ratio ? `<time-modification><actual-notes>${it.ratio[0]}</actual-notes><normal-notes>${it.ratio[1]}</normal-notes></time-modification>` : '';
+  const mod = it.shake !== undefined ? '<time-modification><actual-notes>2</actual-notes><normal-notes>1</normal-notes></time-modification>' : it.ratio ? `<time-modification><actual-notes>${it.ratio[0]}</actual-notes><normal-notes>${it.ratio[1]}</normal-notes></time-modification>` : '';
   const tup = !it.tuplet ? '' :
     (prev?.tuplet !== it.tuplet ? '<tuplet type="start" bracket="yes"/>' : '') + (next?.tuplet !== it.tuplet ? '<tuplet type="stop"/>' : '');
   if (it.kind !== 'note')
     return `<note${it.kind === 'hidden' ? ' print-object="no"' : ''}><rest${it.wholeMeasure ? ' measure="yes"' : ''}/><duration>${it.ticks}</duration><voice>${voice}</voice>${type}${mod}<staff>${staff}</staff>${tup ? `<notations>${tup}</notations>` : ''}</note>`;
   const marks = it.first ? it.ev!.marks ?? [] : [];
-  const orn = marks.filter((x) => ORN[x]).map((x) => `<${ORN[x]}/>`).join(''), art = marks.filter((x) => ARTIC[x]).map((x) => `<${ARTIC[x]}/>`).join('');
+  const orn = marks.filter((x) => ORN[x]).map((x) => `<${ORN[x]}/>`).join('') + (it.shake !== undefined ? `<tremolo type="${it.shake ? 'stop' : 'start'}">3</tremolo>` : marks.filter((x) => /^trem/.test(x)).map((x) => `<tremolo type="single">${x[4]}</tremolo>`).join('')), art = marks.filter((x) => ARTIC[x]).map((x) => `<${ARTIC[x]}/>`).join('');
   const hung = slurs.get(it.ev!.id) ?? [];
   const extra = hung.filter((x) => (x.includes('start') ? it.first : it.last)).join('') + tup + (orn ? `<ornaments>${orn}</ornaments>` : '') + (art ? `<articulations>${art}</articulations>` : '') + (marks.includes('fermata') ? '<fermata type="upright"/>' : '');
-  const where = (p: number) => { const f = tab?.get(noteKey(it.ev!.id, p)); return f && f.string >= 0 ? `<technical><string>${f.string + 1}</string><fret>${f.fret}</fret></technical>` : ''; };
+  const roll = marks.includes('roll') ? '<arpeggiate/>' : marks.includes('rollDown') ? '<arpeggiate direction="down"/>' : '', slid = glides.get(it.ev!.id) ?? [];
+  const where = (p: number) => { const f = it.first ? tab?.get(noteKey(it.ev!.id, p)) : undefined, n = it.first && it.ev!.notes.find((x) => x.p === p)?.finger, t = (n ? `<fingering>${n}</fingering>` : '') + (f && f.string >= 0 ? `<string>${f.string + 1}</string><fret>${f.fret}</fret>` : ''); return t && `<technical>${t}</technical>`; };
   return it.heads.map((h, i) => {
     const color = h.color ? ` color="${h.color.toUpperCase()}"` : '';
     const ties = (h.tieFrom ? '<tie type="stop"/>' : '') + (h.tieTo ? '<tie type="start"/>' : '');
-    const nots = (h.tieFrom ? '<tied type="stop"/>' : '') + (h.tieTo ? '<tied type="start"/>' : '') + (i === 0 ? extra : '') + where(h.p);
+    const nots = (h.tieFrom ? '<tied type="stop"/>' : '') + (h.tieTo ? '<tied type="start"/>' : '') + (i === 0 ? extra : '') + (i === it.heads.length - 1 ? slid.filter((x) => (x.includes('start') ? it.last : it.first)).join('') : '') + where(h.p) + roll;
     // MusicXML records the sounding pitch; the octave line explains the written one. Transposing instruments are the exception.
     const drum = drums && pieceOf(drums.kit, h.p);
     return `<note${color}>${i ? '<chord/>' : ''}${drum ? unpitched(drum) : `<pitch><step>${h.step}</step>${h.alter ? `<alter>${h.alter}</alter>` : ''}<octave>${h.octave + h.shift - octave}</octave></pitch>`}<duration>${it.ticks}</duration>${ties}${drum ? `<instrument id="${drums!.id}-D${drum.p}"/>` : ''}<voice>${voice}</voice>${type}${h.accidental ? `<accidental>${ACC[h.accidental]}</accidental>` : ''}${mod}${drum ? `<stem>${voice % 4 === 2 ? 'down' : 'up'}</stem>` : ''}${color || drum?.head ? `<notehead${color}>${drum?.head ? SHAPE[drum.head] : 'normal'}</notehead>` : ''}<staff>${staff}</staff>${nots ? `<notations>${nots}</notations>` : ''}${i === 0 && it.first ? words.get(it.ev!.id) ?? '' : ''}</note>`;

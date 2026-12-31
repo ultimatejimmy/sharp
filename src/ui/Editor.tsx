@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { CopyPlus, Delete, Scissors, ArrowLeft, ClipboardPaste, Copy, FileAudio, FileMusic, PanelsTopLeft, Pause, Printer, Play, Plus, Redo2, Settings, Share, SkipBack, SkipForward, EllipsisVertical, Store, TvMinimalPlay, Undo2, ZoomIn, ZoomOut } from 'lucide-preact';
 import { store } from '../store';
 import { type Ghost, type Point, ScoreView } from '../render';
-import { carryLine, lineNotes, moveLine, noteKey, onlyPart, partName, partsOf, placedLines, type Score } from '../model';
+import { carryLine, lineNotes, moveLine, moveTag, noteKey, type Tag, onlyPart, partName, partsOf, placedLines, type Score } from '../model';
 import { infoOf, mentions, printCss, USUAL } from '../running';
 import { toMidi } from '../export/midi';
 import { toMusicXML } from '../export/musicxml';
@@ -47,7 +47,7 @@ export function Editor() {
       if (videoKeys[k] && s.set.watching && s.score?.video) run(videoKeys[k]);
       else if (k === ' ') run(() => s.togglePlay());
       else if (k === 'backspace') run(() => s.backspace());
-      else if (k === 'delete') run(() => (s.heldLine ? s.backspace() : s.erase()));
+      else if (k === 'delete') run(() => (s.holding ? s.backspace() : s.erase()));
       else if (k === 'escape') { s.finishTake(); if (s.sel.size || s.held || s.graceFor || !s.panel) s.select(new Set()); else s.openTab(null); }
       else if (k === 'arrowup') run(() => s.transpose(e.shiftKey ? 12 : 1));
       else if (k === 'arrowdown') run(() => s.transpose(e.shiftKey ? -12 : -1));
@@ -242,7 +242,7 @@ function Page({ printing, only, more }: { printing: boolean; only: number; more:
   const paint = () => {
     if (!view.current || printing) return;
     const play = s.playing && s.playhead !== null;
-    const caret = view.current.overlay({ cursor: play ? s.playhead : s.sel.size || s.heldLine ? null : s.cursor, staves: play ? null : s.reach, sel: s.sel, fresh: s.review?.ids, playhead: play, held: play ? '' : s.held, ghost: pull.current?.ghost });
+    const caret = view.current.overlay({ cursor: play ? s.playhead : s.sel.size || s.holding ? null : s.cursor, staves: play ? null : s.reach, sel: s.sel, fresh: s.review?.ids, playhead: play, held: play ? '' : s.held, ghost: pull.current?.ghost });
     place();
     if (!drag.current && s.cover !== covered.current) {
       if (s.cover > covered.current) setTimeout(uncover, 350); // a second tap must still find its note
@@ -260,24 +260,30 @@ function Page({ printing, only, more }: { printing: boolean; only: number; more:
   useEffect(() => { s.frames.add(paint); return () => { s.frames.delete(paint); }; });
 
   // A line (8va, pedal, slur…) being dragged: the whole of it, or one end. The music itself changes when it is let go.
-  const pull = useRef<{ id: string; end: 'first' | 'last' | ''; over: string; home: Point; dx: number; dy: number; x: number; y: number; spots: { id: string; line: number; x: number; staff: number }[]; next: Score | null; ghost: Ghost | null; timer: number } | null>(null);
+  const pull = useRef<{ id: string; end: 'first' | 'last' | ''; over: string; to: string; home: Point; dx: number; dy: number; x: number; y: number; spots: { id: string; line: number; x: number; staff: number }[]; next: Score | null; ghost: Ghost | null; timer: number } | null>(null);
   const under = (at: Score, id: string) => {
     const l = placedLines(at).find((q) => q.id === id)!, own = ['pedal', 'rit', 'accel'].includes(l.kind);
     return { l, ids: new Set(lineNotes(at, l.kind, l.from.v).filter((q) => q.start >= l.start && q.start < l.end).map((q) => q.id)), staff: own ? placedLines(score).find((q) => q.id === id)!.staff : l.staff };
   };
   const startPull = (e: PointerEvent, id: string, end: 'first' | 'last' | '', x: number, y: number) => {
-    if (s.playing || !placedLines(score).some((l) => l.id === id)) return;
-    const { ids } = under(score, id), at = view.current!.lineStart(id, end, x, y, ids); if (!at) return;
+    const tag = id.includes(':') ? id.split(':') as [Tag, string] : null;
+    if (s.playing || (!tag && !placedLines(score).some((l) => l.id === id))) return;
+    const ids = tag ? new Set([tag[1]]) : under(score, id).ids, at = view.current!.lineStart(id, end, x, y, ids); if (!at) return;
     try { host.current!.setPointerCapture(e.pointerId); } catch { /* already lifted */ }
     host.current!.classList.add('dragging', 'pulling');
-    pull.current = { id, end, over: at.over ?? '', home: view.current!.point(at.x, at.y)!, dx: at.x - x, dy: at.y - y, x: e.clientX, y: e.clientY, spots: view.current!.notePlaces(), next: null, ghost: null, timer: window.setInterval(() => { if (pull.current && creep(pull.current.y)) carry(); }, 30) };
+    pull.current = { id, end, over: at.over ?? '', to: '', home: view.current!.point(at.x, at.y)!, dx: at.x - x, dy: at.y - y, x: e.clientX, y: e.clientY, spots: view.current!.notePlaces(), next: null, ghost: null, timer: window.setInterval(() => { if (pull.current && creep(pull.current.y)) carry(); }, 30) };
     carry();
   };
   const carry = () => {
     const d = pull.current, p = d && view.current!.point(d.x + d.dx, d.y + d.dy); if (!d || !p) return;
+    if (d.id.includes(':')) { // a dynamic or a direction goes from note to note
+      const [kind, from] = d.id.split(':') as [Tag, string], near = d.spots.filter((q) => q.line === p.line && q.staff === p.staff).reduce<typeof d.spots[0] | null>((a, b) => (a && Math.abs(a.x - p.x) <= Math.abs(b.x - p.x) ? a : b), null);
+      if (near && near.id !== d.to) { d.to = near.id; d.next = moveTag(score, kind, from, near.id); d.ghost = { ids: new Set([near.id]), staff: near.staff, name: score.events.find((q) => q.id === from)?.[kind] ?? '' }; }
+      return paint();
+    }
     const l = placedLines(score).find((q) => q.id === d.id)!; let next: Score | null = null;
     if (d.end) {
-      const can = new Map(lineNotes(score, l.kind, l.from.v).map((q) => [q.id, q])), first = d.end === 'first', far = l.kind === 'slur' ? 1 : 0;
+      const can = new Map(lineNotes(score, l.kind, l.from.v).map((q) => [q.id, q])), first = d.end === 'first', far = l.kind === 'slur' || l.kind === 'gliss' ? 1 : 0;
       const spots = d.spots.filter((q) => { const n = can.get(q.id); return n && (first ? n.start <= l.to.start - far : n.start >= l.from.start + far); });
       // Where the end would rest for each note in this row: just before the note, or just before the next one.
       const row = spots.filter((q) => q.line === p.line), rest = (q: typeof spots[0]) => (q.id === (first ? l.from : l.to).id && d.home.line === p.line ? d.home.x : l.kind === 'slur' ? q.x + (first ? -12 : 12) : first ? q.x - 19 : row.find((n) => n.x > q.x + 3)?.x ?? q.x + 30);
@@ -291,12 +297,12 @@ function Page({ printing, only, more }: { printing: boolean; only: number; more:
       const near = d.spots.filter((q) => q.line === p.line && (loose ? ok.has(q.id) : q.staff === p.staff)).reduce<typeof d.spots[0] | null>((a, b) => (a && Math.abs(a.x - p.x) <= Math.abs(b.x - p.x) ? a : b), null);
       next = near && carryLine(score, d.id, d.over, near.id);
     }
-    if (next && next !== d.next) { d.next = next; const u = under(next, d.id); d.ghost = { ids: u.ids, staff: u.staff, name: { slur: '', cresc: 'cresc.', dim: 'dim.', pedal: 'Ped.', rit: 'rit.', accel: 'accel.' }[u.l.kind as string] ?? u.l.kind }; }
+    if (next && next !== d.next) { d.next = next; const u = under(next, d.id); d.ghost = { ids: u.ids, staff: u.staff, name: { slur: '', cresc: 'cresc.', dim: 'dim.', pedal: 'Ped.', rit: 'rit.', accel: 'accel.', gliss: 'gliss.' }[u.l.kind as string] ?? u.l.kind }; }
     paint();
   };
   const stopPull = (keep = false) => {
     const d = pull.current; if (!d) return; clearInterval(d.timer); pull.current = null; host.current?.classList.remove('dragging', 'pulling');
-    if (keep && d.next) s.dropLine(d.next); else paint();
+    if (keep && d.to) s.dropTag(d.to); else if (keep && d.next) s.dropLine(d.next); else paint();
   };
   /** Held near the top or bottom, the page moves along. */
   const creep = (y: number) => {
@@ -308,7 +314,7 @@ function Page({ printing, only, more }: { printing: boolean; only: number; more:
   const press = useRef<{ x: number; y: number; timer: number; long: boolean; t: number; line: ReturnType<ScoreView['lineAt']> } | null>(null), lastTap = useRef(0);
   const down = (e: PointerEvent) => {
     if (e.button || pinch.current) return;
-    const { clientX: x, clientY: y } = e, grip = (e.target as Element).closest('.grip'), hold = s.heldLine && (e.target as Element).closest('.linehold,.grip.end'), at = view.current!.stretch;
+    const { clientX: x, clientY: y } = e, grip = (e.target as Element).closest('.grip'), hold = s.holding && (e.target as Element).closest('.linehold,.grip.end'), at = view.current!.stretch;
     if (hold) return startPull(e, s.held, hold.matches('.first') ? 'first' : hold.matches('.last') ? 'last' : '', x, y);
     // Pulling the ring at one end keeps the other end where it is.
     if (grip && at) { const g = grip.classList.contains('first'); return startDrag(e, g ? at.b : at.a, [at.a.staff, at.b.staff], new Set()); }
@@ -339,8 +345,8 @@ function Page({ printing, only, more }: { printing: boolean; only: number; more:
     clearTimeout(p.timer); press.current = null;
     const from = view.current!.point(p.x, p.y);
     if (p.long || !from || (touch && dy > dx)) return;
-    // Slurs lie so close to the notes that they must be picked up with a tap first.
-    if (p.line && p.line.kind !== 'slur') { s.holdLine(p.line.id); return startPull(e, p.line.id, '', p.x, p.y); }
+    // Slurs and glissandos lie so close to the notes that they must be picked up with a tap first.
+    if (p.line && p.line.kind !== 'slur' && p.line.kind !== 'gliss') { s.holdLine(p.line.id); return startPull(e, p.line.id, '', p.x, p.y); }
     startDrag(e, from, [from.staff, from.staff], s.multi || e.shiftKey || e.ctrlKey || e.metaKey ? s.sel : new Set());
   };
   const startDrag = (e: PointerEvent, from: Point, staves: [number, number], keep: Set<string>) => {

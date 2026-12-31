@@ -97,19 +97,26 @@ export const TimeSelect = ({ value, set }: { value: string; set: (n: string) => 
     {timesFor(value).map((t) => <option key={t}>{t}</option>)}
   </select></label>
 );
-/** Tempo box with a tap-along button. */
-export function TempoField({ value, set }: { value: number; set: (n: number) => void }) {
-  const taps = useRef<number[]>([]);
+/** Tempo box with a tap-along button. late: wait until the tapping is over, so that it is one step to undo.
+ *  beat: the length of a beat in quarter notes. slow: how fast the video plays that is being tapped along to. */
+export function TempoField({ value, set, late, beat = 1, slow = 1 }: { value: number; set: (n: number) => void; late?: boolean; beat?: number; slow?: number }) {
+  const taps = useRef<number[]>([]), wait = useRef<{ n: number; timer: number } | null>(null), [heard, setHeard] = useState<number | null>(null), keep = useRef(set); keep.current = set;
+  const done = () => { const w = wait.current; if (!w) return; clearTimeout(w.timer); wait.current = null; keep.current(w.n); setHeard(null); };
+  useEffect(() => done, []);
   const tap = () => {
     const now = performance.now(), t = taps.current;
     if (t.length && now - t[t.length - 1] > 2500) t.length = 0;
-    t.push(now); if (t.length > 6) t.shift();
-    if (t.length > 2) set(Math.min(300, Math.max(20, Math.round(60000 / ((now - t[0]) / (t.length - 1))))));
+    t.push(now); if (t.length > 9) t.shift();
+    if (t.length < 3) return;
+    const n = Math.min(300, Math.max(20, Math.round((60000 * beat) / ((now - t[0]) / (t.length - 1)) / slow)));
+    if (!late) return set(n);
+    if (wait.current) clearTimeout(wait.current.timer);
+    setHeard(n); wait.current = { n, timer: window.setTimeout(done, 1300) };
   };
   return (
     <div class="field"><label for="tempo">Tempo (♩ per minute)</label><span class="titled">
       <button type="button" class="btn" onClick={tap}>Tap the beat</button>
-      <Typed id="tempo" type="number" inputMode="numeric" min="20" max="300" value={String(value)} save={(x) => { const n = Math.round(+x); if (n >= 20 && n <= 300) set(n); }} />
+      <Typed id="tempo" type="number" inputMode="numeric" min="20" max="300" value={String(heard ?? value)} save={(x) => { const n = Math.round(+x); if (n >= 20 && n <= 300) set(n); }} />
     </span></div>
   );
 }

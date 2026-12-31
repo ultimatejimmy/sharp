@@ -2,7 +2,7 @@
 // shaped, staccatos short, trills shaken, tempo stretched. Playback and MIDI
 // export both use this, so what you hear is what you export.
 import { pieceOf, type Kit } from './drums';
-import { PPQ, at, endOf, findTies, measureLen, measureStarts, noteKey, layout, placedLines, staffOf, type Dyn, type Ev, type Score } from './model';
+import { PPQ, at, endOf, findTies, shakeMate, measureLen, measureStarts, noteKey, layout, placedLines, staffOf, type Dyn, type Ev, type Score } from './model';
 import { keyAlter, spell } from './notate';
 
 export interface Strike { t: number; d: number; p: number; vel: number; staff: number } // t, d in performed ticks
@@ -119,8 +119,11 @@ function neighbour(p: number, dir: 1 | -1, fifths: number): number {
   return p + 2 * dir;
 }
 
+/** How long one stroke of a tremolo lasts: a 32nd note. */
+const QUICK = 60;
 interface Hit { t: number; d: number; p: number; vel: number }
-function strikesFor(e: Ev, p: number, len: number, vel: number, fifths: number, kit?: Kit): Hit[] {
+/** late: how long after the others this note of a rolled chord comes. turn: 0 or 1 for the two halves of a two-note tremolo, which lasts `len` from its first note on. */
+function strikesFor(e: Ev, p: number, len: number, vel: number, fifths: number, kit?: Kit, late = 0, turn?: number): Hit[] {
   const has = (m: string) => e.marks?.includes(m as never);
   if (has('accent')) vel += 18;
   if (has('marcato')) vel += 26;
@@ -132,14 +135,17 @@ function strikesFor(e: Ev, p: number, len: number, vel: number, fifths: number, 
   else if (has('staccatissimo')) d = len * 0.25;
   else if (has('portato')) d = len * 0.75;
   else if (has('marcato')) d = len * 0.85;
-  let t = 0;
+  let t = late;
   const out: Hit[] = [];
+  if (turn !== undefined) { for (let k = turn * QUICK; k < len; k += 2 * QUICK) out.push({ t: k - (turn ? len / 2 : 0), d: QUICK, p, vel }); return out; }
+  const again = has('trem1') ? 240 : has('trem2') ? 120 : has('trem3') ? QUICK : 0;
   const top = p === e.notes[e.notes.length - 1].p;
   if (e.grace?.notes.length && top) {
     const g = e.grace.notes, each = e.grace.slash ? Math.min(45, len / (g.length * 3)) : Math.min(PPQ, len / 2) / g.length;
     g.forEach((x, i) => out.push({ t: i * each, d: each, p: x, vel: Math.round(vel * 0.85) }));
     t = each * g.length;
   }
+  if (again && d - t > again) { for (; t < d - 1; t += again) out.push({ t, d: Math.min(again, d - t), p, vel }); return out; }
   // A trill on a drum is a roll.
   const up = kit ? p : neighbour(p, 1, fifths), down = kit ? p : neighbour(p, -1, fifths);
   const quick = (list: number[], step: number) => { for (const x of list) { out.push({ t, d: step, p: x, vel }); t += step; } };
@@ -152,6 +158,25 @@ function strikesFor(e: Ev, p: number, len: number, vel: number, fifths: number, 
   if (top && has('lowerMordent')) quick([p, down], Math.min(50, (d - t) / 4));
   if (top && has('turn')) quick([up, p, down], Math.min(80, (d - t) / 5));
   out.push({ t, d: Math.max(10, d - t), p, vel });
+  return out;
+}
+
+/** When each note of a rolled chord comes in. Rolled chords that start together on one instrument are one long roll, even across both hands. */
+function rolls(s: Score): Map<string, number> {
+  const out = new Map<string, number>(), at = new Map<string, Ev[]>(), staves = layout(s);
+  for (const e of s.events) if (e.marks?.some((m) => m === 'roll' || m === 'rollDown')) { const k = `${staves[staffOf(e.v)].pi}/${e.start}`; at.set(k, [...(at.get(k) ?? []), e]); }
+  for (const evs of at.values()) {
+    const all = evs.flatMap((e) => e.notes.map((n) => ({ k: noteKey(e.id, n.p), p: n.p }))).sort((a, b) => a.p - b.p); if (evs[0].marks!.includes('rollDown')) all.reverse();
+    const step = Math.min(40, Math.min(...evs.map((e) => e.dur)) / 2 / Math.max(1, all.length - 1));
+    all.forEach((n, i) => out.set(n.k, i * step));
+  }
+  return out;
+}
+const BLACK = new Set([1, 3, 6, 8, 10]);
+/** The notes a finger slides over: white keys, or black ones from black to black. Instruments without keys slide through every note. */
+function slide(from: number, to: number, keys: boolean): number[] {
+  const dir = Math.sign(to - from), black = BLACK.has(from % 12) && BLACK.has(to % 12), out: number[] = [];
+  for (let p = from + dir; p !== to && dir; p += dir) if (!keys || BLACK.has(p % 12) === black) out.push(p);
   return out;
 }
 
@@ -177,15 +202,23 @@ export function perform(s: Score): Performance {
   };
   const strikes: Strike[] = [], staves = layout(s);
   const marksOf = (m: number) => at(s.keys, m).fifths;
+  const late = rolls(s), turns = new Map<string, number>();
+  for (const e of s.events) if (e.marks?.includes('shake')) { const to = shakeMate(s, s.events, e); if (to) { turns.set(e.id, 0); turns.set(to.id, 1); } }
+  const slides = placedLines(s).filter((l) => l.kind === 'gliss' && !staves[l.staff].inst.kit);
   for (const g of segs) for (const e of s.events) {
     if (e.start >= g.to || endOf(e) <= g.from || e.start < g.from) continue;
     let m = 0; while (m < s.measures - 1 && st[m + 1] <= e.start) m++;
     for (const n of e.notes) {
       if (ties.into.has(noteKey(e.id, n.p))) continue;
-      const stop = Math.min(held(e, n.p), g.to), staff = staffOf(e.v);
-      for (const h of strikesFor(e, n.p, stop - e.start, loud(staff, e.start), marksOf(m), staves[staff].inst.kit))
+      const stop = Math.min(held(e, n.p), g.to), staff = staffOf(e.v), turn = turns.get(e.id);
+      for (const h of strikesFor(e, n.p, turn === undefined ? stop - e.start : e.dur * 2, loud(staff, e.start), marksOf(m), staves[staff].inst.kit, late.get(noteKey(e.id, n.p)), turn))
         strikes.push({ t: Math.round(g.at + e.start - g.from + h.t), d: Math.max(1, Math.round(h.d)), p: staves[staff].inst.kit ? pieceOf(staves[staff].inst.kit, h.p).p : h.p, vel: h.vel, staff });
     }
+  }
+  for (const g of segs) for (const l of slides) {
+    const a = l.from, b = l.to; if (a.start < g.from || a.start >= g.to) continue;
+    const over = slide(a.notes[a.notes.length - 1].p, b.notes[b.notes.length - 1].p, /Keyboards|Tuned/.test(staves[l.staff].inst.family) || staves[l.staff].inst.id === 'harp'), step = Math.min(45, (a.dur * 0.7) / Math.max(1, over.length)), end = endOf(a);
+    over.forEach((p, i) => strikes.push({ t: Math.round(g.at + end - g.from - (over.length - i) * step), d: Math.max(10, Math.round(step)), p, vel: Math.round(loud(l.staff, a.start) * 0.85), staff: l.staff }));
   }
   strikes.sort((a, b) => a.t - b.t || a.p - b.p);
 

@@ -10,9 +10,11 @@ import { BY_CODE, recognise } from './glyphs';
 import { solve, type Slot } from './timing';
 import { list, timeFor, type Loose } from './tidy';
 import type { Page, Shape } from './pdf';
+import { boxed, chordsIn, framesOf, lyricsUnder, slanted, wordsOf, type Word } from './words';
+import { fillHolds } from '../lyrics';
 
 interface Glyph { name: string; x0: number; x1: number; y: number; cy: number; s: number; color?: string }
-interface Text { s: string; x0: number; x1: number; y: number; size: number }
+interface Text { s: string; x0: number; x1: number; y: number; size: number; font: string }
 interface HLine { y: number; x0: number; x1: number }
 interface VLine { x: number; y0: number; y1: number; w: number }
 interface Beam { x0: number; x1: number; ya: number; yb: number }
@@ -22,7 +24,7 @@ interface Arc { lx: number; ly: number; rx: number; ry: number; dip: number }
 interface Staff { top: number; x0: number; x1: number; gap: number }
 interface Bar { x0: number; x1: number; lines: VLine[] }
 interface Head { g: Glyph; dia: number; acc: number | null; tie: boolean; from?: Head; chord: Chord; alter: number }
-interface Chord extends Slot { heads: Head[]; staff: number; x0: number; x1: number; top: number; bottom: number; up: boolean | null; marks: Set<string>; id: string; sys: number; m: number; at: number; grace: { heads: Head[]; slash: boolean }[]; beams: Beam[]; shift: number }
+interface Chord extends Slot { heads: Head[]; staff: number; x0: number; x1: number; top: number; bottom: number; up: boolean | null; marks: Set<string>; fingers?: number[]; words?: string[]; id: string; sys: number; m: number; at: number; grace: { heads: Head[]; slash: boolean }[]; beams: Beam[]; shift: number }
 interface Sys { staves: Staff[]; bars: Bar[]; heads: Head[]; chords: Chord[]; page: number; first: number; arcs: Arc[]; measures: { m: number; x0: number; x1: number; map: [number, number][]; len: number }[] }
 
 /** Diatonic step numbers count white keys from C0. */
@@ -42,7 +44,7 @@ export class NotVector extends Error {}
 /** Join characters into words and lines of text. */
 function readText(page: Page, sp: number): { texts: Text[]; glyphs: Glyph[] } {
   const texts: Text[] = [], glyphs: Glyph[] = [];
-  let run: (Text & { font: string }) | null = null;
+  let run: Text | null = null;
   for (const c of page.chars) {
     const n = c.c.charCodeAt(0);
     if (n >= 0xe000 && n < 0xf800) {
@@ -51,11 +53,11 @@ function readText(page: Page, sp: number): { texts: Text[]; glyphs: Glyph[] } {
       continue;
     }
     const t = c.c.replace(/[\s\u00a0]/g, ' ').replace('\ufffd', '');
-    if (run && run.font === c.font && Math.abs(run.size - c.size) < 0.1 && Math.abs(run.y - c.y) < c.size * 0.1 && c.x > run.x1 - c.size * 0.5 && c.x < run.x1 + c.size * 0.9) {
+    if (run && run.font === c.font && Math.abs(run.size - c.size) < 0.1 && Math.abs(run.y - c.y) < c.size * 0.1 && c.x > run.x1 - c.size * 0.5 && c.x < run.x1 + c.size * (slanted(c.font) ? 0.6 : 0.9)) {
       run.s += (c.x > run.x1 + c.size * 0.2 && !run.s.endsWith(' ') && t !== ' ' ? ' ' : '') + t; run.x1 = Math.max(run.x1, c.x + c.w);
     } else { run = { s: t, x0: c.x, x1: c.x + c.w, y: c.y, size: c.size, font: c.font }; texts.push(run); }
   }
-  for (const t of texts) t.s = t.s.trim();
+  for (const t of texts) t.s = t.s.normalize('NFKC').trim();
   return { texts: texts.filter((t) => t.s), glyphs };
 }
 
@@ -93,7 +95,8 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
   /** The instruments, as rows of the page and the name printed beside them; and which clefs carry a little 8. */
   let groups0: { rows: number[]; name: string }[] = [];
   const eighth = new Map<number, number>();
-  const dyns: (Mark0 & { dyn: Dyn })[] = [], spans: (Span0 & { row: number })[] = [], aTempos: Mark0[] = [], slurs: { a: string; b: string }[] = [];
+  const dyns: (Mark0 & { dyn: Dyn })[] = [], spans: (Span0 & { row: number })[] = [], aTempos: Mark0[] = [], slurs: { a: string; b: string; kind?: LineKind }[] = [];
+  const symbols: { t: number; name: string; m: number; start: boolean }[] = [], says: (Mark0 & { text: string })[] = [], sung = new Set<string>();
   const open = new Map<string, Span0 & { row: number }>(), looseSlur = new Map<number, Chord>();
   /** Which of Sharp's staves a staff on the page becomes. */
   const hand = (row: number): number => Math.max(0, uses!.indexOf(row));
@@ -104,16 +107,25 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
     const found = findStaves(page.shapes); if (!found.staves.length) return;
     sp = found.sp;
     const { texts, glyphs } = readText(page, sp), hs: HLine[] = [], vs: VLine[] = [], beams: Beam[] = [], slants: Slant[] = [], arcs: Arc[] = [], braces: { y0: number; y1: number; x: number }[] = [], unknown: { x: number; y: number }[] = [];
+    const words = wordsOf(page.chars), frames = framesOf(page.shapes, sp), eaten = new Set<Word>(), waves: { x0: number; x1: number; y0: number; y1: number; down: boolean }[] = [];
     const isStaff = (y: number, x0: number, x1: number) => found.staves.some((s) => { const k = (y - s.top) / s.gap; return k > -0.1 && k < 4.1 && Math.abs(k - Math.round(k)) < 0.06 && x0 >= s.x0 - 2 && x1 <= s.x1 + 2 && x1 - x0 > sp * 2.6; });
     for (const s of page.shapes) {
       const w = s.x1 - s.x0, h = s.y1 - s.y0;
+      // The wavy line of a rolled chord, drawn in one go.
+      if (s.curves > 3 && w < sp * 1.3 && h > sp * 1.6 && !s.fill) { waves.push({ x0: s.x0, x1: s.x1, y0: s.y0, y1: s.y1, down: false }); continue; }
       if (s.fill) {
         const r = recognise((s.x0 - s.ox) / sp, (s.oy - s.y1) / sp, (s.x1 - s.ox) / sp, (s.oy - s.y0) / sp, s.area / sp / sp, s.curves > 0);
         if (r) { glyphs.push({ name: r.name, x0: s.x0, x1: s.x1, y: s.oy, cy: (s.y0 + s.y1) / 2, s: r.scale, color: s.color }); continue; }
       }
+      if (s.fill && s.subs === 1 && w < sp * 1.3 && h > sp * 3 && s.curves > (h / sp) * 4) { waves.push({ x0: s.x0, x1: s.x1, y0: s.y0, y1: s.y1, down: false }); continue; }
       if (s.fill && s.curves && s.subs === 1 && w > sp * 0.25 && w < sp * 0.65 && Math.abs(w - h) < w * 0.1 && Math.abs(s.area / (w * h) - 0.785) < 0.05) { glyphs.push({ name: 'dot', x0: s.x0, x1: s.x1, y: (s.y0 + s.y1) / 2, cy: (s.y0 + s.y1) / 2, s: 1, color: s.color }); continue; }
       if (h < Math.max(0.3, 0.3 * (s.fill ? sp : 0)) && w > sp * 0.5) { if (!isStaff((s.y0 + s.y1) / 2, s.x0, s.x1)) hs.push({ y: (s.y0 + s.y1) / 2, x0: s.x0, x1: s.x1 }); continue; }
       if (w < (s.fill ? 0.8 : 0.1) * sp && h > sp * 1.2 && !s.curves) { vs.push({ x: (s.x0 + s.x1) / 2, y0: s.y0, y1: s.y1, w: s.fill ? w : s.w }); continue; }
+      // Two or three strokes of a tremolo in one shape.
+      if (s.fill && !s.curves && (s.subs === 2 || s.subs === 3) && s.pts.length === s.subs * 10 && w > sp * 0.7) {
+        const parts = Array.from({ length: s.subs }, (_, i) => { const q = s.pts.slice(i * 10, i * 10 + 10), a = Math.min(...q.filter((_, k) => k % 2 === 0)), b = Math.max(...q.filter((_, k) => k % 2 === 0)), at = (x: number) => { const ys = q.filter((_, k) => k % 2 && Math.abs(q[k - 1] - x) < sp * 0.2); return [Math.min(...ys), Math.max(...ys)]; }; return { a, b, l: at(a), r: at(b) }; });
+        if (parts.every((q) => q.b - q.a > sp * 0.7 && [q.l, q.r].every(([y0, y1]) => y1 - y0 > sp * 0.2 && y1 - y0 < sp * 0.9))) { for (const q of parts) beams.push({ x0: q.a, x1: q.b, ya: (q.l[0] + q.l[1]) / 2, yb: (q.r[0] + q.r[1]) / 2 }); continue; }
+      }
       if (s.fill && !s.curves && w > sp * 0.7 && h < sp * 12) {
         const side = (x: number) => { const ys: number[] = []; for (let i = 0; i < s.pts.length; i += 2) if (Math.abs(s.pts[i] - x) < sp * 0.2) ys.push(s.pts[i + 1]); return [Math.min(...ys), Math.max(...ys)]; };
         const a = side(s.x0), b = side(s.x1);
@@ -130,11 +142,25 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
     }
     for (const g of glyphs) if (g.name === '?e000') braces.push({ y0: g.y - 4 * sp * g.s, y1: g.y, x: g.x0 });
 
+    // ...or as one little wave above another.
+    for (const g of glyphs.filter((q) => /^\?eaa[9a]$/.test(q.name)).sort((a, b) => a.x0 - b.x0 || a.y - b.y)) { const x = g.x0, q = waves.at(-1); if (q && Math.abs(q.x0 - x) < sp * 0.3 && g.y - q.y1 < sp * 1.6) q.y1 = g.y; else waves.push({ x0: x, x1: x + sp * 0.5, y0: g.y - sp * 0.5, y1: g.y + sp * 0.5, down: g.name === '?eaaa' }); }
+    for (const w of waves) for (const u of [...unknown]) if (Math.abs(u.x - (w.x0 + w.x1) / 2) < sp * 0.6 && u.y > w.y0 - sp * 1.5 && u.y < w.y1 + sp * 1.5) { if (u.y > (w.y0 + w.y1) / 2) w.down = true; unknown.splice(unknown.indexOf(u), 1); }
+    // Short strokes across a stem, or over a note without one, say that it repeats. A real beam starts at its stem.
+    const strokes: { x: number; y: number }[] = [];
+    for (const q of [...beams]) if (q.x1 - q.x0 < sp * 1.8) { const x = (q.x0 + q.x1) / 2, y = (q.ya + q.yb) / 2; if (vs.some((v) => Math.abs(v.x - x) < sp * 0.3 && y > v.y0 - sp * 0.3 && y < v.y1 + sp * 0.3) || glyphs.some((g) => g.name.endsWith('Whole') && Math.abs((g.x0 + g.x1) / 2 - x) < sp * 0.4 && Math.abs(g.y - y) < sp * 5)) { strokes.push({ x, y }); beams.splice(beams.indexOf(q), 1); } }
+
+    // Small digits centered on notes, a 1 among them, are fingers rather than tuplets.
+    const byLook = new Map<string, Word[]>(), overNote = (w: Word) => glyphs.some((g) => g.name.startsWith('head') && Math.abs((g.x0 + g.x1 - w.x0 - w.x1) / 2) < sp * 0.55 && Math.abs(g.y - w.y) < sp * 12);
+    // Numbers among the lines of a guitar tab are frets.
+    const lined = words.filter((w) => { if (!/^\d+$/.test(w.s)) return false; const y = w.y - w.size * 0.35, ys = hs.filter((h) => h.x1 - h.x0 > sp * 2.5 && h.x0 < w.x1 + sp * 6 && h.x1 > w.x0 - sp * 6 && Math.abs(h.y - y) < sp * 9).map((h) => h.y).sort((a, b) => a - b); return ys.filter((q, i) => !i || q - ys[i - 1] > sp * 0.5).length > 3 && y > ys[0] - sp * 0.4 && y < ys[ys.length - 1] + sp * 0.4; }), fret = (t: Text) => lined.some((w) => Math.abs(w.y - t.y) < 0.5 && w.x0 < t.x1 && w.x1 > t.x0);
+    for (const w of words) if (!lined.includes(w) && /^[1-5]$/.test(w.s) && !slanted(w.font) && w.size < sp * 2.4) { const k = `${w.font}/${Math.round(w.size * 2)}`; byLook.set(k, [...(byLook.get(k) ?? []), w]); }
+    const digits = [...byLook.values()].filter((l) => l.some((w) => w.s === '1' && overNote(w)) && new Set(l.map((w) => w.s)).size > 1 && l.filter(overNote).length >= l.length * 0.7).flat(), finger = (t: Text) => digits.some((w) => Math.abs(w.y - t.y) < 0.5 && Math.abs(w.x0 - t.x0) < 0.5);
+
     // Staves joined by a long vertical line are played together.
     const stafs = found.staves, sys: Staff[][] = [];
     for (const s of stafs) {
       const last = sys.at(-1);
-      if (last && vs.some((v) => v.y0 < last.at(-1)!.top + s.gap * 4.3 && v.y1 > s.top - s.gap * 0.3 && Math.abs(v.y1 - v.y0) > s.gap * 8 && v.x >= s.x0 - s.gap && v.x <= s.x1 + s.gap && v.y0 <= last[0].top + s.gap * 4 && [...last, s].some((q) => Math.abs(v.y0 - q.top) < s.gap * 0.4))) last.push(s); else sys.push([s]);
+      if (last && vs.some((v) => v.y0 < last.at(-1)!.top + s.gap * 4.3 && v.y1 > s.top - s.gap * 0.3 && Math.abs(v.y1 - v.y0) > s.gap * 8 && v.x >= s.x0 - s.gap && v.x <= s.x1 + s.gap && (v.y0 <= last[0].top + s.gap * 4 || (Math.abs(v.x - s.x0) < s.gap * 0.4 && v.y1 < s.top + s.gap * 4.4)) && [...last, s].some((q) => Math.abs(v.y0 - q.top) < s.gap * 0.4))) last.push(s); else sys.push([s]);
     }
     if (!title && !systems.length) {
       const above = texts.filter((t) => t.y < stafs[0].top && !/^\d+$/.test(t.s) && !/free version of flat|musescore\.com|copyright/i.test(t.s));
@@ -228,7 +254,8 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
       const spans1 = (q: VLine[]) => { let y = top; for (const v of q.filter((v) => onEnd(v.y0) && onEnd(v.y1)).sort((a, b) => a.y0 - b.y0)) if (v.y0 < y + sp * 0.3) y = Math.max(y, v.y1); return y > foot - sp * 0.4; };
       const full = groups.filter((q) => (staves.length > 1 && spans1(q)) ||
         // ...or stop and start again at each staff. Stems can line up like that, but they touch notes.
-        staves.every((s) => q.some((v) => Math.abs(v.y0 - s.top) < sp * 0.2 && Math.abs(v.y1 - s.top - 4 * sp) < sp * 0.2 && !touches(v))));
+        // A line may also join only the staves of one instrument.
+        staves.every((s) => q.some((v) => onEnd(v.y0) && onEnd(v.y1) && v.y0 < s.top + sp * 0.2 && v.y1 > s.top + 3.8 * sp && (v.y1 - v.y0 > sp * 5 || (Math.abs(v.y0 - s.top) < sp * 0.2 && Math.abs(v.y1 - s.top - 4 * sp) < sp * 0.2 && !touches(v))))));
       const barLines = new Set(full.flat());
       for (const q of full) { const v = { ...q[0], w: Math.max(...q.map((z) => z.w)) }, b = S.bars.at(-1); if (b && v.x - b.x1 < sp * 1.3) { b.lines.push(v); b.x1 = v.x; } else S.bars.push({ x0: v.x, x1: v.x, lines: [v] }); }
 
@@ -266,6 +293,26 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
       for (const g of gs) if (g.name.startsWith('rest')) {
         const c = blank([], nearStaff(g.cy)); Object.assign(c, { x: g.x0, x0: g.x0, x1: g.x1, top: g.cy - sp, bottom: g.cy + sp, y: g.cy, dur: +g.name.slice(4), rest: true }); chords.push(c);
       }
+      const center = (c: Chord) => (c.x0 + c.x1) / 2, across = (c: Chord) => (c.up === null ? [center(c)] : [c.up ? c.x1 : c.x0, center(c)]);
+      // Strokes between two notes that are both drawn too long: the two take turns.
+      const loose = beams.filter((q) => { const y = (q.ya + q.yb) / 2; return y > top - sp * 9 && y < foot + sp * 9 && sysOf(q, (q.x0 + q.x1) / 2, y) === si; }).sort((a, b) => a.ya - b.ya), seen = new Set<Beam>();
+      for (const q of loose) {
+        if (seen.has(q)) continue;
+        const pile = loose.filter((z) => Math.abs(z.x0 - q.x0) < sp * 0.4 && Math.abs(z.x1 - q.x1) < sp * 0.4 && Math.abs(z.ya - q.ya) < sp * 4); for (const z of pile) seen.add(z);
+        const y = (q.ya + q.yb) / 2, close = chords.filter((c) => c.heads.length && c.top - sp * 3 < y && c.bottom + sp * 3 > y);
+        const a = close.filter((c) => center(c) < q.x0 + sp * 0.3 && q.x0 - c.x1 < sp * 6).sort((p, z) => z.x - p.x)[0], b = close.filter((c) => center(c) > q.x1 - sp * 0.3 && c.x0 - q.x1 < sp * 6 && c.staff === a?.staff).sort((p, z) => p.x - z.x)[0]; if (!a || !b) continue;
+        const kind = (c: Chord) => c.heads[0].g.name, open2 = !kind(a).endsWith('Black'), tied2 = pile.some((z) => a.beams.includes(z) || b.beams.includes(z));
+        if (pile.length < 2 || kind(a) !== kind(b) || a.dur !== b.dur || (!open2 && (tied2 || a.dur !== 480 || a.beams.length || b.beams.length))) continue;
+        a.marks.add('shake'); for (const c of [a, b]) { c.beams = c.beams.filter((z) => !pile.includes(z)); c.dur /= 2; }
+      }
+      for (const c of chords) if (!c.rest) {
+        const n = strokes.filter((q) => across(c).some((x) => Math.abs(x - q.x) < sp * 0.4) && q.y > c.top - sp * 4.5 && q.y < c.bottom + sp * 4.5).length, g = gs.find((q) => q.name.startsWith('trem') && across(c).some((x) => Math.abs(x - (q.x0 + q.x1) / 2) < sp * 0.5) && q.cy > c.top - sp * 4.5 && q.cy < c.bottom + sp * 4.5);
+        if (n || g) c.marks.add('trem' + (g ? g.name[4] : Math.min(3, n)));
+      }
+      for (const w of waves) for (const staff of staves.keys()) {
+        const to = chords.filter((c) => c.staff === staff && !c.rest && c.x0 > w.x1 - sp * 0.4 && c.x0 - w.x1 < sp * 3.2 && Math.min(...c.heads.map((q) => q.g.y)) < w.y1 && Math.max(...c.heads.map((q) => q.g.y)) > w.y0).sort((p, z) => p.x0 - z.x0);
+        for (const c of to) if (c.x0 - to[0].x0 < sp) c.marks.add(w.down ? 'rollDown' : 'roll');
+      }
       S.chords = chords; S.heads = chords.flatMap((c) => c.heads);
 
       // Dots after notes make them longer; dots beside a bar line mean repeat.
@@ -301,7 +348,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
 
       // Tuplet numbers, whether drawn or typed, sit over a beam or inside a bracket.
       const nums = [...gs.filter((g) => g.name.startsWith('tuplet')).map((g) => ({ n: +g.name[6], x: (g.x0 + g.x1) / 2, y: g.cy })),
-        ...mine(texts).filter((t) => /^[2-9]$/.test(t.s) && t.x0 > x0 + sp * 6 && t.size < sp * 3.4).map((t) => ({ n: +t.s, x: (t.x0 + t.x1) / 2, y: t.y - t.size * 0.35 }))];
+        ...mine(texts).filter((t) => /^[2-9]$/.test(t.s) && !finger(t) && !fret(t) && t.x0 > x0 + sp * 6 && t.size < sp * 3.4).map((t) => ({ n: +t.s, x: (t.x0 + t.x1) / 2, y: t.y - t.size * 0.35 }))];
       const NORMAL: Record<number, number> = { 2: 3, 3: 2, 4: 3, 5: 4, 6: 4, 7: 4, 9: 8 };
       const UNITS = new Set([15, 30, 60, 120, 240, 480, 960]);
       for (const n of nums) {
@@ -436,14 +483,15 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
         if (rb?.close) sign('repeatEnd'); else if (rb && !(rb as { open?: boolean }).open && rb.lines.length > 1) sign(rb.lines.some((v) => v.w > sp * 0.24) ? 'final' : 'double');
         for (const u of unknown) if (inside(u.x) && sysOf(u, u.x, u.y) === si && u.y > top - sp * 6 && u.y < foot + sp * 6) strange.add(m);
         // Nothing on the page may go missing without a word.
-        for (const a of here) if (!mineTo.has(a) && a.x0 > before) strange.add(m);
+        for (const a of here) if (!mineTo.has(a) && a.x0 > before && !words.some((w) => Math.abs(a.x0 - w.x1) < sp && Math.abs(a.y - w.y) < sp * 2)) strange.add(m);
         for (const g of orphans) if (inside(g.x0)) strange.add(m);
-        for (const g of gs) if (/^\?/.test(g.name) && g.name !== '?e000' && inside(g.x0)) strange.add(m);
+        for (const g of gs) if (/^\?/.test(g.name) && g.name !== '?e000' && !/^\?eaa/.test(g.name) && inside(g.x0)) strange.add(m);
         for (const n of [{ name: 'segno' }, { name: 'coda' }] as const) if (gs.some((g) => g.name === n.name && inside(g.x0 + sp))) sign(n.name);
         base += len; m++;
       });
       if (!S.measures.length) return;
 
+      const tempoAt = (x: number) => (S.measures.findLast((q) => q.x0 - sp * 2.5 <= x) ?? S.measures[0]).m;
       // ------------------------------------ things hung on notes and moments ---
       const cx = (c: Chord) => (c.rest || !c.heads.length ? (c.x0 + c.x1) / 2 : c.x + width / 2);
       for (const g of gs) {
@@ -469,9 +517,55 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
       };
       const ok = (s: number) => uses!.includes(s);
 
-      const loud = glyphs.filter((g) => g.name.startsWith('dyn:') && under(g.cy, gs.includes(g))).sort((a, b) => a.x0 - b.x0), words: { s: string; x: number; y: number; end: number }[] = [];
-      for (const g of loud) { const w = words.at(-1), s = g.name.slice(4); if (w && Math.abs(w.y - g.y) < sp * 0.3 && g.x0 - w.end < sp * 0.6) { w.s += s; w.end = g.x1; } else words.push({ s, x: g.x0, y: g.y, end: g.x1 }); }
-      for (const w of words) { const s = above(w.y), dyn = DYNS.includes(w.s as Dyn) ? (w.s as Dyn) : LOUD[w.s]; if (dyn && ok(s)) dyns.push({ t: spot(Math.min(w.x + sp, (w.x + w.end) / 2)).t, staff: hand(s), dyn }); }
+      // ------------------------------------------------------------ words ---
+      const high = (y: number) => y < staves[0].top - sp * 0.3 && y > staves[0].top - sp * 20 && (si === 0 || y > sys[si - 1].at(-1)!.top + 4 * sp);
+      const ours = words.filter((w) => w.x1 > x0 - sp && w.x0 < x1 + sp * 2 && (sysOf(w, (w.x0 + w.x1) / 2, w.y) === si || high(w.y)));
+      staves.forEach((s, i) => {
+        const end = i + 1 < staves.length ? staves[i + 1].top : si + 1 < sys.length ? sys[si + 1][0].top : s.top + 18 * sp, low = words.filter((w) => w.y > s.top + 4.6 * sp && w.y < end && w.x1 > x0 && !eaten.has(w));
+        const under1 = chords.filter((c) => c.staff === i).map((c) => ({ x0: c.x0, cx: (c.x0 + c.x1) / 2, staff: i, rest: c.rest, up: c.up, c })), had = lyricsUnder(low, [...hs, ...slants.filter((q) => Math.abs(q.y1 - q.y0) < 0.3).map((q) => ({ y: q.y0, x0: q.x0, x1: q.x1 }))], under1, sp, sung);
+        for (const w of had) eaten.add(w); for (const u of under1 as (typeof under1[0] & { words?: string[] })[]) if (u.words) u.c.words = u.words;
+      });
+      // Boxed words name a section. A bare number is an ending.
+      for (const f of frames) {
+        const l = boxed(f, words).filter((w) => !eaten.has(w)); if (!l.length || l[0].y > top || l[0].y < top - sp * 28 || (si > 0 && l[0].y < sys[si - 1].at(-1)!.top + 4 * sp) || f.x0 < x0 - sp * 3) continue;
+        const name = l.sort((a, b) => a.y - b.y || a.x0 - b.x0).map((w) => w.s).join(' ').slice(0, 40), q = S.measures.reduce((a, b) => (Math.abs((b === S.measures[0] ? x0 : b.x0) - f.x0) < Math.abs((a === S.measures[0] ? x0 : a.x0) - f.x0) ? b : a)).m; if (/=/.test(name) || !/\p{L}/u.test(name)) continue; for (const w of l) eaten.add(w);
+        if (!signs.some((z) => z.m === q && z.kind === 'section')) signs.push({ m: q, kind: 'section', name });
+      }
+      /** The moment above some point: where a note starts, or the beat it is nearest to in between. */
+      const beatAt = (x: number) => {
+        const me = S.measures.findLast((q) => q.x0 - sp * 1.5 <= x) ?? S.measures[0], from = base0(me), l = [...me.map, [me.x1, from + me.len] as [number, number]], j = l.findIndex((q) => q[0] > x - sp * 1.6);
+        if (j < 0) return from; if (j === 0 || (l[j][0] - x < sp * 1.6 && j < l.length - 1)) return l[j][1];
+        const [a, b] = [l[j - 1], l[j]], unit = time.den === 8 && time.num % 3 === 0 ? 720 : 1920 / time.den; return Math.min(from + me.len - 1, Math.max(a[1], from + Math.round((a[1] + ((x - a[0]) / Math.max(1, b[0] - a[0])) * (b[1] - a[1]) - from) / unit) * unit));
+      };
+      for (const c of chordsIn(ours.filter((w) => high(w.y) && !eaten.has(w) && w.size > sp * 1.4 && w.x0 > x0 - sp), glyphs.filter((g) => ALTER[g.name] !== undefined && high(g.y)))) {
+        for (const w of c.used) eaten.add(w); const t = beatAt(c.x0 + sp * 0.3), me = S.measures.findLast((q) => q.x0 - sp * 1.5 <= c.x0) ?? S.measures[0];
+        if (!symbols.some((q) => q.t === t)) symbols.push({ t, name: c.name, m: me.m, start: t === base0(me) });
+      }
+      const gone = (t: Text) => [...eaten].some((w) => Math.abs(w.y - t.y) < 1 && w.x0 < t.x1 && w.x1 > t.x0);
+      // Fingers: small digits stacked over or under a note.
+      const mineD = ours.filter((w) => digits.includes(w) && !eaten.has(w));
+      const piles = new Map<Chord, [Word[], Word[]]>();
+      for (const w of mineD) {
+        const x = (w.x0 + w.x1) / 2, gap = (c: Chord) => (w.y < c.top + sp * 0.5 ? c.top - w.y : w.y - w.size * 0.7 > c.bottom - sp * 0.5 ? w.y - w.size * 0.7 - c.bottom : Infinity);
+        // Between two staves, the nearest note has it.
+        const c = chords.filter((q) => !q.rest && q.heads.length && Math.abs(x - center(q)) < sp * 0.9 && gap(q) < sp * 9).sort((p, q) => gap(p) - gap(q))[0]; if (!c) continue;
+        const p = piles.get(c) ?? [[], []]; p[w.y < c.top + sp * 0.5 ? 0 : 1].push(w); piles.set(c, p);
+      }
+      for (const [c, both] of piles) both.forEach((l, below) => {
+        if (!l.length || l.length > c.heads.length) return; for (const w of l) eaten.add(w); l.sort((p, q) => p.y - q.y);
+        const hd = [...c.heads].sort((p, q) => p.g.y - q.g.y), from = below ? hd.length - l.length : 0; c.fingers ??= []; l.forEach((w, i) => { c.fingers![c.heads.indexOf(hd[from + i])] = +w.s; });
+      });
+      // A line from one note to the next, straight or wavy, is a glissando.
+      const wiggles: Slant[] = [];
+      for (const g of gs.filter((q) => /^\?eaa[0-8b-f]$/.test(q.name)).sort((a, b) => a.x0 - b.x0)) { const q = wiggles.at(-1); if (q && g.x0 - q.x1 < sp * 1.5 && Math.abs(g.y - q.y1) < sp * 1.5) { q.x1 = g.x1; q.y1 = g.y; } else wiggles.push({ x0: g.x0, y0: g.y, x1: g.x1, y1: g.y }); }
+      for (const q of [...slants, ...wiggles]) if (q.x1 - q.x0 > sp) {
+        const end = (x: number, y: number, right: boolean) => chords.filter((c) => !c.rest && c.heads.some((h) => Math.abs(h.g.y - y) < sp * 0.9) && (right ? c.x0 - x > -sp * 0.4 && c.x0 - x < sp * 2.2 : x - c.x1 > -sp * 0.4 && x - c.x1 < sp * 1.4)).sort((a, b) => Math.abs(center(a) - x) - Math.abs(center(b) - x))[0], a = end(q.x0, q.y0, false), b = end(q.x1, q.y1, true);
+        if (a && b && a.staff === b.staff && b.at > a.at && !chords.some((c) => c.staff === a.staff && !c.rest && c.up === a.up && c.at > a.at && c.at < b.at)) slurs.push({ a: a.id, b: b.id, kind: 'gliss' });
+      }
+
+      const loud = glyphs.filter((g) => g.name.startsWith('dyn:') && under(g.cy, gs.includes(g))).sort((a, b) => a.x0 - b.x0), levels: { s: string; x: number; y: number; end: number }[] = [];
+      for (const g of loud) { const w = levels.at(-1), s = g.name.slice(4); if (w && Math.abs(w.y - g.y) < sp * 0.3 && g.x0 - w.end < sp * 0.6) { w.s += s; w.end = g.x1; } else levels.push({ s, x: g.x0, y: g.y, end: g.x1 }); }
+      for (const w of levels) { const s = above(w.y), dyn = DYNS.includes(w.s as Dyn) ? (w.s as Dyn) : LOUD[w.s]; if (dyn && ok(s)) dyns.push({ t: spot(Math.min(w.x + sp, (w.x + w.end) / 2)).t, staff: hand(s), dyn }); }
 
       // Hairpins: two slanting lines that meet, or two halves of one across a line break.
       const wedges = slants.filter((l) => l.x1 - l.x0 > sp * 1.8 && Math.abs(l.y1 - l.y0) < (l.x1 - l.x0) * 0.35 && under((l.y0 + l.y1) / 2, sysOf(l, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2) === si)), paired = new Set<Slant>();
@@ -506,8 +600,8 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
         if (prev && prev.kind === kind) { prev.end = after(end); if (end > x1 - sp * 2) open.set('oct' + s, prev); }
         else if (ok(s)) { const q = { kind, t: onward(o.x0), end: after(end), staff: hand(s), row }; spans.push(q); if (end > x1 - sp * 2) open.set('oct' + s, q); }
       }
-      const tempoAt = (x: number) => (S.measures.findLast((q) => q.x0 - sp * 2.5 <= x) ?? S.measures[0]).m;
       for (const t of mine(texts)) {
+        if (gone(t)) continue;
         const low = t.s.toLowerCase(), eq = /=\s*(?:c\.?\s*)?(\d+(?:\.\d+)?)/.exec(t.s);
         if (eq) {
           const unit = gs.filter((g) => g.name.startsWith('met') && Math.abs(g.y - t.y) < sp * 2 && t.x0 - g.x1 < sp * 4 && g.x0 < t.x1).sort((a, b) => b.x0 - a.x0)[0];
@@ -526,6 +620,7 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
           const line = hs.filter((h) => h.y < t.y && t.y - h.y < sp * 3.5 && h.x0 < t.x0 + sp && t.x0 - h.x0 < sp * 3 && h.x1 > t.x1 + sp).sort((a, b) => b.y - a.y)[0];
           if (line) { const a = spot(line.x0 + sp).me.m, b = (S.measures.findLast((q) => q.x0 < line.x1 - sp * 2) ?? S.measures[0]).m; signs.push({ m: a, kind: 'ending', n: parseInt(t.s, 10), to: Math.max(a, b) }); }
         }
+        else if (/\p{L}{2}/u.test(t.s) && slanted(t.font) && t.size < sp * 4 && t.size > sp * 1.2 && t.y > staves[0].top - sp * 12 && t.y < foot + sp * 9 && !/^gliss/.test(low)) { const s = nearStaff(t.y); if (ok(s)) says.push({ t: onward(t.x0 + sp * 0.6), staff: hand(s), any: true, text: t.s }); }
       }
     }
   });
@@ -582,15 +677,19 @@ export function fromPages(pages: Page[], name = '', few = false): Imported {
     for (const c of here) {
       const grace: number[] = []; let slash = false;
       for (const g of c.grace) { slash ||= g.slash; for (const h of g.heads.sort((a, b) => a.g.x0 - b.g.x0)) grace.push(pitch(h, c).p); }
-      const row = uses.indexOf(c.staff), ns = c.heads.map((h) => { const { p, step, drum } = pitch(h, c) as { p: number; step: string; drum?: boolean }, color = h.g.color; return { ...(drum ? { p } : written(p, step, f)), ...(h.tie ? { tie: true } : {}), ...(color && /^#[0-9a-f]{6}$/.test(color) && parseInt(color.slice(1, 3), 16) + parseInt(color.slice(3, 5), 16) + parseInt(color.slice(5), 16) > 90 ? { color } : {}) }; }).filter((n, i, l) => n.p >= 0 && n.p < 128 && l.findIndex((q) => q.p === n.p) === i).sort((a, b) => a.p - b.p);
+      const row = uses.indexOf(c.staff), ns = c.heads.map((h) => { const { p, step, drum } = pitch(h, c) as { p: number; step: string; drum?: boolean }, color = h.g.color; return { ...(drum ? { p } : written(p, step, f)), ...(!drum && c.fingers?.[c.heads.indexOf(h)] ? { finger: c.fingers[c.heads.indexOf(h)] } : {}), ...(h.tie ? { tie: true } : {}), ...(color && /^#[0-9a-f]{6}$/.test(color) && parseInt(color.slice(1, 3), 16) + parseInt(color.slice(3, 5), 16) + parseInt(color.slice(5), 16) > 90 ? { color } : {}) }; }).filter((n, i, l) => n.p >= 0 && n.p < 128 && l.findIndex((q) => q.p === n.p) === i).sort((a, b) => a.p - b.p);
       if (row < 0) { away += ns.length; continue; }
       if (c.voice < 0 || !ns.length) continue;
       const start = c.at, dur = Math.round(c.t + c.dur) - Math.round(c.t);
-      raws.push({ id: c.id, staff: row, rank: c.voice, start, dur, notes: ns, ...(c.tuplet === 2 || c.tuplet === 4 ? { duplet: true } : {}), ...(marksOf(c.marks)), ...(grace.length ? { grace: { notes: grace.slice(0, 8), slash } } : {}) });
+      raws.push({ id: c.id, staff: row, rank: c.voice, start, dur, notes: ns, ...(c.tuplet === 2 || c.tuplet === 4 ? { duplet: true } : {}), ...(c.words ? { lyrics: c.words } : {}), ...(marksOf(c.marks)), ...(grace.length ? { grace: { notes: grace.slice(0, 8), slash } } : {}) });
     }
   }
-  const { score, lost, odd: near } = assemble({ title: title || name || 'Untitled', composer, head, measures: m, parts, times, keys, tempos, signs: signs.filter((x) => x.kind !== 'final' || x.m < m - 1), clefs, raws, /* the last one is always there */ dyns, spans, aTempos, slurs });
+  // Letters in order at the starts of measures name the parts of a piece. They aren't chords.
+  const letters = symbols.length < 9 && symbols.every((q, i) => q.name === 'ABCDEFGH'[i] && q.start);
+  if (letters) for (const q of symbols.splice(0)) signs.push({ m: q.m, kind: 'section', name: q.name });
+  const { score: bare, lost, odd: near } = assemble({ title: title || name || 'Untitled', composer, head, measures: m, parts, times, keys, tempos, signs: signs.filter((x) => x.kind !== 'final' || x.m < m - 1), clefs, raws, /* the last one is always there */ dyns, spans, aTempos, slurs, texts: says });
 
+  const score = fillHolds(bare); if (symbols.length) score.chords = symbols.filter((q) => q.t < base).sort((a, b) => a.t - b.t).map(({ t, name }) => ({ t, name }));
   const pages1 = (l: number[], text: string) => { if (l.length) notes.push(text.replace('#', list(l))); };
   pages1([...odd].sort((a, b) => a - b), 'Please check #. The rhythm on the page didn\'t quite add up there.');
   pages1(near.filter((q) => !odd.has(q)), 'Please check the rhythm in #. It uses something Sharp can\'t write exactly, so it\'s very close rather than exact.');
@@ -628,6 +727,6 @@ function instrumentsFrom(groups: { rows: number[]; name: string }[], forOrgan: b
 function marksOf(m: Set<string>): { marks?: Mark[] } {
   if (m.has('tenuto') && m.has('staccato')) { m.delete('tenuto'); m.delete('staccato'); m.add('portato'); }
   const out: Mark[] = [];
-  for (const g of [['portato', 'staccatissimo', 'staccato', 'tenuto'], ['marcato', 'accent'], ['trill', 'mordent', 'lowerMordent', 'turn'], ['fermata']] as Mark[][]) { const k = g.find((x) => m.has(x)); if (k) out.push(k); }
+  for (const g of [['portato', 'staccatissimo', 'staccato', 'tenuto'], ['marcato', 'accent'], ['trill', 'mordent', 'lowerMordent', 'turn'], ['fermata'], ['rollDown', 'roll'], ['shake', 'trem3', 'trem2', 'trem1']] as Mark[][]) { const k = g.find((x) => m.has(x)); if (k) out.push(k); }
   return out.length ? { marks: out } : {};
 }

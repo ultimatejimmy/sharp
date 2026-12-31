@@ -17,7 +17,6 @@ const MARK: Record<string, Mark> = {
 };
 const LOUD: Record<string, Dyn> = { pppp: 'ppp', ppppp: 'ppp', ffff: 'fff', fffff: 'fff', sf: 'sfz', fz: 'sfz', sffz: 'sfz', rf: 'sfz', rfz: 'sfz', sfp: 'fp', sfpp: 'fp' };
 const SHAPE: Record<string, Shape> = { x: 'X', cross: 'X', 'circle-x': 'CX', 'circle dot': 'CX', circled: 'CX', diamond: 'DI', triangle: 'TU', 'inverted triangle': 'TU' };
-const LEFT_OUT: Record<string, string> = { fingering: 'fingerings', arpeggiate: 'rolled chords', tremolo: 'tremolos', glissando: 'glissandos', slide: 'glissandos' };
 
 interface Raw extends Loose { voice: string; src: number }
 
@@ -70,9 +69,9 @@ export function fromMusicXML(text: string, name = ''): Imported {
 
   const notes: string[] = [], skipped = new Set<string>();
   const times: TimeSig[] = [], keys: KeySig[] = [], tempos: Tempo[] = [], signs: Sign[] = [];
-  const raws: Raw[] = [], dyns: (Mark0 & { dyn: Dyn })[] = [], spans: Span0[] = [], aTempos: Mark0[] = [], slurs: { a: string; b: string }[] = [];
+  const raws: Raw[] = [], dyns: (Mark0 & { dyn: Dyn })[] = [], spans: Span0[] = [], aTempos: Mark0[] = [], slurs: { a: string; b: string; kind?: 'gliss' }[] = [], texts: (Mark0 & { text: string })[] = [];
   const count = Math.max(...used.map((p) => all(p, 'measure').length));
-  const cols = used.map((p) => all(p, 'measure')), state = used.map(() => ({ div: 1, move: 0, clefs: ['G'] as string[], octave: new Map<string, Span0>(), wedge: new Map<string, Span0>(), pedal: null as Span0 | null, words: null as Span0 | null, dashes: new Map<string, Span0>(), slur: [] as { key: string; n: string; id: string | null }[], grace: new Map<string, { notes: number[]; slash: boolean }>() }));
+  const cols = used.map((p) => all(p, 'measure')), state = used.map(() => ({ div: 1, move: 0, clefs: ['G'] as string[], octave: new Map<string, Span0>(), wedge: new Map<string, Span0>(), pedal: null as Span0 | null, words: null as Span0 | null, dashes: new Map<string, Span0>(), glide: new Map<string, string>(), slur: [] as { key: string; n: string; id: string | null }[], grace: new Map<string, { notes: number[]; slash: boolean }>() }));
   let now: { num: number; den: number } = { num: 4, den: 4 }, base = 0, fifths = 0, turn = 0; // turn: from the first part's key to everyone's
   const clefs: ClefChange[] = [], chords = new Map<number, string>();
   const own: number[] = []; // measures that are not the length the signature says
@@ -121,7 +120,6 @@ export function fromMusicXML(text: string, name = ''): Imported {
           const staff = staffOf(x); if (staff < 0) continue;
           const voice = pi + '/' + (textOf(x, 'voice') || '1'), key = voice + '/' + staff;
           const nots = all(x, 'notations');
-          for (const n of nots) for (const k of n.kids) { if (LEFT_OUT[k.tag]) skipped.add(LEFT_OUT[k.tag]); for (const q of k.kids) if (LEFT_OUT[q.tag]) skipped.add(LEFT_OUT[q.tag]); }
           if (grace) {
             const g = st.grace.get(key) ?? { notes: [], slash: grace.attr.slash === 'yes' };
             if (g.notes.length < 8) g.notes.push(p);
@@ -152,11 +150,15 @@ export function fromMusicXML(text: string, name = ''): Imported {
           if (all(x, 'tie').some((q) => q.attr.type === 'start') || nots.some((n) => all(n, 'tied').some((q) => q.attr.type === 'start'))) note.tie = true;
           const str = strung ? nots.flatMap((n) => all(n, 'technical')).map((n) => numOf(n, 'string')).find((n) => n) : undefined;
           if (str && str <= seat.inst!.strings!.length) note.str = str - 1;
+          const finger = nots.flatMap((n) => all(n, 'technical')).map((n) => numOf(n, 'fingering')).find((n) => n); if (finger && Number.isInteger(finger) && finger > 0 && finger < 6 && !kit) note.finger = finger;
           if (!e.notes.some((q) => q.p === p)) e.notes.push(note);
           const marks = new Set<Mark>(e.marks);
           for (const n of nots) {
             for (const g of [...all(n, 'articulations'), ...all(n, 'ornaments')]) for (const k of g.kids) if (MARK[k.tag]) marks.add(MARK[k.tag]);
             if (one(n, 'fermata')) marks.add('fermata');
+            const roll = one(n, 'arpeggiate'); if (roll) marks.add(roll.attr.direction === 'down' ? 'rollDown' : 'roll');
+            for (const q of all(n, 'ornaments').flatMap((o) => all(o, 'tremolo'))) { if (q.attr.type === 'start') marks.add('shake'); else if (q.attr.type !== 'stop') marks.add(`trem${Math.min(3, Math.max(1, Math.round(+q.text) || 3))}` as Mark); }
+            for (const s of [...all(n, 'glissando'), ...all(n, 'slide')]) { const k = s.tag + (s.attr.number ?? '1') + '/' + pi; if (s.attr.type === 'start') st.glide.set(k, e.id); else { const a = st.glide.get(k); st.glide.delete(k); if (a && a !== e.id && !kit) slurs.push({ a, b: e.id, kind: 'gliss' }); } }
             for (const s of all(n, 'slur')) {
               const num = s.attr.number ?? '1';
               if (s.attr.type === 'stop') {
@@ -200,6 +202,7 @@ export function fromMusicXML(text: string, name = ''): Imported {
             } else if (k.tag === 'pedal') { if (type !== 'continue') close(st.pedal, t); if (type === 'stop' || type === 'discontinue') st.pedal = null; else if (type !== 'continue') st.pedal = { ...here, kind: 'pedal', any: true }; }
             else if (k.tag === 'metronome' && !(bpm > 0)) { const per = parseFloat(textOf(k, 'per-minute').replace(/^\D+/, '')), u = UNIT[textOf(k, 'beat-unit')]; if (per > 0 && u) bpm = (per * u * (one(k, 'beat-unit-dot') ? 1.5 : 1)) / PPQ; }
             else if (k.tag === 'segno' || k.tag === 'coda') { if (!signs.some((q) => q.kind === k.tag)) signs.push({ m, kind: k.tag }); }
+            else if (k.tag === 'rehearsal') { const name = k.text.trim().slice(0, 40); if (name && !signs.some((q) => q.kind === 'section' && q.m === m)) signs.push({ m, kind: 'section', name }); }
             else if (k.tag === 'dashes') { if (type === 'start' && st.words && st.words.t === t) { st.dashes.set(id, st.words); st.words = null; } else if (type === 'stop') close(take(st.dashes), t); }
             if (k.tag === 'words' && words) {
               const kind = lineFrom(low);
@@ -210,7 +213,7 @@ export function fromMusicXML(text: string, name = ''): Imported {
           const a = sound?.attr ?? {}, jump = jumpFrom(low) ?? (a.dacapo === 'yes' ? 'dc' : a.dalsegno ? 'ds' : a.tocoda ? 'toCoda' : a.fine ? 'fine' : null);
           const put = (kind: SignKind) => { if (!signs.some((q) => q.m === m && q.kind === kind)) signs.push({ m, kind }); };
           if (jump) put(jump);
-          else if (words && !jump && !/rit|rall|accel|cresc|dim|a tempo|tempo/.test(low) && !(bpm > 0)) skipped.add('text');
+          else if (/[^\W\d_]{2}/u.test(words) && !lineFrom(low) && !isATempo(low) && !texts.some((q) => q.t === t && q.text === words)) texts.push({ ...here, text: words.replace(/\s+/g, ' ') });
           if (bpm > 0) { bpm = Math.min(300, Math.max(20, Math.round(bpm))); const prev = tempos.at(-1); if (prev?.m !== m) { if (prev?.bpm !== bpm) tempos.push({ m, bpm }); } }
         }
         longest = Math.max(longest, tick(pos) - base);
@@ -224,7 +227,7 @@ export function fromMusicXML(text: string, name = ''): Imported {
     if (m === 0 && longest > 0 && longest < full && (implicit || cols[0][1])) {
       // A pickup: push it to the end of a full first measure.
       const by = full - longest, last = raws.slice(at0);
-      if (implicit) { const moved = [...chords]; chords.clear(); for (const [t, name] of moved) chords.set(t + by, name); for (const q of [...last, ...dyns, ...aTempos, ...clefs.filter((c) => c.t > 0)]) shiftOne(q, by); for (const q of new Set([...spans, ...state.flatMap((s) => [...s.octave.values(), ...s.wedge.values(), ...s.dashes.values(), ...(s.pedal ? [s.pedal] : [])])])) { q.t += by; if (q.end !== undefined) q.end += by; } }
+      if (implicit) { const moved = [...chords]; chords.clear(); for (const [t, name] of moved) chords.set(t + by, name); for (const q of [...last, ...dyns, ...aTempos, ...texts, ...clefs.filter((c) => c.t > 0)]) shiftOne(q, by); for (const q of new Set([...spans, ...state.flatMap((s) => [...s.octave.values(), ...s.wedge.values(), ...s.dashes.values(), ...(s.pedal ? [s.pedal] : [])])])) { q.t += by; if (q.end !== undefined) q.end += by; } }
     } else if (longest > full || (implicit && longest > 0 && longest < full)) { time = timeFor(longest) ?? now; if (time !== now) own.push(m); }
     const was = times.at(-1);
     if (!was || was.num !== time.num || was.den !== time.den) times.push({ m, ...time });
@@ -249,7 +252,7 @@ export function fromMusicXML(text: string, name = ''): Imported {
   const ident = one(root, 'identification'), made = (k: string) => all(ident, 'creator').filter((c) => c.attr.type === k).map((c) => c.text.trim()).join(', ');
   const who = whoIsWho([made('composer')]), words = (k: string) => all(root, 'credit').filter((c) => textOf(c, 'credit-type') === k).map((c) => textOf(c, 'credit-words')).join(' ');
   const head = { subtitle: words('subtitle'), arranger: made('arranger') || who.arranger, lyricist: made('lyricist') || made('poet') || who.lyricist, copyright: textOf(ident, 'rights'), notes: all(one(ident, 'miscellaneous'), 'miscellaneous-field').find((x) => x.attr.name === 'notes')?.text };
-  const { score: bare, lost, odd } = assemble({ parts: score0, title: title(root, name), composer: who.composer, head, measures: count, times, keys, tempos, signs, clefs, raws: raws.map(({ voice: _, src: _2, ...r }) => r), dyns, spans: heard, aTempos, slurs });
+  const { score: bare, lost, odd } = assemble({ parts: score0, title: title(root, name), composer: who.composer, head, measures: count, times, keys, tempos, signs, clefs, raws: raws.map(({ voice: _, src: _2, ...r }) => r), dyns, spans: heard, aTempos, slurs, texts });
   const score = fillHolds(bare), end = base; if (chords.size) score.chords = [...chords].filter(([t]) => t >= 0 && t < end).sort((a, b) => a[0] - b[0]).map(([t, name]) => ({ t, name }));
   const empty = seats.filter((x) => !x.pitched), late = seats.filter((x) => x.pitched && !x.fits), said = (l: typeof seats) => l.map((x) => `“${label(x.p)}”`).join(', ');
   if (empty.length) notes.push(`${empty.length === 1 ? 'This part has' : 'These parts have'} no notes, so ${empty.length === 1 ? 'it was' : 'they were'} left out: ${said(empty)}.`);
@@ -274,7 +277,7 @@ const shiftOne = (q: { t: number } | { start: number }, by: number) => { if ('st
 function sortOut(m: Set<Mark>): Mark[] {
   if (m.has('tenuto') && m.has('staccato')) { m.delete('tenuto'); m.delete('staccato'); m.add('portato'); }
   const out: Mark[] = [];
-  for (const g of [['portato', 'staccatissimo', 'staccato', 'tenuto'], ['marcato', 'accent'], ['trill', 'mordent', 'lowerMordent', 'turn'], ['fermata']] as Mark[][]) { const k = g.find((x) => m.has(x)); if (k) out.push(k); }
+  for (const g of [['portato', 'staccatissimo', 'staccato', 'tenuto'], ['marcato', 'accent'], ['trill', 'mordent', 'lowerMordent', 'turn'], ['fermata'], ['rollDown', 'roll'], ['shake', 'trem3', 'trem2', 'trem1']] as Mark[][]) { const k = g.find((x) => m.has(x)); if (k) out.push(k); }
   return out;
 }
 function title(root: El, name: string) {

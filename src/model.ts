@@ -5,7 +5,7 @@
 // derived from that timeline and never written back to it. That is what
 // guarantees that editing one note cannot alter the rhythm of another.
 
-import type { Video } from './video';
+import { movePins, type Video } from './video';
 import type { Running } from './running';
 import { TUNINGS, instrument, type Clef, type Instrument } from './instruments';
 export type { Clef } from './instruments';
@@ -24,6 +24,7 @@ export interface Note {
   flip?: boolean; // use the other enharmonic spelling
   tie?: boolean; // held into the same pitch right after it
   str?: number; // the string it must be played on, 0 = top line of the tab
+  finger?: number; // 1 to 5, thumb to little finger
 }
 export interface Ev {
   id: string;
@@ -38,21 +39,24 @@ export interface Ev {
   grace?: { notes: number[]; slash: boolean };
   aTempo?: boolean;
   lyrics?: string[]; // a syllable for each verse, as described in lyrics.ts
+  text?: string; // how to play it, in words
 }
-export const MARKS = ['staccato', 'staccatissimo', 'tenuto', 'portato', 'accent', 'marcato', 'fermata', 'trill', 'mordent', 'lowerMordent', 'turn'] as const;
+export const MARKS = ['staccato', 'staccatissimo', 'tenuto', 'portato', 'accent', 'marcato', 'fermata', 'trill', 'mordent', 'lowerMordent', 'turn', 'roll', 'rollDown', 'trem1', 'trem2', 'trem3', 'shake'] as const;
 export type Mark = (typeof MARKS)[number];
 /** Marks that cannot sit on the same note. */
-const RIVALS: Mark[][] = [['staccato', 'staccatissimo', 'tenuto', 'portato'], ['accent', 'marcato'], ['trill', 'mordent', 'lowerMordent', 'turn']];
+const RIVALS: Mark[][] = [['staccato', 'staccatissimo', 'tenuto', 'portato'], ['accent', 'marcato'], ['trill', 'mordent', 'lowerMordent', 'turn'], ['roll', 'rollDown'], ['trem1', 'trem2', 'trem3', 'shake']];
+/** The longest a written direction can be. */
+export const WORDS = 80;
 export const DYNS = ['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'sfz', 'fp'] as const;
 export type Dyn = (typeof DYNS)[number];
-export const LINES = ['slur', 'cresc', 'dim', 'pedal', '8va', '15ma', '8vb', '15mb', 'rit', 'accel'] as const;
+export const LINES = ['slur', 'cresc', 'dim', 'pedal', '8va', '15ma', '8vb', '15mb', 'rit', 'accel', 'gliss'] as const;
 export type LineKind = (typeof LINES)[number];
 /** A line hangs on its first and last notes, so it follows them through any edit. */
 export interface Line { id: string; kind: LineKind; a: string; b: string }
-export const SIGNS = ['repeatStart', 'repeatEnd', 'double', 'final', 'segno', 'coda', 'toCoda', 'fine', 'dc', 'ds', 'dcFine', 'dsFine', 'dcCoda', 'dsCoda', 'ending'] as const;
+export const SIGNS = ['repeatStart', 'repeatEnd', 'double', 'final', 'segno', 'coda', 'toCoda', 'fine', 'dc', 'ds', 'dcFine', 'dsFine', 'dcCoda', 'dsCoda', 'ending', 'section'] as const;
 export type SignKind = (typeof SIGNS)[number];
-/** Belongs to a measure. An ending also has a number and a last measure. */
-export interface Sign { m: number; kind: SignKind; n?: number; to?: number }
+/** Belongs to a measure. An ending also has a number and a last measure, and a section has a name. */
+export interface Sign { m: number; kind: SignKind; n?: number; to?: number; name?: string }
 export interface TimeSig { m: number; num: number; den: number }
 export interface KeySig { m: number; fifths: number }
 export interface Tempo { m: number; bpm: number } // quarter notes per minute
@@ -577,7 +581,7 @@ export function insertMeasure(s: Score, m: number): Score {
     e.start >= start ? { ...e, start: e.start + len } : endOf(e) > start ? { ...e, dur: start - e.start } : e);
   const next = m + 1; // marks on the measure itself stay on the new one
   return withEvents({
-    ...s, measures: s.measures + 1, ...moveSigns(s, (x) => (x >= m ? x + 1 : x)),
+    ...s, measures: s.measures + 1, ...moveSigns(s, (x) => (x >= m ? x + 1 : x)), ...(s.video ? { video: movePins(s.video, (x) => (x >= m ? x + 1 : x)) } : {}),
     clefs: s.clefs?.map((c) => (c.t > start ? { ...c, t: c.t + len } : c)),
     ...(s.chords ? { chords: s.chords.map((c) => (c.t >= start ? { ...c, t: c.t + len } : c)) } : {}),
     times: shiftMarks(s.times, next, 1), keys: shiftMarks(s.keys, next, 1), tempos: shiftMarks(s.tempos, next, 1),
@@ -605,7 +609,7 @@ export function deleteMeasure(s: Score, m: number): Score {
   // The clef in force after the deleted measure stays in force.
   const clefs = s.clefs && tidyClefs(s.clefs.map((c) => (c.t <= a ? c : { ...c, t: Math.max(a, c.t - (b - a)) })), s);
   const chords = s.chords?.flatMap((c) => (c.t < a ? [c] : c.t < b ? [] : [{ ...c, t: c.t - (b - a) }]));
-  return withEvents({ ...s, clefs, ...(chords ? { chords } : {}), ...moveSigns(s, (x) => (x === m ? null : x > m ? x - 1 : x)), measures: s.measures - 1, times: drop(s.times), keys: drop(s.keys), tempos: drop(s.tempos) }, events);
+  return withEvents({ ...s, clefs, ...(chords ? { chords } : {}), ...moveSigns(s, (x) => (x === m ? null : x > m ? x - 1 : x)), ...(s.video ? { video: movePins(s.video, (x) => (x === m ? null : x > m ? x - 1 : x)) } : {}), measures: s.measures - 1, times: drop(s.times), keys: drop(s.keys), tempos: drop(s.tempos) }, events);
 }
 
 export function setMark<T extends { m: number }>(list: T[], mark: T, same: (a: T, b: T) => boolean): T[] {
@@ -668,7 +672,7 @@ export const patchEvent = (s: Score, id: string, p: Partial<Ev>): Score => ({ ..
   return n;
 }) });
 
-const FAMILY: LineKind[][] = [['slur'], ['cresc', 'dim'], ['pedal'], ['8va', '15ma', '8vb', '15mb'], ['rit', 'accel']];
+const FAMILY: LineKind[][] = [['slur'], ['gliss'], ['cresc', 'dim'], ['pedal'], ['8va', '15ma', '8vb', '15mb'], ['rit', 'accel']];
 /** Can a line of this kind that hangs on staff x also hang on staff y? Tempo belongs to everyone, and a pedal to the whole instrument. */
 const together = (s: Score, kind: LineKind, x: number, y: number) => kind === 'rit' || kind === 'accel' || x === y || (kind === 'pedal' && staffInfo(s, x).pi === staffInfo(s, y).pi);
 const inTheWay = (s: Score, a: Ev, b: Ev, kind: LineKind) => {
@@ -676,11 +680,16 @@ const inTheWay = (s: Score, a: Ev, b: Ev, kind: LineKind) => {
   return placedLines(s).filter((l) => family.includes(l.kind) && together(s, kind, l.staff, staffOf(a.v)) && l.start < end && l.end > a.start);
 };
 /** The notes an end of this line can hang on. A slur stays in its voice. */
-export const lineNotes = (s: Score, kind: LineKind, v: VoiceId) => s.events.filter((e) => (kind === 'slur' ? e.v === v : together(s, kind, staffOf(e.v), staffOf(v))));
+export const lineNotes = (s: Score, kind: LineKind, v: VoiceId) => s.events.filter((e) => (kind === 'slur' || kind === 'gliss' ? e.v === v : together(s, kind, staffOf(e.v), staffOf(v))));
 /** Hang a line on other notes. Null where it cannot go: over another of its kind, or an octave line over drums. */
 export function moveLine(s: Score, id: string, a: string, b: string): Score | null {
   const l = s.lines?.find((x) => x.id === id), from = s.events.find((e) => e.id === a), to = s.events.find((e) => e.id === b);
   if (!l || !from || !to || to.start < from.start) return null;
+  if (l.kind === 'gliss') { // always runs from one note into the very next
+    const lane = lineNotes(s, 'gliss', from.v), i = l.a === a && l.b !== b ? lane.indexOf(to) - 1 : lane.indexOf(from); if (!lane[i] || !lane[i + 1]) return null;
+    const p = lane[i].id, q = lane[i + 1].id; if (l.a === p && l.b === q) return s;
+    return kitOf(s, from.v) || s.lines!.some((x) => x.kind === 'gliss' && x.a === p) ? null : { ...s, lines: s.lines!.map((x) => (x.id === id ? { ...x, a: p, b: q } : x)) };
+  }
   if (l.a === a && l.b === b) return s;
   if (l.kind === 'slur' ? a === b : inTheWay(s, from, to, l.kind).some((x) => x.id !== id)) return null;
   if (/^\d/.test(l.kind) && kitOf(s, from.v)) return null;
@@ -691,7 +700,7 @@ export function carryLine(s: Score, id: string, over: string, now: string): Scor
   const l = placedLines(s).find((x) => x.id === id), was = s.events.find((e) => e.id === over), to = s.events.find((e) => e.id === now);
   if (!l || !was || !to) return null;
   const goes = ['pedal', 'rit', 'accel'].includes(l.kind) ? staffOf(l.from.v) : staffOf(to.v), shift = (goes - staffOf(l.from.v)) * 2;
-  let v = l.from.v + shift; if (l.kind === 'slur' && !s.events.some((e) => e.v === v)) v ^= 1;
+  let v = l.from.v + shift; if ((l.kind === 'slur' || l.kind === 'gliss') && !s.events.some((e) => e.v === v)) v ^= 1;
   const all = lineNotes(s, l.kind, v); if (!all.length) return null;
   const by = Math.max(all[0].start - l.from.start, Math.min(all[all.length - 1].start - l.to.start, to.start - was.start));
   const pick = (t: number, like: Ev, can: Ev[]) => can.reduce<Ev | null>((x, e) => { const d = x ? Math.abs(e.start - t) - Math.abs(x.start - t) : -1; return d < 0 || (!d && e.v === like.v + shift) ? e : x; }, null);
@@ -701,10 +710,10 @@ export function carryLine(s: Score, id: string, over: string, now: string): Scor
 /** Draw a line over these notes. Repeating the same line removes it. */
 export function toggleLine(s: Score, a: Ev, b: Ev, kind: LineKind): Score {
   const end = endOf(b), hits = inTheWay(s, a, b, kind);
-  const same = hits.find((l) => l.kind === kind && l.start === a.start && l.end === end && (kind !== 'slur' || l.from.v === a.v));
+  const same = hits.find((l) => l.kind === kind && l.start === a.start && l.end === end && (!['slur', 'gliss'].includes(kind) || l.from.v === a.v));
   if (same) return { ...s, lines: s.lines!.filter((l) => l.id !== same.id) };
   // Slurs may nest and overlap; the others replace what was there.
-  const gone = new Set(kind === 'slur' ? [] : hits.map((l) => l.id));
+  const gone = new Set(kind === 'slur' || kind === 'gliss' ? [] : hits.map((l) => l.id));
   return { ...s, lines: [...(s.lines ?? []).filter((l) => !gone.has(l.id)), { id: uid(), kind, a: a.id, b: b.id }] };
 }
 
@@ -751,9 +760,51 @@ export function clearSymbols(s: Score, ids: Set<string>): Score {
     ...s,
     events: s.events.map((e) => {
       if (!ids.has(e.id)) return e;
-      const { marks: _m, dyn: _d, grace: _g, aTempo: _a, ...r } = e;
-      return { ...r, notes: r.notes.map(({ tie: _, ...n }) => n) };
+      const { marks: _m, dyn: _d, grace: _g, aTempo: _a, text: _t, ...r } = e;
+      return { ...r, notes: r.notes.map(({ tie: _, finger: _f, ...n }) => n) };
     }),
     lines: s.lines?.filter((l) => !ids.has(l.a) && !ids.has(l.b)),
   };
+}
+
+/** Name the section that starts at this measure, or take the name away. */
+export function setSection(s: Score, m: number, name: string): Score {
+  const signs = [...(s.signs ?? []).filter((x) => x.kind !== 'section' || x.m !== m), ...(name.trim() ? [{ m, kind: 'section' as const, name: name.trim().slice(0, 40) }] : [])];
+  return { ...s, signs: signs.sort((a, b) => a.m - b.m) };
+}
+export const sections = (s: Pick<Score, 'signs'>) => (s.signs ?? []).filter((x) => x.kind === 'section');
+
+/** The note a two-note tremolo goes back and forth with: the very next one, just as long and in the same measure. Null when it can't be written that way. */
+export function shakeMate(s: Pick<Score, 'times' | 'measures'>, lane: Ev[], e: Ev): Ev | null {
+  const to = lane.find((x) => x.v === e.v && x.start === endOf(e)); if (!to || to.dur !== e.dur || e.duplet || to.duplet || !e.notes.length || !to.notes.length) return null;
+  const st = measureStarts(s as Score), m = measureAt(st, e.start), t = e.dur * 2;
+  return endOf(to) <= st[m + 1] && [1920, 960, 480, 240].some((x) => t === x || t === x * 1.5) ? to : null;
+}
+/** Go back and forth between two notes. One chord is split into its lowest note and the rest. Null when these notes can't. */
+export function toggleShake(s: Score, ids: Set<string>): Score | null {
+  const on = s.events.filter((e) => ids.has(e.id)), set = (list: Ev[], id: string, mark: boolean) => list.map((e) => { if (e.id !== id) return e; const { marks = [], ...r } = e, rest = marks.filter((x) => !/^(trem|shake)/.test(x)); if (mark) rest.push('shake'); return rest.length ? { ...r, marks: rest } : r; });
+  const had = on.find((e) => e.marks?.includes('shake')) ?? s.events.find((e) => e.marks?.includes('shake') && on.some((x) => x.v === e.v && x.start === endOf(e)));
+  if (had) return { ...s, events: set(s.events, had.id, false) };
+  const lanes = new Set(on.map((e) => e.v)); let events = s.events;
+  for (const v of lanes) {
+    const mine = on.filter((e) => e.v === v);
+    if (mine.length === 1 && mine[0].notes.length > 1) {
+      const [e] = mine, half = e.dur / 2, { lyrics: _, ...r } = e; if (!Number.isInteger(half) || half < 120) return null;
+      const second: Ev = { id: uid(), v, start: e.start + half, dur: half, notes: e.notes.slice(1).map(({ tie: _t, ...n }) => n) };
+      events = events.flatMap((x) => (x === e ? [{ ...r, dur: half, notes: [e.notes[0]].map(({ tie: _t, ...n }) => n) }, second] : [x]));
+      if (!shakeMate(s, events, events.find((x) => x.id === e.id)!)) return null;
+      events = set(events, e.id, true);
+    } else {
+      if (mine.length !== 2 || shakeMate(s, s.events, mine[0]) !== mine[1]) return null;
+      events = set(events, mine[0].id, true);
+    }
+  }
+  return lanes.size ? withEvents(s, events) : null;
+}
+
+/** A dynamic or a direction carried over to another note. */
+export type Tag = 'dyn' | 'text';
+export function moveTag(s: Score, kind: Tag, from: string, to: string): Score {
+  const x = s.events.find((e) => e.id === from)?.[kind]; if (from === to || !x || !s.events.some((e) => e.id === to)) return s;
+  return patchEvent(patchEvent(s, from, { [kind]: undefined }), to, { [kind]: x });
 }

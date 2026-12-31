@@ -4,8 +4,10 @@
 // Everything here is about working it with big buttons: pause, a little back,
 // slower, and the same few seconds over and over.
 
-/** a, b: the part to repeat, in seconds. loop: whether it does. */
-export interface Video { id: string; a?: number; b?: number; loop?: boolean }
+/** A measure of the score, and the second in the video where the same music starts. */
+export interface Pin { m: number; t: number }
+/** a, b: the part to repeat, in seconds. loop: whether it does. pins: where the video and the score match, by measure. */
+export interface Video { id: string; a?: number; b?: number; loop?: boolean; pins?: Pin[] }
 
 const ID = /^[\w-]{11}$/;
 /** The video a link or a shared message points at, and the second it starts at. */
@@ -23,8 +25,8 @@ export function videoFrom(text: string): { id: string; t: number } | null {
 export function tidyVideo(x: unknown): Video | undefined {
   const v = x as Video, sec = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n < 360000;
   if (!v || typeof v.id !== 'string' || !ID.test(v.id)) return undefined;
-  const both = sec(v.a) && sec(v.b) && v.b > v.a;
-  return { id: v.id, ...(sec(v.a) ? { a: v.a } : {}), ...(sec(v.b) && (both || !sec(v.a)) ? { b: v.b } : {}), ...(v.loop === true && both ? { loop: true } : {}) };
+  const both = sec(v.a) && sec(v.b) && v.b > v.a, pins = Array.isArray(v.pins) ? v.pins.filter((p) => Number.isInteger(p?.m) && p.m >= 0 && sec(p.t)).slice(0, 200).map(({ m, t }) => ({ m, t })).sort((x, y) => x.m - y.m) : [];
+  return { id: v.id, ...(sec(v.a) ? { a: v.a } : {}), ...(sec(v.b) && (both || !sec(v.a)) ? { b: v.b } : {}), ...(v.loop === true && both ? { loop: true } : {}), ...(pins.length ? { pins } : {}) };
 }
 /** Mark where the repeated part starts or ends. A mark on the wrong side of the other replaces it. With both there, it repeats. */
 export function mark(v: Video, which: 'a' | 'b', t: number): Video {
@@ -34,6 +36,20 @@ export function mark(v: Video, which: 'a' | 'b', t: number): Video {
   if (n.a !== undefined && n.b !== undefined) n.loop = true; else delete n.loop;
   return n;
 }
+/** Say that measure m starts at second t. One that no longer agrees with the order of the others replaces them. */
+export function pin(v: Video, m: number, t: number): Video {
+  t = Math.round(t * 10) / 10;
+  return { ...v, pins: [...(v.pins ?? []).filter((p) => (p.m < m && p.t < t) || (p.m > m && p.t > t)), { m, t }].sort((a, b) => a.m - b.m) };
+}
+/** Where in the video a moment of the score is. at: that moment and each measure, in seconds of the score's own time. Between two pins the video sets the pace, past them the score does. */
+export function matched(pins: Pin[], now: number, at: (m: number) => number): number | null {
+  if (!pins.length) return null;
+  const i = pins.findLastIndex((p) => at(p.m) <= now + 1e-6), a = pins[Math.max(0, i)], b = i >= 0 ? pins[i + 1] : undefined;
+  if (!b || at(b.m) <= at(a.m)) return Math.max(0, a.t + now - at(a.m));
+  return a.t + ((now - at(a.m)) * (b.t - a.t)) / (at(b.m) - at(a.m));
+}
+/** Pins follow their measures when some are added or taken out. */
+export const movePins = (v: Video | undefined, to: (m: number) => number | null): Video | undefined => { if (!v?.pins) return v; const { pins, ...r } = v, kept = pins.flatMap((p) => { const m = to(p.m); return m === null ? [] : [{ ...p, m }]; }); return kept.length ? { ...r, pins: kept } : r; };
 export const clock = (t: number) => { const s = Math.max(0, Math.floor(t)), h = Math.floor(s / 3600), two = (n: number) => String(n).padStart(2, '0'); return (h ? h + ':' + two(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + two(s % 60); };
 
 /** The parts of YouTube's player used here. */

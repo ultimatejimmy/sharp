@@ -4,7 +4,7 @@ import { tidyTags } from './library';
 import { parseChord } from './chords';
 import { VERSES } from './lyrics';
 import { INSTRUMENTS } from './instruments';
-import { DYNS, LINES, MARKS, MAX_STAVES, SIGNS, layout, staffOf, tidyClefs, tidyHead, type Part, type Score } from './model';
+import { DYNS, LINES, MARKS, MAX_STAVES, SIGNS, layout, staffOf, tidyClefs, tidyHead, type Part, type Score, WORDS } from './model';
 
 const open = () => new Promise<IDBDatabase>((ok, no) => {
   const r = indexedDB.open('sharp', 1);
@@ -52,13 +52,15 @@ export function parseBackup(text: string): Score[] {
     for (const e of s.events) {
       if (e.marks) e.marks = Array.isArray(e.marks) ? e.marks.filter((m) => MARKS.includes(m)) : undefined;
       if (e.dyn && !DYNS.includes(e.dyn)) delete e.dyn;
+      if ('text' in e) { if (typeof e.text === 'string' && e.text.trim()) e.text = e.text.trim().slice(0, WORDS); else delete e.text; }
+      for (const n of e.notes) if ('finger' in n && !(Number.isInteger(n.finger) && n.finger! > 0 && n.finger! < 6)) delete n.finger;
       if (e.lyrics) { if (Array.isArray(e.lyrics)) e.lyrics = e.lyrics.slice(0, VERSES).map((w) => (typeof w === 'string' ? w.slice(0, 41) : '')); else delete e.lyrics; }
       if (e.grace && !(Array.isArray(e.grace.notes) && e.grace.notes.length < 20 && e.grace.notes.every((p) => num(p) && p >= 0 && p < 128))) delete e.grace;
     }
     s.lines = Array.isArray(s.lines) ? s.lines.filter((l) => LINES.includes(l?.kind) && typeof l.id === 'string' && typeof l.a === 'string' && typeof l.b === 'string') : undefined;
     s.clefs = Array.isArray(s.clefs) ? tidyClefs(s.clefs.filter((c) => Number.isInteger(c?.staff) && c.staff >= 0 && c.staff < layout(s).length && ['treble', 'bass', 'alto'].includes(c.clef) && num(c.t) && c.t >= 0), s) : undefined;
     if (s.chords) { s.chords = Array.isArray(s.chords) ? s.chords.filter((c) => num(c?.t) && c.t >= 0 && typeof c.name === 'string' && parseChord(c.name) === c.name).sort((a, b) => a.t - b.t) : []; if (!s.chords.length) delete s.chords; }
-    s.signs = Array.isArray(s.signs) ? s.signs.filter((x) => SIGNS.includes(x?.kind) && num(x.m) && x.m >= 0 && (x.kind !== 'ending' || (num(x.to) && num(x.n) && x.to >= x.m))) : undefined;
+    s.signs = Array.isArray(s.signs) ? s.signs.filter((x) => SIGNS.includes(x?.kind) && num(x.m) && x.m >= 0 && (x.kind !== 'ending' || (num(x.to) && num(x.n) && x.to >= x.m)) && (x.kind !== 'section' || (typeof x.name === 'string' && !!x.name.trim() && x.name.length <= 40))) : undefined;
   }
   if (!ok.length) throw new Error('No scores found in that file.');
   return ok;

@@ -88,6 +88,14 @@ function fakeMidi() {
   const written = (page) => page.getByText(/notes? written/).waitFor();
   const shot = async (page, name) => { if (shots) await page.screenshot({ path: join(shots, name + '.png') }); };
 
+  // Stands in for YouTube's player.
+  const fake = `(() => { const all = window.fakes = []; window.YT = { Player: class {
+        constructor(el, o) { Object.assign(this, { el, o, t: +new URL(el.src).searchParams.get('start'), rate: 1, state: -1, calls: [], said: 0 }); all.push(this); setTimeout(() => { if (el.src.includes('blockedvid0')) return o.events.onError({ data: 150 }); o.events.onReady({ data: null }); this.tick = setInterval(() => { if (this.state === 1) this.t += .05 * this.rate; }, 50); this.tell = setInterval(() => { this.said = this.t; }, 200); }, 80); }
+        set(s) { setTimeout(() => { this.state = s; this.o.events.onStateChange({ data: s }); }, 60); }
+        playVideo() { this.calls.push('play'); this.set(3); setTimeout(() => this.set(1), 40); } pauseVideo() { this.calls.push('pause'); this.set(2); }
+        seekTo(t) { this.calls.push('seek'); setTimeout(() => { this.t = t; }, 90); } cueVideoById(v) { this.calls.push('cue'); this.t = v.startSeconds; this.set(5); }
+        getCurrentTime() { return this.state < 0 || this.state === 5 ? 0 : this.said; } getDuration() { return this.state < 0 ? 0 : 200; } setPlaybackRate(r) { this.rate = r; } destroy() { clearInterval(this.tick); clearInterval(this.tell); this.gone = true; }
+      } }; window.onYouTubeIframeAPIReady(); })()`;
   const journeys = {
     async phrases() {
       const { page, errors } = await start({}, 'Far Horizons');
@@ -221,11 +229,11 @@ function fakeMidi() {
       s = await saved(page); assert.ok(s.events.every((e) => e.marks.join() === 'accent,tenuto'), 'tenuto replaces staccato, accent stays');
       await page.getByRole('radio', { name: 'Lines' }).click(); await b('Slur').click(); await b('Pedal').click(); await b('8va, sounds an octave higher than written').click();
       await page.getByRole('radio', { name: 'Dynamics' }).click(); await b('Dynamic mp').click(); await b('Crescendo').click(); await shot(page, 'sym-dynamics');
-      await page.getByRole('radio', { name: 'Tempo', exact: true }).click(); await b('Ritardando').click(); await shot(page, 'sym-tempo');
-      await page.getByRole('radio', { name: 'Repeats' }).click(); await b('Repeat start').click(); await b('Repeat end').click(); await b('Segno').click(); await shot(page, 'sym-repeats');
+      await page.getByRole('button', { name: /^Tempo: / }).click(); await b('Ritardando').click(); await shot(page, 'sym-tempo');
+      await b('Symbols').click(); await page.getByRole('radio', { name: 'Repeats' }).click(); await b('Repeat start').click(); await b('Repeat end').click(); await b('Segno').click(); await shot(page, 'sym-repeats');
       s = await saved(page);
       assert.deepEqual(s.lines.map((l) => l.kind), ['slur', 'pedal', '8va', 'cresc', 'rit']); assert.deepEqual(s.signs.map((x) => x.kind), ['repeatStart', 'repeatEnd', 'segno']);
-      for (const tab of ['Dynamics', 'Lines', 'Tempo', 'Repeats', 'Marks']) { await page.getByRole('radio', { name: tab, exact: true }).click(); await reachable(page, tab); }
+      for (const tab of ['Technique', 'Dynamics', 'Directions', 'Lines', 'Repeats', 'Marks']) { await page.getByRole('radio', { name: tab, exact: true }).click(); await reachable(page, tab); }
       await b('Symbols').click(); await reachable(page, 'selection'); await b('Symbols').click();
       // Copies carry their slurs and dynamics with them.
       await page.getByRole('radio', { name: 'Marks' }).click(); await b('Copy').click(); await page.keyboard.press('Escape');
@@ -855,13 +863,7 @@ function fakeMidi() {
     },
     // A stand-in for YouTube: a clock that can be started, moved and slowed, and is as late to say so as the real one.
     async video() {
-      const fake = `(() => { const all = window.fakes = []; window.YT = { Player: class {
-        constructor(el, o) { Object.assign(this, { el, o, t: +new URL(el.src).searchParams.get('start'), rate: 1, state: -1, calls: [], said: 0 }); all.push(this); setTimeout(() => { if (el.src.includes('blockedvid0')) return o.events.onError({ data: 150 }); o.events.onReady({ data: null }); this.tick = setInterval(() => { if (this.state === 1) this.t += .05 * this.rate; }, 50); this.tell = setInterval(() => { this.said = this.t; }, 200); }, 80); }
-        set(s) { setTimeout(() => { this.state = s; this.o.events.onStateChange({ data: s }); }, 60); }
-        playVideo() { this.calls.push('play'); this.set(3); setTimeout(() => this.set(1), 40); } pauseVideo() { this.calls.push('pause'); this.set(2); }
-        seekTo(t) { this.calls.push('seek'); setTimeout(() => { this.t = t; }, 90); } cueVideoById(v) { this.calls.push('cue'); this.t = v.startSeconds; this.set(5); }
-        getCurrentTime() { return this.state < 0 || this.state === 5 ? 0 : this.said; } getDuration() { return this.state < 0 ? 0 : 200; } setPlaybackRate(r) { this.rate = r; } destroy() { clearInterval(this.tick); clearInterval(this.tell); this.gone = true; }
-      } }; window.onYouTubeIframeAPIReady(); })()`;
+
       let asked = 0; const { page, ctx, errors } = await start({}, 'Harbor theme'), button = (name) => page.getByRole('button', { name, exact: true });
       await ctx.route('https://www.youtube.com/iframe_api', (r) => { asked++; return r.fulfill({ contentType: 'text/javascript', body: fake }); });
       const seen = []; await ctx.route('https://www.youtube-nocookie.com/**', (r) => { seen.push(r.request().headers().referer); return r.fulfill({ contentType: 'text/html', body: '<body style="background:#123;color:#fff;font:20px sans-serif">video</body>' }); });
@@ -938,6 +940,74 @@ function fakeMidi() {
       await ctx.close(); return errors.filter((e) => !/Failed to load|made up/.test(e));
     },
     // Signed in, YouTube can be searched from here, and the piece's own name is looked up first.
+    // Playing marks, directions, sections, another key, and carrying a dynamic to another note.
+    async technique() {
+      const { page, ctx, errors } = await start({}, 'Marks'), b = (name) => page.getByRole('button', { name, exact: true }), tab = (name) => page.getByRole('radio', { name, exact: true }).click(), wait = (ms) => page.waitForTimeout(ms);
+      const n = (id, v, at, dur, ...ps) => ({ id, v, start: at * 480, dur: dur * 480, notes: ps.map((p) => ({ p })) });
+      const made = { id: 'marks', format: 1, title: 'Marks 2', created: 1, updated: 2, measures: 4, keys: [{ m: 0, fifths: 0 }], times: [{ m: 0, num: 4, den: 4 }], tempos: [{ m: 0, bpm: 100 }], chords: [{ t: 0, name: 'C' }], events: [n('a', 0, 0, 1, 60, 64, 67), n('l', 2, 0, 4, 48, 55), n('b', 0, 1, 1, 72), n('c', 0, 2, 1, 74), n('d', 0, 3, 1, 76), n('e', 0, 4, 2, 60, 64), n('f', 0, 6, 2, 72)] };
+      const load = async () => { await b('All arrangements').click(); await page.setInputFiles('input[type=file]', { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(made)) }); await page.getByText('Marks 2').first().click(); await page.locator('.system').first().waitFor(); await wait(400); };
+      await load();
+      const ev = async (id) => (await saved(page)).events.find((e) => e.id === id), tapNote = async (i) => { const h = await page.locator('.vf-notehead').nth(i).boundingBox(); await page.touchscreen.tap(h.x + h.width / 2, h.y + h.height / 2); await wait(250); };
+      // Fingers run on by themselves, up the chord and then to the next note.
+      await tapNote(0); await b('Symbols').click(); await tab('Technique'); await reachable(page, 'technique'); await shot(page, 'technique');
+      for (const f of [1, 2, 5, 3, 4]) await b('Finger ' + f).click();
+      let s = await saved(page); assert.deepEqual(['a', 'b', 'c'].map((id) => s.events.find((e) => e.id === id).notes.map((x) => x.finger)), [[1, 2, 5], [3], [4]]);
+      await tapNote(3); await b('Finger 3').click(); assert.equal((await ev('b')).notes[0].finger, undefined, 'the same finger again takes it off'); await b('Tremolo, repeats the note fast').click(); assert.deepEqual((await ev('b')).marks, ['trem3']);
+      await b('Glissando into the next note').click(); s = await saved(page); assert.deepEqual(s.lines.map((l) => [l.kind, l.a, l.b]), [['gliss', 'b', 'c']]);
+      await tapNote(0); await b('Rolled chord, from the bottom up').click(); assert.deepEqual((await ev('a')).marks, ['roll']);
+      // One chord becomes a tremolo between its lowest note and the rest.
+      await tapNote(8); await b('Tremolo between two notes').click(); s = await saved(page); assert.deepEqual(s.events.filter((e) => e.v === 0 && e.start >= 1920).map((e) => [e.start, e.dur, e.notes.length, e.marks?.[0]]), [[1920, 480, 1, 'shake'], [2400, 480, 1, undefined], [2880, 960, 1, undefined]]);
+      await b('Tremolo between two notes').click(); assert.ok(!(await ev('e')).marks); await page.keyboard.press('Control+z');
+      // A direction: typed, or picked.
+      await tapNote(0); await tab('Directions'); await reachable(page, 'directions'); await page.getByLabel('Direction', { exact: true }).fill('like a lullaby'); await page.keyboard.press('Enter'); assert.equal((await ev('a')).text, 'like a lullaby');
+      await b('dolce').click(); assert.equal((await ev('a')).text, 'dolce'); await shot(page, 'directions');
+      // Carry it and a dynamic to another note. Backspace takes only that away.
+      await tab('Dynamics'); await page.locator('.syms .sym').nth(4).click(); assert.equal((await ev('a')).dyn, 'mf'); await b('Close').click(); await page.keyboard.press('Escape');
+      const tag = async (want) => { const all = page.locator('.ink .vf-line'); for (let i = 0; i < await all.count(); i++) if ((await all.nth(i).textContent()).includes(want)) { const r = await all.nth(i).boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; } throw Error(want); };
+      const headX = async (i) => { const h = await page.locator('.vf-notehead').nth(i).boundingBox(); return h.x + h.width / 2; };
+      const drag = async (from, dx, name) => { await page.mouse.move(from.x, from.y); await page.mouse.down(); for (let i = 1; i <= 6; i++) await page.mouse.move(from.x + dx * i / 6, from.y); if (name) await shot(page, name); await page.mouse.up(); await wait(150); };
+      const step = await headX(3) - await headX(0);
+      await drag(await tag('dolce'), step, 'tag-moving'); s = await saved(page); assert.deepEqual(['a', 'b'].map((id) => s.events.find((e) => e.id === id).text), [undefined, 'dolce']); await shot(page, 'tag-held');
+      await page.keyboard.press('Backspace'); s = await saved(page); assert.ok(!s.events.some((e) => e.text)); assert.equal(s.events.length, 8, 'the notes stay');
+      await page.keyboard.press('Control+z'); assert.equal((await ev('b')).text, 'dolce'); await page.keyboard.press('Control+z'); assert.equal((await ev('a')).text, 'dolce', 'one step to undo');
+      // With a finger: tap it first, then drag.
+      await page.keyboard.press('Escape'); const mf = await tag('\uE52D').catch(() => tag('\uE521')), cdp = await ctx.newCDPSession(page), touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+      await page.touchscreen.tap(mf.x, mf.y); await wait(100); await page.locator('.linehold').first().waitFor(); await touch('touchStart', mf.x, mf.y); for (let i = 1; i <= 6; i++) await touch('touchMove', mf.x + step * i / 6, mf.y); await touch('touchEnd'); await wait(150);
+      s = await saved(page); assert.deepEqual(['a', 'b'].map((id) => s.events.find((e) => e.id === id).dyn), [undefined, 'mf']);
+      // Name the parts of the piece and jump between them.
+      await page.keyboard.press('Escape'); await tapNote(0); await page.getByRole('button', { name: /^Measure: / }).click(); await tab('Section'); await page.getByLabel('Section name').fill('Storm'); await page.keyboard.press('Enter'); await reachable(page, 'section'); await page.keyboard.press('Escape');
+      await tapNote(8); await b('Theme').click(); s = await saved(page); assert.deepEqual(s.signs, [{ m: 0, kind: 'section', name: 'Storm' }, { m: 1, kind: 'section', name: 'Theme' }]); await shot(page, 'sections');
+      await page.getByRole('group', { name: 'Go to a section' }).getByRole('button', { name: /Storm/ }).click(); await page.getByRole('button', { name: 'Measure: 1 of 4' }).waitFor();
+      // Another key: the signature alone, or everything.
+      await page.getByRole('group', { name: 'Go to a section' }).getByRole('button', { name: /Theme/ }).click(); await tab('Key'); await tab('Notes up'); await page.getByRole('button', { name: /^D major/ }).click(); await page.getByText('moved up 2 half steps').waitFor(); s = await saved(page);
+      assert.deepEqual([s.keys, s.events.find((e) => e.id === 'a').notes.map((x) => x.p), s.chords[0].name], [[{ m: 0, fifths: 2 }], [62, 66, 69], 'D']); await reachable(page, 'key'); await shot(page, 'whole-key');
+      await tab('Notes down'); await page.getByRole('button', { name: /^C major/ }).click(); s = await saved(page); assert.deepEqual([s.keys[0].fifths, s.events.find((e) => e.id === 'a').notes[0].p], [0, 60]);
+      // Tapping along: one change, however many taps.
+      await tab('Tempo'); await page.evaluate(async () => { const q = [...document.querySelectorAll('button')].find((e) => e.textContent === 'Tap the beat'); for (let i = 0; i < 6; i++) { q.click(); await new Promise((r) => setTimeout(r, 400)); } }); await wait(1500);
+      s = await saved(page); const bpm = s.tempos.at(-1).bpm; assert.ok(bpm > 135 && bpm < 155, 'tapped ' + bpm); await page.keyboard.press('Control+z'); s = await saved(page); assert.deepEqual(s.tempos, [{ m: 0, bpm: 100 }], 'one step to undo');
+      // Saved as a PDF and opened again, all of it is still there.
+      await b('Close').click(); await b('Print or export').click(); const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Save as PDF/ }).click()]); const raw = readFileSync(await d.path());
+      if (await b('Close').count()) await b('Close').first().click(); await b('All arrangements').click(); await page.setInputFiles('input[type=file]', { name: 'again.pdf', mimeType: 'application/pdf', buffer: raw }); await page.locator('.system').first().waitFor(); await wait(600);
+      const again = await saved(page), brief = (x) => ({ e: x.events.map((e) => [e.v, e.start, e.dur, e.notes.map((q) => [q.p, q.finger ?? 0]), e.text ?? '', e.dyn ?? '', (e.marks ?? []).join()]), c: x.chords.map(({ t, name }) => [t, name]), s: x.signs.map((q) => [q.m, q.name]), l: x.lines.map((l) => l.kind) }); assert.notEqual(again.id, s.id); assert.deepEqual(brief(again), brief(s));
+      return errors;
+    },
+    // The same passage in the video and in the score.
+    async compare() {
+      const { page, ctx, errors } = await start({}, 'Side by side'), b = (name) => page.getByRole('button', { name, exact: true }), wait = (ms) => page.waitForTimeout(ms);
+      await ctx.route('https://www.youtube.com/iframe_api', (r) => r.fulfill({ contentType: 'text/javascript', body: fake })); await ctx.route('https://www.youtube-nocookie.com/**', (r) => r.fulfill({ contentType: 'text/html', body: '<body>video</body>' }));
+      const made = { id: 'cmp', format: 1, title: 'Side 2', created: 1, updated: Date.now() + 6e4, measures: 8, keys: [{ m: 0, fifths: 0 }], times: [{ m: 0, num: 4, den: 4 }], tempos: [{ m: 0, bpm: 120 }], video: { id: 'abcDEF12_-3' }, events: Array.from({ length: 8 }, (_, i) => ({ id: 'n' + i, v: 0, start: i * 1920, dur: 1920, notes: [{ p: 60 + i }] })) };
+      await b('All arrangements').click(); await page.setInputFiles('input[type=file]', { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(made)) }); await page.getByText('Side 2').first().click(); await page.locator('.system').first().waitFor(); await wait(400);
+      const tapNote = async (i) => { const h = await page.locator('.vf-notehead').nth(i * 2).boundingBox(); await page.touchscreen.tap(h.x + h.width / 2, h.y + h.height / 2); await wait(250); }, time = () => page.evaluate(() => fakes.at(-1).t);
+      if (!(await page.locator('.video').count())) await b('YouTube video').click(); await b('Play video').click(); await b('Pause video').waitFor(); await wait(300); await b('Pause video').click(); await wait(200);
+      await tapNote(1); await page.getByText('Compare from measure 2').waitFor(); await page.getByLabel('Place in the video').fill('20'); await wait(400); await b('Match measure 2').click(); let s = await saved(page); assert.equal(s.video.pins[0].m, 1); assert.ok(Math.abs(s.video.pins[0].t - 20) < .6);
+      // Four seconds of music later.
+      await tapNote(3); await b('Hear the video from measure 4').click(); await wait(500); let t = await time(); assert.ok(t > 23.8 && t < 25.5, 'video at ' + t); await b('Pause video').waitFor(); await shot(page, 'compare');
+      await page.evaluate(() => { heard.length = 0; }); await b('Hear the score from measure 4').click(); await b('Play video').waitFor(); await wait(300); assert.ok(await page.evaluate(() => heard.length) > 0); await b('Hear the score from measure 4').waitFor(); await b('Hear the video from measure 4').click(); await b('Pause video').waitFor(); await b('Pause video').click();
+      // Taking a measure out moves the match with it.
+      await tapNote(0); await page.getByRole('button', { name: /^Measure: / }).click(); await page.getByRole('button', { name: /Delete/ }).first().click(); s = await saved(page); assert.deepEqual([s.measures, s.video.pins[0].m], [7, 0]); await page.keyboard.press('Control+z'); s = await saved(page); assert.deepEqual([s.measures, s.video.pins[0].m], [8, 1]);
+      await b('Forget the matches').click(); assert.equal((await saved(page)).video.pins, undefined);
+      await ctx.close(); return errors;
+    },
     async videosearch() {
       const { page, ctx, errors } = await start({ serviceWorkers: 'block' }, 'Harbor theme'), button = (name) => page.getByRole('button', { name, exact: true }), asked = [];
       await ctx.route('**/api/me', (r) => r.fulfill({ json: { email: 'a@example.com', passkeys: [], devices: 1, videos: true } })); await ctx.route('**/api/sync*', (r) => r.fulfill({ json: { items: [], seq: 0, more: false } })); await ctx.route(/i\.ytimg\.com|youtube/, (r) => r.abort());

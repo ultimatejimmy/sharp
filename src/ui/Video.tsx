@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'preact/hooks';
-import { ChevronDown, ChevronUp, ExternalLink, Pause, Play, Repeat, RotateCcw, RotateCw, Search, X } from 'lucide-preact';
+import { ChevronDown, ChevronUp, ExternalLink, MapPin, Pause, Play, Repeat, RotateCcw, RotateCw, Search, X } from 'lucide-preact';
 import { ACCOUNTS, store } from '../store';
 import { call, type Found } from '../cloud';
 import { clock, mark, videoFrom, type Trouble } from '../video';
@@ -71,7 +71,7 @@ function Player({ change }: { change: () => void }) {
   const [, bump] = useReducer((n: number) => n + 1, 0);
   useLayoutEffect(() => w.subscribe(() => bump(0)), []);
   useEffect(() => { void w.show(box.current!, v, s.startAt); s.startAt = undefined; return () => w.hide(); }, []);
-  const both = v.a !== undefined && v.b !== undefined, by = s.set.jump, put = (k: 'a' | 'b') => s.setVideo(mark(v, k, w.time)), { folded } = s;
+  const both = v.a !== undefined && v.b !== undefined, by = s.set.jump, put = (k: 'a' | 'b') => s.setVideo(mark(v, k, w.time)), { folded } = s, spot = s.videoSpot, here = s.here(s.spot).m + 1;
   // YouTube's player has to be in sight while it plays, so folding it away pauses it and playing brings it back.
   const fold = (on: boolean) => { if (on) w.pause(); s.folded = on; s.emit(); };
   return <>
@@ -92,12 +92,25 @@ function Player({ change }: { change: () => void }) {
       <div class="marks" role="group" aria-label="Part to repeat">
         <button class="btn" title="Repeat from here" onClick={() => put('a')}><small>Start</small>{v.a === undefined ? 'Set' : fine(v.a)}</button>
         <button class="btn" title="Repeat up to here" onClick={() => put('b')}><small>End</small>{v.b === undefined ? 'Set' : fine(v.b)}</button>
+        {(v.a !== undefined || v.b !== undefined) && <>
         <button class="icon" aria-label="Repeat this part" title={both ? 'Repeat this part' : 'Set a start and an end first'} aria-pressed={!!v.loop} disabled={!both} onClick={() => s.setVideo({ ...v, loop: !v.loop })}><Repeat /></button>
-        <button class="icon plain" aria-label="Clear start and end" disabled={v.a === undefined && v.b === undefined} onClick={() => s.setVideo({ id: v.id })}><X /></button>
+        <button class="icon plain" aria-label="Clear start and end" onClick={() => s.setVideo({ id: v.id, ...(v.pins ? { pins: v.pins } : {}) })}><X /></button>
+        </>}
       </div>
       <div class="marks">
         <select aria-label="Video speed" value={w.speed} onChange={(e) => w.setSpeed(+e.currentTarget.value)}>{[0.25, 0.5, 0.75, 1].map((x) => <option key={x} value={x}>{x === 1 ? 'Full speed' : `${x * 100}% speed`}</option>)}</select>
         <select aria-label="How far to go back" value={by} onChange={(e) => s.change({ jump: +e.currentTarget.value })}>{[2, 3, 5, 10].map((x) => <option key={x} value={x}>Skip {x} s</option>)}</select>
+      </div>
+      <div class="compare" role="group" aria-label="Compare the video with the score">
+        <strong>Compare from measure {here}</strong>
+        {spot === null ? <p class="soft">Put the marker on a measure, stop the video where that measure starts, and tap Match.</p> : <div class="marks">
+          <button class="btn" aria-label={`Hear the video from measure ${here}`} onClick={() => s.hear(true)}><Play />Video</button>
+          <button class="btn" aria-label={`Hear the score from measure ${here}`} aria-pressed={s.playing} onClick={() => s.hear(false)}><Play />Score</button>
+        </div>}
+        <div class="marks">
+          <button class="btn" disabled={!w.length} onClick={() => s.pinHere()}><MapPin />{spot === null ? `Match measure ${here}` : 'Match here'}</button>
+          {!!v.pins?.length && <button class="icon plain" aria-label="Forget the matches" title="Forget the matches" onClick={() => { const { pins: _, ...r } = v; s.setVideo(r); }}><X /></button>}
+        </div>
       </div>
       <button class="btn" onClick={() => { w.pause(); change(); }}><Search />Change video</button>
     </div>}

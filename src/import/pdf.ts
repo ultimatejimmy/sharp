@@ -147,7 +147,8 @@ export async function readPdf(data: Uint8Array, maxPages = 200): Promise<Page[]>
       if (Array.isArray(diff)) for (const x of diff) { if (typeof x === 'number') at = x; else if (typeof x === 'string') { const u = /^\/(?:uni|u)([0-9A-F]{4,5})/.exec(x); if (u && !uni.has(at)) uni.set(at, String.fromCodePoint(parseInt(u[1], 16))); at++; } }
     }
     const fm = nums(d.m.get('FontMatrix'));
-    return { name: String(d.m.get('BaseFont') ?? ''), wide, uni, w, dw, k: kind === '/Type3' && fm.length === 6 ? Math.abs(fm[0]) : 0.001 };
+    const about = get(d.m.get('FontDescriptor'));
+    return { name: String(d.m.get('BaseFont') ?? (about instanceof Dict ? about.m.get('FontName') : undefined) ?? ''), wide, uni, w, dw, k: kind === '/Type3' && fm.length === 6 ? Math.abs(fm[0]) : 0.001 };
   };
   const font = (o: Obj | undefined) => { const k = o instanceof Ref ? get(o) : o ?? null; if (!fonts.has(k)) fonts.set(k, loadFont(k)); return fonts.get(k)!; };
 

@@ -1,5 +1,5 @@
 // The last step for every importer: put notes in voices, hang symbols on them.
-import { layout, measureAt, measureStarts, newScore, staffOf, tidyClefs, tidyHead, uid, type ClefChange, type Dyn, type Ev, type Head, type KeySig, type Line, type LineKind, type Note, type Part, type Score, type Sign, type SignKind, type Tempo, type TimeSig } from '../model';
+import { layout, measureAt, measureStarts, newScore, staffOf, tidyClefs, tidyHead, uid, type ClefChange, type Dyn, type Ev, type Head, type KeySig, type Line, type LineKind, type Note, type Part, type Score, type Sign, type SignKind, type Tempo, type TimeSig, WORDS } from '../model';
 import { spell } from '../notate';
 import { joinTies, keepWhole, seat, settle, type Loose } from './tidy';
 
@@ -10,7 +10,7 @@ export interface Span0 extends Mark0 { kind: LineKind; end?: number }
 export interface Parts {
   title: string; composer: string; head?: Head; measures: number; parts?: Part[];
   times: TimeSig[]; keys: KeySig[]; tempos: Tempo[]; signs: Sign[]; clefs: ClefChange[];
-  raws: Loose[]; dyns: (Mark0 & { dyn: Dyn })[]; spans: Span0[]; aTempos: Mark0[]; slurs: { a: string; b: string }[];
+  raws: Loose[]; dyns: (Mark0 & { dyn: Dyn })[]; spans: Span0[]; aTempos: Mark0[]; slurs: { a: string; b: string; kind?: LineKind }[]; texts?: (Mark0 & { text: string })[];
 }
 
 export function assemble(x: Parts): { score: Score; lost: number; odd: number[] } {
@@ -35,6 +35,7 @@ export function assemble(x: Parts): { score: Score; lost: number; odd: number[] 
     const mate = home.filter((s) => s.pi === home[d.staff].pi && s.i !== d.staff).map((s) => near({ ...d, staff: s.i })).find((q) => q && !q.dyn);
     const e = mate ?? from(d) ?? onStaff[d.staff].findLast((q) => q.start < d.t); if (e) e.dyn ??= d.dyn;
   }
+  for (const q of x.texts ?? []) { const e = from({ ...q, any: true }); if (e && !e.text) e.text = q.text.slice(0, WORDS); }
   for (const q of x.aTempos) { const e = from({ ...q, any: true }); if (e) e.aTempo = true; }
   for (const s of x.spans) {
     const a = from(s, s.end); if (!a) continue;
@@ -43,7 +44,7 @@ export function assemble(x: Parts): { score: Score; lost: number; odd: number[] 
     line(s.kind, a.id, b.id);
   }
   const by = new Map(events.map((e) => [e.id, e]));
-  for (const s of x.slurs) { const a = by.get(as.get(s.a) ?? s.a), b = by.get(as.get(s.b) ?? s.b); if (a && b && a !== b) line('slur', a.id, b.id); }
+  for (const s of x.slurs) { const a = by.get(as.get(s.a) ?? s.a), b = by.get(as.get(s.b) ?? s.b); if (a && b && a !== b) line(s.kind ?? 'slur', a.id, b.id); }
   if (lines.length) score.lines = lines;
   const flat = settle(score);
   return { score: joinTies(keepWhole(flat.score)), lost, odd: flat.odd };
