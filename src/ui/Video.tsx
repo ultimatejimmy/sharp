@@ -100,6 +100,7 @@ function Player({ change }: { change: () => void }) {
       <div class="marks">
         <select aria-label="Video speed" value={w.speed} onChange={(e) => w.setSpeed(+e.currentTarget.value)}>{[0.25, 0.5, 0.75, 1].map((x) => <option key={x} value={x}>{x === 1 ? 'Full speed' : `${x * 100}% speed`}</option>)}</select>
         <select aria-label="How far to go back" value={by} onChange={(e) => s.change({ jump: +e.currentTarget.value })}>{[2, 3, 5, 10].map((x) => <option key={x} value={x}>Skip {x} s</option>)}</select>
+        <button class="btn more" aria-label="More for the video" aria-expanded={open} aria-pressed={open} title="Compare with the score, or change the video" onClick={() => setOpen(!open)}>More</button>
       </div>
       <div class="compare" role="group" aria-label="Compare the video with the score">
         <strong>Compare from measure {here}</strong>
@@ -112,7 +113,7 @@ function Player({ change }: { change: () => void }) {
           {!!v.pins?.length && <button class="icon plain" aria-label="Forget the matches" title="Forget the matches" onClick={() => { const { pins: _, ...r } = v; s.setVideo(r); }}><X /></button>}
         </div>
       </div>
-      <button class="btn" onClick={() => { w.pause(); change(); }}><Search />Change video</button>
+      <button class="btn change" onClick={() => { w.pause(); change(); }}><Search />Change video</button>
     </div>}
   </>;
 }

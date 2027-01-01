@@ -663,7 +663,8 @@ export class ScoreView {
         // With two voices the stems point outward and need headroom of their own.
         let h = Math.max(Math.max(...ds) + marked + (split && !layerOf(v) ? 6 : 0) + (i.tuplet && !(split && layerOf(v)) ? 3 : 0) + Math.max(0, reach(i)), i.tuplet && !(split && layerOf(v)) ? Math.min(...ds) + 11 : -99), l = Math.min(...ds) - marked - (split && layerOf(v) ? 6 : 0) + Math.min(0, reach(i));
         const mid = MIDDLE[i.clef!], hand = i.first ? fingers(i.ev!) : 0, low = hand > 0 && fingersUnder(staves[k], v, all[v ^ 1].some((q) => q.kind === 'note')); // the staff reaches four steps either side
-        if (hand) { if (low) l = Math.min(l, mid - 4) - 1 - hand * 2.4; else h = Math.max(h, mid + 4) + 1 + hand * 2.4; }
+        // Fingers go past the tip of the stem.
+        if (hand) { const top = Math.max(...ds), deep = Math.min(...ds), stem = i.type < 1920 && !split ? (top + deep < mid * 2 ? 1 : -1) : 0; if (low) l = Math.min(l, mid - 4, stem < 0 ? deep - 7 : l) - 1 - hand * 2.4; else h = Math.max(h, mid + 4, stem > 0 ? top + 7 : h) + 1 + hand * 2.4; }
         hi[k] = Math.max(hi[k], h - mid - 4); lo[k] = Math.max(lo[k], mid - 4 - l);
         const a = (tall[m - from] ??= staves.map(() => 0)), b = (deep[m - from] ??= staves.map(() => 0));
         a[k] = Math.max(a[k], h - mid - 4); b[k] = Math.max(b[k], mid - 4 - l);

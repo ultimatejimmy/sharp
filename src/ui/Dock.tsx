@@ -189,10 +189,10 @@ function Selected({ colors, setColors }: { colors: boolean; setColors: (b: boole
   );
 }
 
-export const MIDI_TEXT = { on: 'Connected', none: 'Plug in keyboard', off: 'Connect keyboard', denied: 'Keyboard blocked', unsupported: 'No keyboard support' };
+export const MIDI_TEXT = { on: 'Connected', none: 'No keyboard', off: 'Connect keyboard', denied: 'Keyboard blocked', unsupported: 'No keyboard support' };
 export const connectKeyboard = () => { const s = store; if (s.midi === 'on') s.say(`${s.midiName || 'Keyboard'} is connected.`); else { void s.connect().then(() => { if (s.midi === 'denied') s.say('Keyboard access is blocked. Allow MIDI in this site’s settings in Chrome.'); if (s.midi === 'unsupported') s.say('This browser cannot read keyboards. Use Chrome or Edge.'); }); } };
 /** The keyboard's plug: an icon in the top bar, spelled out while nothing is connected. */
 export function Keyboard() {
   const s = useStore(), words = s.midi !== 'on' && s.midi !== 'unsupported';
-  return <button class={(words ? 'btn midi ' : 'icon midi ') + s.midi} aria-label={MIDI_TEXT[s.midi]} title={MIDI_TEXT[s.midi]} onClick={connectKeyboard}><Cable />{words && <span>{MIDI_TEXT[s.midi]}</span>}</button>;
+  return <button class={(words ? 'btn midi ' : 'icon midi ') + s.midi} aria-label={MIDI_TEXT[s.midi]} title={s.midi === 'none' ? 'Plug in your keyboard' : MIDI_TEXT[s.midi]} onClick={connectKeyboard}><Cable />{words && <span>{MIDI_TEXT[s.midi]}</span>}</button>;
 }
