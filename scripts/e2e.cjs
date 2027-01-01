@@ -1019,13 +1019,20 @@ function fakeMidi() {
       await b('All arrangements').click(); await page.setInputFiles('input[type=file]', { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(made)) }); await page.getByText('Side 2').first().click(); await page.locator('.system').first().waitFor(); await wait(400);
       const tapNote = async (i) => { const h = await page.locator('.vf-notehead').nth(i * 2).boundingBox(); await page.touchscreen.tap(h.x + h.width / 2, h.y + h.height / 2); await wait(250); }, time = () => page.evaluate(() => fakes.at(-1).t);
       if (!(await page.locator('.video').count())) await b('YouTube video').click(); await b('Play video').click(); await b('Pause video').waitFor(); await wait(300); await b('Pause video').click(); await wait(200);
-      await tapNote(1); await page.getByText('Compare from measure 2').waitFor(); await page.getByLabel('Place in the video').fill('20'); await wait(400); await b('Match measure 2').click(); let s = await saved(page); assert.equal(s.video.pins[0].m, 1); assert.ok(Math.abs(s.video.pins[0].t - 20) < .6);
-      // Four seconds of music later.
-      await tapNote(3); await b('Hear the video from measure 4').click(); await wait(500); let t = await time(); assert.ok(t > 23.8 && t < 25.5, 'video at ' + t); await b('Pause video').waitFor(); await shot(page, 'compare');
-      await page.evaluate(() => { heard.length = 0; }); await b('Hear the score from measure 4').click(); await b('Play video').waitFor(); await wait(300); assert.ok(await page.evaluate(() => heard.length) > 0); await b('Hear the score from measure 4').waitFor(); await b('Hear the video from measure 4').click(); await b('Pause video').waitFor(); await b('Pause video').click();
+      // Lining up: it says what to do, plays, and the tap is the match. Then it plays from there to check.
+      await tapNote(3); const pins = async () => (await saved(page)).video.pins?.map((x) => [x.m, x.t]);
+      await page.getByRole('button', { name: /^Line up with my score/ }).click(); await page.getByText('Measure 1', { exact: true }).waitFor(); await shot(page, 'lineup-1');
+      await tapNote(2); await page.getByText('Measure 3', { exact: true }).waitFor(); await b('Measure before').click(); await page.getByLabel('Place in the video').fill('20'); await wait(300);
+      await b('Play, then tap when measure 2 starts').click(); await b('Tap when you hear measure 2 start').click(); let [[m, at]] = await pins(); assert.equal(m, 1); assert.ok(at >= 19.9 && at < 22, 'matched at ' + at);
+      await page.getByText('does it start right at measure 2?').waitFor(); await shot(page, 'lineup-2'); await b('Too soon').click(); await b('Too soon').click(); await b('Too late').click(); const [[, nudged]] = await pins(); assert.ok(Math.abs(nudged - at - .3) < .11, `${at} to ${nudged}`); await wait(300); assert.ok(Math.abs(await time() - nudged) < 1.6, 'plays from there again');
+      await b('Yes, that’s it').click(); await b('Play video').waitFor(); at = nudged; let s; await page.getByText('From measure 2').waitFor();
+      // Four seconds of music later. The score shows where the video is.
+      await tapNote(3); await page.getByText('From measure 4').waitFor(); await b('Soundtrack').click(); await wait(500); let t = await time(); assert.ok(t > at + 3.9 && t < at + 5.6, 'video at ' + t); await b('Pause video').waitFor(); await page.locator('.follow').waitFor();
+      const lit = await page.evaluate(() => { const h = document.querySelector('.heard').getBoundingClientRect(), n = document.querySelectorAll('.vf-notehead')[6].getBoundingClientRect(); return n.x > h.x && n.right < h.right + 2; }); assert.ok(lit, 'measure 4 is lit'); await shot(page, 'compare');
+      await page.evaluate(() => { heard.length = 0; }); await b('My version').click(); await b('Play video').waitFor(); await wait(300); assert.ok(await page.evaluate(() => heard.length) > 0); assert.equal(await page.locator('.follow').count(), 0); await b('Soundtrack').click(); await b('Pause video').waitFor(); await b('Soundtrack').click(); await b('Play video').waitFor();
       // Taking a measure out moves the match with it.
       await tapNote(0); await page.getByRole('button', { name: /^Measure: / }).click(); await page.getByRole('button', { name: /Delete/ }).first().click(); s = await saved(page); assert.deepEqual([s.measures, s.video.pins[0].m], [7, 0]); await page.keyboard.press('Control+z'); s = await saved(page); assert.deepEqual([s.measures, s.video.pins[0].m], [8, 1]);
-      await b('Forget the matches').click(); assert.equal((await saved(page)).video.pins, undefined);
+      await b('Fix timing').click(); await b('Start over').click(); assert.equal((await saved(page)).video.pins, undefined); await b('Cancel').click(); await page.getByRole('button', { name: /^Line up with my score/ }).waitFor();
       await ctx.close(); return errors;
     },
     async videosearch() {

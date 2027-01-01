@@ -15,7 +15,7 @@ Works on Android tablets, Chromebooks and Windows (Chrome or Edge), installs lik
 - **Get ready to publish** checks a score against what ArrangeMe asks for (`src/publish.ts`) and makes the PDF to upload there.
 - **Change** the key, time signature, tempo and measures from the bar under the music, which always shows what they are. Panels open over the music, so the page never jumps.
 - **Select** by dragging along the notes, over as many measures as you like, and pull the ring at either end to change it. One staff at a time, or several if you turn that on in Settings.
-- **Listen on YouTube** beside the score: play, pause, jump back a few seconds, repeat a part, slow it down, or match spots in the video to measures and switch between the two (`src/video.ts`). YouTube's script is only fetched once a video is chosen. People who are signed in can search for music, through the server, if it has a key (`server/README.md`).
+- **Listen on YouTube** beside the score: play, pause, jump back a few seconds, repeat a part, slow it down, or line it up with the score and switch between the two (`src/video.ts`). YouTube's script is only fetched once a video is chosen. People who are signed in can search for music, through the server, if it has a key (`server/README.md`).
 - **On a phone** (`useSmall` in `src/ui/parts.tsx`) there is one row of buttons above the music and one below. The rest is in the More menu (`src/ui/More.tsx`).
 - **Import** PDFs exported from flat.io, MuseScore and similar apps (real notation, not scans), plus MusicXML and MIDI, with all their instruments. It tells you which measures to double-check.
 - **Top of the page:** title, subtitle, composer, arranger, words, notes for the player and copyright.

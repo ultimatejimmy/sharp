@@ -7,7 +7,7 @@ import { notateMeasure } from '../src/notate';
 import { toMusicXML } from '../src/export/musicxml';
 import { fromMusicXML } from '../src/import/musicxml';
 import { parseBackup } from '../src/storage';
-import { matched, pin, tidyVideo } from '../src/video';
+import { heardAt, matched, pin, tidyVideo } from '../src/video';
 
 const ev = (id: string, v: number, start: number, dur: number, ps: number[], x: Partial<Ev> = {}): Ev => ({ id, v, start: start * 480, dur: dur * 480, notes: ps.map((p) => ({ p })), ...x });
 const score = (events: Ev[], x: Partial<Score> = {}): Score => ({ ...newScore({ title: 'T' }), measures: 4, events: [...events].sort((a, b) => a.start - b.start || a.v - b.v), ...x });
@@ -96,6 +96,12 @@ describe('matching a video', () => {
   it('goes by the score past the last match, and by the video between two', () => {
     expect(matched([], 0, at)).toBeNull(); expect(matched([{ m: 1, t: 10 }], 6, at)).toBe(14); expect(matched([{ m: 1, t: 10 }], 0, at)).toBe(8);
     expect(matched([{ m: 0, t: 10 }, { m: 4, t: 26 }], 4, at)).toBe(18); expect(matched([{ m: 2, t: 1 }], 0, at)).toBe(0);
+  });
+  it('finds the way back from the video to the score, at the pace of the video', () => {
+    const pins = [{ m: 1, t: 10 }, { m: 9, t: 30 }], secs = (m: number) => m * 2; // the video takes 20 seconds for what the score plays in 16
+    expect(matched(pins, 22, secs)).toBe(35); expect(matched(pins, 0, secs)).toBe(7.5);
+    for (const x of [0, 2, 9, 18, 22]) expect(heardAt(pins, matched(pins, x, secs)!, secs)).toBeCloseTo(x);
+    expect(heardAt([{ m: 1, t: 10 }], 7, secs)).toBe(-1); expect(heardAt([], 7, secs)).toBeNull();
   });
   it('drops matches a new one contradicts', () => { const v = { id: 'dQw4w9WgXcQ', pins: [{ m: 0, t: 10 }, { m: 4, t: 26 }, { m: 8, t: 40 }] }; expect(pin(v, 6, 30).pins!.length).toBe(4); expect(pin(v, 6, 5).pins).toEqual([{ m: 6, t: 5 }, { m: 8, t: 40 }]); });
   it('moves along with the measures and survives saving', () => {

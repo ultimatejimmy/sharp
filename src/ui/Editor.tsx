@@ -242,22 +242,23 @@ function Page({ printing, only, more }: { printing: boolean; only: number; more:
   const paint = () => {
     if (!view.current || printing) return;
     const play = s.playing && s.playhead !== null;
-    const caret = view.current.overlay({ cursor: play ? s.playhead : s.sel.size || s.holding ? null : s.cursor, staves: play ? null : s.reach, sel: s.sel, fresh: s.review?.ids, playhead: play, held: play ? '' : s.held, ghost: pull.current?.ghost });
+    const caret = view.current.overlay({ cursor: play ? s.playhead : s.sel.size || s.holding ? null : s.cursor, staves: play ? null : s.reach, sel: s.sel, fresh: s.review?.ids, playhead: play, held: play ? '' : s.held, ghost: pull.current?.ghost, follow: play ? null : s.follow });
+    const heard = !play && s.trail ? host.current?.querySelector('.follow') : null;
     place();
     if (!drag.current && s.cover !== covered.current) {
       if (s.cover > covered.current) setTimeout(uncover, 350); // a second tap must still find its note
       covered.current = s.cover;
     }
-    if (!caret) return;
+    const lead = heard ?? caret; if (!lead) return;
     // Follow the music, but only when the line changes.
-    const box = scroller.current!, r = caret.getBoundingClientRect(), b = box.getBoundingClientRect();
+    const box = scroller.current!, r = lead.getBoundingClientRect(), b = box.getBoundingClientRect();
     const id = String(Math.round(r.top + box.scrollTop));
     if (id !== lastTop.current && (r.top < b.top + 10 || r.bottom > b.bottom - s.cover - 10)) box.scrollTo({ top: box.scrollTop + r.top - b.top - (b.height - s.cover) * 0.25, behavior: 'smooth' });
     lastTop.current = id;
   };
   paintRef.current = paint;
   useLayoutEffect(paint);
-  useEffect(() => { s.frames.add(paint); return () => { s.frames.delete(paint); }; });
+  useEffect(() => { s.frames.add(paint); const off = s.watch.subscribe(() => { if (s.score?.video?.pins) paint(); }); return () => { s.frames.delete(paint); off(); }; });
 
   // A line (8va, pedal, slur…) being dragged: the whole of it, or one end. The music itself changes when it is let go.
   const pull = useRef<{ id: string; end: 'first' | 'last' | ''; over: string; to: string; home: Point; dx: number; dy: number; x: number; y: number; spots: { id: string; line: number; x: number; staff: number }[]; next: Score | null; ghost: Ghost | null; timer: number } | null>(null);

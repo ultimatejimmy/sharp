@@ -41,12 +41,20 @@ export function pin(v: Video, m: number, t: number): Video {
   t = Math.round(t * 10) / 10;
   return { ...v, pins: [...(v.pins ?? []).filter((p) => (p.m < m && p.t < t) || (p.m > m && p.t > t)), { m, t }].sort((a, b) => a.m - b.m) };
 }
-/** Where in the video a moment of the score is. at: that moment and each measure, in seconds of the score's own time. Between two pins the video sets the pace, past them the score does. */
+/** How fast the video goes past its pins, in its seconds for each second of the score. Two pins far enough apart tell; before that the score's own tempo has to do. */
+const pace = (pins: Pin[], at: (m: number) => number) => { const a = pins[0], b = pins[pins.length - 1], span = at(b.m) - at(a.m); return span >= 8 ? (b.t - a.t) / span : 1; };
+/** Where in the video a moment of the score is. at: that moment and each measure, in seconds of the score's own time. */
 export function matched(pins: Pin[], now: number, at: (m: number) => number): number | null {
   if (!pins.length) return null;
   const i = pins.findLastIndex((p) => at(p.m) <= now + 1e-6), a = pins[Math.max(0, i)], b = i >= 0 ? pins[i + 1] : undefined;
-  if (!b || at(b.m) <= at(a.m)) return Math.max(0, a.t + now - at(a.m));
+  if (!b || at(b.m) <= at(a.m)) return Math.max(0, a.t + (now - at(a.m)) * pace(pins, at));
   return a.t + ((now - at(a.m)) * (b.t - a.t)) / (at(b.m) - at(a.m));
+}
+/** The other way around: the second of the score that belongs to a moment in the video. Less than 0 before the music starts. */
+export function heardAt(pins: Pin[], t: number, at: (m: number) => number): number | null {
+  if (!pins.length) return null;
+  const i = pins.findLastIndex((p) => p.t <= t + 1e-6), a = pins[Math.max(0, i)], b = i >= 0 ? pins[i + 1] : undefined;
+  return at(a.m) + (t - a.t) * (b && b.t > a.t ? (at(b.m) - at(a.m)) / (b.t - a.t) : 1 / pace(pins, at));
 }
 /** Pins follow their measures when some are added or taken out. */
 export const movePins = (v: Video | undefined, to: (m: number) => number | null): Video | undefined => { if (!v?.pins) return v; const { pins, ...r } = v, kept = pins.flatMap((p) => { const m = to(p.m); return m === null ? [] : [{ ...p, m }]; }); return kept.length ? { ...r, pins: kept } : r; };

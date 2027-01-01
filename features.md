@@ -20,9 +20,9 @@ There is nothing to buy, there are no ads, and you don't need an account. It run
 - **Big buttons** to play, pause and go back a few seconds (2, 3, 5 or 10). On a computer keyboard these are K, J and L.
 - **Repeat a part:** mark where it starts and ends, and it plays over and over.
 - **Slow it down** to 75%, 50% or 25% without changing the pitch.
-- **Compare with the soundtrack:** stop the video where a measure starts and tap Match. From then on, one button plays the video from the marker and another plays the score from the same place. Matching a few more measures keeps them together when the soundtrack speeds up or slows down.
+- **Line up with my score:** tap when you hear a measure start, and Sharp knows where the video is in the score. Then tap anywhere in the music and choose Soundtrack or My version to hear that same spot in either one. While the video plays, a line follows along in the score. If the two drift apart, lining up one more measure further on brings them back together.
 - **Tap the beat** along with the video to find its tempo, even while it plays slower.
-- Each score remembers its video, the marked part and the matches.
+- Each score remembers its video, the marked part and how it lines up.
 - Some videos may only be played on YouTube itself. Amazon Music, Spotify and similar services can't be opened inside Sharp.
 
 ## Notation

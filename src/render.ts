@@ -1025,10 +1025,10 @@ export class ScoreView {
   }
 
   /** Paint the cursor, selection and take highlight over the music. */
-  overlay(o: { cursor: number | null; staves: [number, number] | null; sel: Set<string>; fresh?: Set<string>; playhead?: boolean; held?: string; ghost?: Ghost | null }): HTMLElement | null {
+  overlay(o: { cursor: number | null; staves: [number, number] | null; sel: Set<string>; fresh?: Set<string>; playhead?: boolean; follow?: number | null; held?: string; ghost?: Ghost | null }): HTMLElement | null {
     const last = this.starts.length - 2;
     const cm = o.cursor === null ? -1 : Math.min(measureAt(this.starts, o.cursor), last);
-    let caret: HTMLElement | null = null;
+    let caret: HTMLElement | null = null; const fm = o.follow == null ? -1 : Math.min(measureAt(this.starts, o.follow), last);
     const old = this.systems.some((x) => x.shown !== o.sel && !x.finish);
     if (old || this.stretchOf !== o.sel) { this.stretchOf = o.sel; this.measureBands(o.sel); }
     for (const [line, sys] of this.systems.entries()) {
@@ -1047,6 +1047,9 @@ export class ScoreView {
         if (!o.playhead) add('here', box.x0, sys.rows[Math.min(a, sys.rows.length - 1)].y - 7, box.x1 - box.x0, y1 - y0 - 10);
         caret = add(o.playhead ? 'caret playhead' : 'caret', x - 3, y0, 2, y1 - y0);
       }
+      // Where the video is, next to the marker where notes go.
+      const heard = sys.boxes.find((b) => b.m === fm);
+      if (heard) { const y0 = sys.rows[0].y - 12, h = sys.rows[sys.rows.length - 1].end + 12 - y0; add('heard', heard.x0, y0 + 5, heard.x1 - heard.x0, h - 10); add('caret playhead follow', this.tickX(this.curve(heard), o.follow! - this.starts[fm]) - 3, y0, 2, h); }
       const bands = this.bands.filter((b) => b.line === line);
       for (const b of bands) add('band', b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
       const grip = (cls: string, x: number, bs: typeof bands) => { const y = (Math.min(...bs.map((b) => b.y0)) + Math.max(...bs.map((b) => b.y1))) / 2 * z; add('grip ' + cls, x, 0, 0, 0).style.top = y + 'px'; };

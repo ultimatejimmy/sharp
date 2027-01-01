@@ -1,5 +1,5 @@
 // Everything the app knows, and everything it can do.
-import { Watcher, matched, pin, type Video } from './video';
+import { Watcher, heardAt, matched, pin, type Video } from './video';
 import { halfSteps, stayPut, toKey } from './transpose';
 import { fromKey, nextPiece, pieceOf } from './drums';
 import { type Running, tidyRunning } from './running';
@@ -1122,16 +1122,27 @@ class Store implements Host {
   // ------------------------------------------------- matching the video ---
   /** Where the marker or the selection is. */
   get spot(): number { return this.sel.size ? Math.min(...this.targets.map((e) => e.start)) : this.cursor; }
-  /** Remember that this measure starts where the video is now. */
-  pinHere() { const v = this.score?.video; if (v) { const { m } = this.here(this.spot); this.setVideo(pin(v, m, this.watch.time)); this.say(`Matched. Measure ${m + 1} is where the video is now.`); } }
-  /** The moment in the video that belongs to the marker, once something is matched. */
-  get videoSpot(): number | null { const s = this.score!, st = M.measureStarts(s); return matched((s.video?.pins ?? []).filter((p) => p.m < s.measures), M.tickToSec(s, this.spot), (m) => M.tickToSec(s, st[m])); }
-  /** Hear the same moment in the video or in the score. */
-  hear(video: boolean) {
-    if (!video) { if (!this.playing) this.togglePlay(); return; }
-    const t = this.videoSpot; if (t === null) return;
-    if (this.playing) this.halt(); this.watch.seek(t); this.watch.play();
+  private get pins() { const s = this.score!; return (s.video?.pins ?? []).filter((p) => p.m < s.measures); }
+  private get inSeconds() { const s = this.score!, st = M.measureStarts(s); return (m: number) => M.tickToSec(s, st[m]); }
+  /** Remember that this measure starts at this moment of the video. */
+  lineUp(m: number, t: number) { const v = this.score?.video; if (v) this.setVideo(pin(v, m, Math.max(0, t))); }
+  /** The moment in the video that belongs to a spot in the score, once they are lined up. */
+  inVideo(tick: number): number | null { return matched(this.pins, M.tickToSec(this.score!, tick), this.inSeconds); }
+  /** Where the video is in the score, while it plays. */
+  get follow(): number | null {
+    const s = this.score; if (!s || !this.watch.playing || this.watch.video?.id !== s.video?.id) return null;
+    const sec = heardAt(this.pins, this.watch.time, this.inSeconds), end = M.measureStarts(s)[s.measures];
+    return sec === null || sec < 0 || sec >= M.tickToSec(s, end) ? null : M.secToTick(s, sec);
   }
+  /** The page keeps up with the video. Only when it was started from a spot in the score: otherwise someone may be writing elsewhere. */
+  trail = false;
+  /** Hear the same spot in the video or in the score. Again stops it. */
+  hear(video: boolean) {
+    if (!video) return this.togglePlay();
+    if (this.watch.playing && this.trail) return this.watch.pause();
+    const t = this.inVideo(this.spot); if (t !== null) this.playVideo(t);
+  }
+  playVideo(t: number) { if (this.playing) this.halt(); this.trail = true; this.watch.seek(t); this.watch.play(); }
   time(m: number, num: number, den: number) {
     if (!this.score) return;
     const s = M.setTime(this.score, m, num, den);
