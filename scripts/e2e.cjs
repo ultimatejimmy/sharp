@@ -57,6 +57,8 @@ function fakeMidi() {
     const page = await ctx.newPage();
     const errors = []; page.on('pageerror', (e) => errors.push(String(e))); page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     await page.addInitScript(fakeMidi);
+    // Most journeys play phrases. Without this, a new device starts note by note.
+    await page.addInitScript(() => { if (self === top && !localStorage.getItem('sharp-settings')) localStorage.setItem('sharp-settings', JSON.stringify({ mode: 'play' })); });
     await page.goto(url);
     await page.getByRole('button', { name: /Start an arrangement|New arrangement/ }).click();
     await page.getByLabel('Title').fill(title);
@@ -182,6 +184,15 @@ function fakeMidi() {
       return errors;
     },
     // An 8va, pedal or any other line is picked up with a tap, dragged by its middle or an end, and deleted.
+    // The way notes go in: note by note on a new device, then whatever was used last.
+    async inputmode() {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: true }); ctx.setDefaultTimeout(8000); const page = await ctx.newPage(), errors = []; page.on('pageerror', (e) => errors.push(String(e))); await page.addInitScript(fakeMidi);
+      const fresh = async (title) => { await page.goto(url); if (await page.getByRole('button', { name: 'All arrangements' }).count()) await page.getByRole('button', { name: 'All arrangements' }).click(); await page.getByRole('button', { name: /Start an arrangement|New arrangement/ }).first().click(); await page.getByLabel('Title').fill(title); await page.getByRole('button', { name: 'Start', exact: true }).click(); await page.getByRole('button', { name: 'Connected' }).waitFor(); };
+      const now = () => page.evaluate(() => JSON.parse(localStorage.getItem('sharp-settings')).mode ?? 'step');
+      await fresh('First'); assert.equal(await now(), 'step'); await shot(page, 'first-score'); await page.evaluate(() => playPhrase([[60, .3]], 120)); await page.waitForTimeout(400); assert.deepEqual(lane(await saved(page), 0), [[0, 480]], 'written straight away as a quarter note');
+      await input(page, 'Play it in'); await fresh('Second'); assert.equal(await now(), 'play'); await page.evaluate(() => playPhrase([[60, .5], [62, .5]], 120)); await written(page);
+      await input(page, 'Note by note'); await page.reload(); assert.equal(await now(), 'step'); await ctx.close(); return errors;
+    },
     async linedrag() {
       const { page, ctx, errors } = await start({ hasTouch: true }, 'Moving lines'), wait = (ms) => page.waitForTimeout(ms), b = (name) => page.getByRole('button', { name, exact: true });
       const notes = Array.from({ length: 12 }, (_, i) => ({ id: 'n' + i, v: 0, start: i * 480, dur: 480, notes: [{ p: 72 + (i % 5) }] })), low = Array.from({ length: 12 }, (_, i) => ({ id: 'l' + i, v: 2, start: i * 480, dur: 480, notes: [{ p: 48 + (i % 5) }] }));
@@ -199,6 +210,12 @@ function fakeMidi() {
       await pull(await mid('.grip.end.last'), step * .6); assert.equal(await line('oct'), 'n2-n5', 'made longer');
       await pull(await mid('.grip.end.first'), -step); assert.equal(await line('oct'), 'n1-n5', 'starts sooner');
       await page.keyboard.press('Control+z'); assert.equal(await line('oct'), 'n2-n5', 'one step to undo');
+      // None of that moved a note on the page; they sound an octave higher under the line. Taking it away puts the sound back.
+      const pitches = async () => (await saved(page)).events.filter((e) => e.v === 0).map((e) => e.notes[0].p), heads = () => page.evaluate(() => [...document.querySelectorAll('.ink .vf-notehead')].map((e) => e.getBoundingClientRect().y - document.querySelector('.ink .vf-clef').getBoundingClientRect().y));
+      const same = async (x, why) => { const now = await heads(); assert.ok(now.length === x.length && now.every((y, i) => Math.abs(y - x[i]) < 2), why); }, had = await pitches(), put = await heads(), under = (d) => had.map((p, i) => (i >= 2 && i <= 5 ? p + d : p));
+      await page.keyboard.press('Backspace'); await page.getByText('Those notes sound an octave lower now.').waitFor(); await wait(250); await shot(page, 'octave-gone'); assert.deepEqual(await pitches(), under(-12)); await same(put, 'nothing moved on the page');
+      await b('Keep the sound, move the notes').click(); await wait(250); await shot(page, 'octave-kept'); assert.deepEqual(await pitches(), had, 'sounds the same'); await assert.rejects(same(put));
+      await page.keyboard.press('Control+z'); await page.keyboard.press('Control+z'); assert.equal(await line('oct'), 'n2-n5'); assert.deepEqual(await pitches(), had);
       // Straight away, without a tap first, and down to the other staff.
       await page.keyboard.press('Escape'); o = await box(await drawn()); const gap = await page.evaluate(() => { const s = [...document.querySelectorAll('.ink .vf-clef')].slice(0, 2).map((e) => e.getBoundingClientRect()); return s[1].bottom - s[0].bottom; });
       await pull(o, 0, gap, 'line-staff'); assert.equal(await line('oct'), 'l2-l5', 'to the left hand');

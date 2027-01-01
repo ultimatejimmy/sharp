@@ -6,8 +6,8 @@ There is nothing to buy, there are no ads, and you don't need an account. It run
 
 ## Writing music by playing
 
+- **Note by note:** pick a note length, then press keys on a MIDI keyboard or the on-screen piano. Holding several keys writes a chord. This is how a new score starts; Sharp remembers the way you used last.
 - **Play it in:** play a phrase at any speed, then pause. Sharp guesses the rhythm and writes it down. One tap makes the whole phrase shorter or longer, or makes it exactly 1, 2 or 4 measures. A metronome can count you in and keep the beat.
-- **Note by note:** pick a note length, then press keys on a MIDI keyboard or the on-screen piano. Holding several keys writes a chord.
 - **Build chord:** collect a chord one tap at a time, for touchscreens that can't feel every finger.
 - **Both hands at once:** Sharp sorts the notes onto the treble and bass staves, even when the hands don't land exactly together. Any notes can be moved between hands afterwards.
 - **Two voices per hand:** no rests are shown for a voice that isn't playing, unless you ask for them.
@@ -31,7 +31,7 @@ There is nothing to buy, there are no ads, and you don't need an account. It run
 - **Articulations and ornaments:** staccato, staccatissimo, tenuto, portato, accent, marcato, fermata, trill, mordent, lower mordent and turn.
 - **Piano technique:** finger numbers (after each one Sharp goes on to the next note), chords rolled up or down, also across both hands, repeated notes, tremolos on one note or between two, and glissandos.
 - **Directions:** any words over the music, such as "gently", "with feeling" or "L.H.".
-- **Lines:** slurs, crescendo and diminuendo hairpins, pedal, 8va, 8vb, 15ma and 15mb. Tap one to pick it up, then drag it to other notes or the other hand, or drag an end to make it longer or shorter. Dynamics and directions can be dragged to other notes too.
+- **Lines:** slurs, crescendo and diminuendo hairpins, pedal, 8va, 8vb, 15ma and 15mb. Tap one to pick it up, then drag it to other notes or the other hand, or drag an end to make it longer or shorter. Adding, moving or removing an 8va leaves the notes where they are on the page and changes how high they sound. One tap does it the other way around: the same sound, written an octave away, for high notes played by ear. Dynamics and directions can be dragged to other notes too.
 - **Dynamics and tempo:** dynamics, tempo changes anywhere, ritardando, accelerando and a tempo.
 - **Chord symbols:** Sharp suggests a name from the notes that are played there, or you type one such as Am7, B♭ or D/F♯.
 - **Lyrics:** up to four verses. You type the words in one go and Sharp spreads them under the notes, with hyphens and held syllables.

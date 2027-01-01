@@ -1,6 +1,6 @@
 // Everything the app knows, and everything it can do.
 import { Watcher, matched, pin, type Video } from './video';
-import { halfSteps, toKey } from './transpose';
+import { halfSteps, stayPut, toKey } from './transpose';
 import { fromKey, nextPiece, pieceOf } from './drums';
 import { type Running, tidyRunning } from './running';
 import * as M from './model';
@@ -26,9 +26,9 @@ export type Tup = 0 | 2 | 3 | 5;
 const TUP: Record<Tup, number> = { 0: 1, 2: 3 / 2, 3: 2 / 3, 5: 4 / 5 };
 interface Settings {
   volume: number; pause: number; finest: 240 | 120 | 60; triplets: boolean; splitHeld: boolean;
-  zoom: number; piano: boolean; frets: boolean; last?: string; sort: Sort; running?: Running; dragAll: boolean; jump: number; watching: boolean; backedUp?: number; click: boolean; shift: boolean; theme: 'auto' | 'light' | 'dark';
+  zoom: number; piano: boolean; frets: boolean; last?: string; sort: Sort; running?: Running; dragAll: boolean; jump: number; watching: boolean; backedUp?: number; click: boolean; shift: boolean; mode: Mode; theme: 'auto' | 'light' | 'dark';
 }
-const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, frets: true, dragAll: false, jump: 5, watching: false, click: false, shift: true, theme: 'auto', sort: { by: 'changed', flip: false } };
+const DEFAULTS: Settings = { volume: 1, pause: 1.6, finest: 120, triplets: true, splitHeld: false, zoom: 1.15, piano: false, frets: true, dragAll: false, jump: 5, watching: false, click: false, shift: true, mode: 'step', theme: 'auto', sort: { by: 'changed', flip: false } };
 
 interface Take { notes: Played[]; open: Map<number, Played>; t0: number | null }
 export interface Review { base: Score; played: Played[]; guess: Guess; at: number; voice: VoiceId; hands: boolean; click: boolean; bpm: number; sure: number; length?: number; ids: Set<string> }
@@ -50,7 +50,6 @@ class Store implements Host {
   cursor = 0;
   voice: VoiceId = 0;
   hands = false; // sort what is played onto both staves of the instrument
-  mode: Mode = 'play';
   len = 480; dot = false; tup: Tup = 0;
   /** Which tab of the panel over the music is open. */
   panel: Tab | null = null;
@@ -75,6 +74,8 @@ class Store implements Host {
   /** What to tell the person about the file they just opened. No title means it did not open. */
   brought: { title: string; measures: number; notes: string[] } | null = null;
   toast = '';
+  /** A button in the message, for as long as the score is the one it is about. */
+  offer: { label: string; to: Score; go: () => void } | null = null;
   set: Settings;
   readonly piano = new Band();
   readonly watch = new Watcher();
@@ -107,10 +108,12 @@ class Store implements Host {
     this.piano.onMissing = (id) => this.say(`Couldn’t load the ${instrument(id).name.toLowerCase()} sound, so the piano fills in. Connect to the internet once and it stays on this device.`);
   }
   subscribe(f: () => void) { this.listeners.add(f); return () => { this.listeners.delete(f); }; }
+  /** How notes go in. The last choice is remembered on this device. */
+  get mode() { return this.set.mode; }
   emit() { this.piano.inst = this.score ? this.staff.inst.id : 'piano'; for (const f of this.listeners) f(); }
-  say(text: string) {
-    this.toast = text; clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => { this.toast = ''; this.emit(); }, 3800);
+  say(text: string, offer: Store['offer'] = null) {
+    this.toast = text; this.offer = offer; clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => { this.toast = ''; this.offer = null; this.emit(); }, offer ? 9000 : 3800);
     this.emit();
   }
   change(p: Partial<Settings>) {
@@ -415,7 +418,7 @@ class Store implements Host {
     if (!this.toldLines) { this.toldLines = true; this.say('Drag it to another spot, or drag a ring to make it longer or shorter. Backspace removes it.'); }
   }
   /** Put the line somewhere else, as one step to undo. It stays picked up. */
-  dropLine(s: Score) { const { held } = this; if (s !== this.score) this.touch(s); this.held = held; this.emit(); }
+  dropLine(s: Score) { const { held } = this; if (s !== this.score) this.reline(s, true); this.held = held; this.emit(); }
 
   select(sel: Sel) { this.sel = sel; this.held = ''; this.graceFor = null; if (sel.size) this.settle(); this.emit(); }
   get selIds() { return M.selEvents(this.sel); }
@@ -584,7 +587,7 @@ class Store implements Host {
     if (this.playing) this.halt();
     if (this.take) this.finishTake();
     const last = this.chord?.at(-1); if (last) return this.gather(last.p, last.str);
-    const held = this.heldLine; if (held) return this.touch({ ...this.score, lines: this.score.lines!.filter((l) => l !== held) });
+    const held = this.heldLine; if (held) return this.reline({ ...this.score, lines: this.score.lines!.filter((l) => l !== held) });
     const tag = this.heldTag; if (tag) return this.touch(M.patchEvent(this.score, tag.ev.id, { [tag.kind]: undefined }));
     if (this.graceFor) { // take back the last grace note
       const g = this.score.events.find((e) => e.id === this.graceFor!.id)?.grace;
@@ -746,6 +749,17 @@ class Store implements Host {
     if (!r) return this.say('Select one chord, or two notes of the same length that follow each other in one measure.');
     this.touch(r); if (this.sel.size) this.select(new Set(r.events.filter((e) => t.some((x) => x.v === e.v && e.start >= x.start && e.start < M.endOf(x))).flatMap((e) => e.notes.map((n) => M.noteKey(e.id, n.p)))));
   }
+  /** A change that may bring or take an 8va. The notes stay put on the page and sound in another octave, as musicians expect; the message offers it the other way around. */
+  private reline(s: Score, quiet = false) {
+    const r = stayPut(this.score!, s), { sel } = this; this.touch(r?.score ?? s);
+    if (!r) return this.say('A piano has no keys that high or low, so those notes still sound the same and moved on the page instead.');
+    if (!r.by.size) return;
+    const shifted = (k: string) => { const i = k.lastIndexOf(':'), id = k.slice(0, i); return M.noteKey(id, +k.slice(i + 1) + (r.by.get(id) ?? 0)); };
+    this.sel = new Set([...sel].map(shifted)); if (quiet) return this.emit();
+    const far = new Set(r.by.values()), d = [...far][0], n = Math.abs(d) / 12;
+    const where = far.size > 1 ? 'in another octave' : `${n === 1 ? 'an octave' : n === 2 ? 'two octaves' : `${n} octaves`} ${d > 0 ? 'higher' : 'lower'}`;
+    this.say(`Those notes sound ${where} now.`, { label: 'Keep the sound, move the notes', to: this.score!, go: () => { this.touch(s); this.sel = sel; this.say('They sound the same as before, and moved on the page.'); } });
+  }
   gliss() {
     const t = this.need(); if (!t) return; const a = t[0], b = this.score!.events.find((e) => e.v === a.v && e.start > a.start);
     if (M.kitOf(this.score!, a.v)) return this.say('Drums have no notes to slide between.');
@@ -768,7 +782,7 @@ class Store implements Host {
         b = next;
       }
     } else if (M.staffOf(b.v) !== M.staffOf(a.v)) b = t.filter((e) => M.staffOf(e.v) === M.staffOf(a.v)).reduce((x, e) => (M.endOf(e) > M.endOf(x) ? e : x));
-    this.touch(M.toggleLine(this.score!, a, b, kind));
+    this.reline(M.toggleLine(this.score!, a, b, kind));
   }
   tie() {
     const s = this.score; if (!s) return;
@@ -806,7 +820,7 @@ class Store implements Host {
   }
   hasClef(c: M.Clef) { const { staffs, from } = this.clefSpan; return !!this.score && staffs.length > 0 && staffs.every((k) => M.clefAt(this.score!, k, from) === c); }
   hasSign(kind: M.SignKind, n?: number) { const [a, b] = this.signSpan; return !!this.score?.signs?.some((x) => x.kind === kind && (x.to === undefined ? x.m >= a && x.m <= b : a <= x.to && b >= x.m && x.n === n)); }
-  clearSymbols() { const t = this.need(); if (t) this.touch(M.clearSymbols(this.score!, new Set(t.map((e) => e.id)))); }
+  clearSymbols() { const t = this.need(); if (t) this.reline(M.clearSymbols(this.score!, new Set(t.map((e) => e.id)))); }
 
   // --------------------------------------------------- chords and lyrics ---
   /** The moment a chord symbol goes on: the first selected note, or the marker. */
@@ -885,7 +899,7 @@ class Store implements Host {
       },
     });
   }
-  setMode(m: Mode) { this.build(m === 'step' && !!this.chord); this.graceFor = null; this.stopClick(); this.finishTake(); this.mode = m; this.stepChord = null; this.sel = new Set(); this.emit(); }
+  setMode(m: Mode) { this.build(m === 'step' && !!this.chord); this.graceFor = null; this.stopClick(); this.finishTake(); this.stepChord = null; this.sel = new Set(); this.change({ mode: m }); }
 
   /** Start or stop collecting a chord key by key, for screens that can't feel every finger. */
   build(on: boolean) {

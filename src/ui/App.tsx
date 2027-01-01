@@ -15,7 +15,7 @@ export function App() {
       {s.shared && s.loaded && !b && <SharedVideo />}
       {/* Last, so it opens on top of whatever is there. */}
       {s.reporting && <Report onClose={() => s.report(false)} />}
-      <div class="toast" role="status" data-on={!!s.toast}>{s.toast}</div>
+      <div class="toast" role="status" data-on={!!s.toast}>{s.toast}{s.offer?.to === s.score && s.offer && <button onClick={s.offer.go}>{s.offer.label}</button>}</div>
     </>
   );
 }

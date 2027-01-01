@@ -1,7 +1,7 @@
 // Rolled chords, tremolos, glissandos, fingers, directions, sections, changing key, and matching a video.
 import { describe, expect, it } from 'vitest';
 import { newScore, clearSymbols, deleteMeasure, insertMeasure, moveTag, sections, setSection, toggleLine, toggleMark, toggleShake, type Ev, type Score } from '../src/model';
-import { halfSteps, toKey } from '../src/transpose';
+import { halfSteps, stayPut, toKey } from '../src/transpose';
 import { perform } from '../src/perform';
 import { notateMeasure } from '../src/notate';
 import { toMusicXML } from '../src/export/musicxml';
@@ -103,4 +103,15 @@ describe('matching a video', () => {
     expect(insertMeasure(s, 1).video!.pins!.map((p) => p.m)).toEqual([0, 3]); expect(deleteMeasure(s, 2).video!.pins!.map((p) => p.m)).toEqual([0]);
     expect(tidyVideo(s.video)).toEqual(s.video); expect(tidyVideo({ id: 'dQw4w9WgXcQ', pins: [{ m: -1, t: 2 }, 'x'] })).toEqual({ id: 'dQw4w9WgXcQ' });
   });
+});
+
+describe('adding or taking away an 8va', () => {
+  const four = [0, 1, 2, 3].map((i) => ev('n' + i, 0, i, 1, [84 + i])), plain = score(four);
+  const line = (kind: '8va' | '15ma') => toggleLine(plain, four[1], four[2], kind);
+  const ps = (s: Score) => s.events.map((e) => e.notes[0].p), page = (s: Score) => notateMeasure(s, 0, 0).voices[0].map((i) => i.heads[0].step + i.heads[0].octave);
+  it('leaves the notes where they are on the page, there and back', () => {
+    const up = stayPut(plain, line('8va'))!; expect(ps(up.score)).toEqual([84, 97, 98, 87]); expect(page(up.score)).toEqual(page(plain)); expect([...up.by]).toEqual([['n1', 12], ['n2', 12]]);
+    const back = stayPut(up.score, { ...up.score, lines: [] })!; expect(ps(back.score)).toEqual(ps(plain)); expect(page(back.score)).toEqual(page(plain));
+  });
+  it('knows when nothing moves or a piano runs out', () => { const s = { ...plain }; expect(stayPut(plain, s)!.score).toBe(s); expect(stayPut(plain, line('15ma'))).toBeNull(); });
 });

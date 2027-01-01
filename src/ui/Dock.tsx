@@ -47,7 +47,7 @@ function useLow() {
   return is;
 }
 
-const MODES: [Mode, string, string][] = [['play', 'Play it in', 'Play a phrase and Sharp writes the rhythm'], ['step', 'Note by note', 'Choose a length, then press a key'], ['listen', 'Just play', 'Nothing is written down']];
+const MODES: [Mode, string, string][] = [['step', 'Note by note', 'Choose a length, then press a key'], ['play', 'Play it in', 'Play a phrase and Sharp writes the rhythm'], ['listen', 'Just play', 'Nothing is written down']];
 
 export function Dock({ openParts }: { openParts: () => void }) {
   const s = useStore(), low = useLow(), many = partsOf(s.score!).length;
